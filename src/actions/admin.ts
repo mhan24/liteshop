@@ -6,6 +6,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import { categories, cards, cardBatches, orderItems, orders, products, skus } from "@/db/schema";
 import { normalizeHttpUrl } from "@/lib/http-url";
+import { toMinorUnits } from "@/lib/money";
 import { encryptSecret } from "@/lib/secret-box";
 import {
   assertCsrf,
@@ -207,7 +208,7 @@ export async function createProductAction(
     const csrfErr = await checkCsrf(formData);
     if (csrfErr) return csrfErr;
     const input = parseProductForm(formData);
-    if (!input) return { ok: false, message: "商品信息不合法：请检查名称、URL 标识、价格（美分）及图片链接" };
+    if (!input) return { ok: false, message: "请检查商品名称、URL 标识和图片链接" };
     try {
       const sku = parseSkuForm(formData);
       if (!sku) return { ok: false, message: "请检查首个规格的名称、编码、单价和交付设置" };
@@ -301,6 +302,9 @@ export async function deleteProductAction(
   });
 }
 
+const skuPriceUsd = z.string().regex(/^(?:\d{1,6}|\d{0,6}\.\d{1,2})$/)
+  .transform((usd) => toMinorUnits(usd.startsWith(".") ? `0${usd}` : usd));
+
 const skuSchema = z.object({
   code: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/),
   name: z.string().trim().min(1).max(100),
@@ -315,8 +319,11 @@ function parseSkuForm(form: FormData) {
   const fulfillmentType = form.get("fulfillmentType");
   const fields = String(form.get("inputFields") ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   if (fields.some((field) => field === "prototype" || field in Object.prototype) || new Set(fields).size !== fields.length) return null;
+  const usd = form.get("priceUsd");
+  // 升级前已打开的表单仍以 priceMinor 提交美分。
+  const priceCents = usd === null ? form.get("priceMinor") : skuPriceUsd.safeParse(usd).data;
   return skuSchema.safeParse({
-    code: form.get("code"), name: form.get("skuName"), priceCents: form.get("priceMinor"),
+    code: form.get("code"), name: form.get("skuName"), priceCents,
     status: form.get("skuStatus"), fulfillmentType,
     manualStock: fulfillmentType === "manual" ? (form.get("manualStock") || 0) : 0,
     inputFields: fulfillmentType === "manual" ? fields : [],

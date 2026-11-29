@@ -15,7 +15,7 @@ import {
   csrfToken,
   ensureAdminBootstrapped,
 } from "@/server/admin-auth";
-import { resetDb } from "../helpers";
+import { resetDb, seedAutoProduct } from "../helpers";
 
 // loginAdmin 内部读取请求头（限速 IP）；测试环境模拟空请求头
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -123,25 +123,29 @@ describe("管理员鉴权", () => {
     const csrf = await csrfToken();
     const form = new FormData();
     for (const [key, value] of Object.entries({
-      csrf, name: "测试服务", slug: "service", skuName: "激活码", code: "CODE", priceMinor: "100", skuStatus: "on", fulfillmentType: "auto",
+      csrf, name: "测试服务", slug: "service", skuName: "激活码", code: "CODE", priceUsd: "19.99", skuStatus: "on", fulfillmentType: "auto",
     })) form.set(key, value);
     expect(await createProductAction(null, form)).toMatchObject({ok: true});
     const [auto] = await db.select().from(skus);
+    expect(auto?.priceCents).toBe(1999);
     form.set("productId", String(auto!.productId));
     form.set("skuName", "开通服务");
     form.set("code", "SERVICE");
+    form.set("priceUsd", "0.01");
     form.set("fulfillmentType", "manual");
     form.set("manualStock", "3");
     form.set("inputFields", "服务账号");
     expect(await saveSkuAction(null, form)).toMatchObject({ok: true});
     const [manual] = await db.select().from(skus).where(eq(skus.code, "SERVICE"));
-    expect(manual).toMatchObject({manualStock: 3, inputFields: ["服务账号"]});
+    expect(manual).toMatchObject({manualStock: 3, priceCents: 1, inputFields: ["服务账号"]});
     form.set("skuId", String(manual!.id));
     form.set("stockDelta", "-4");
     expect(await saveSkuAction(null, form)).toMatchObject({ok: false});
     form.set("stockDelta", "-2");
+    form.set("priceUsd", "12");
     expect(await saveSkuAction(null, form)).toMatchObject({ok: true});
-    expect((await db.select().from(skus).where(eq(skus.id, manual!.id)))[0]?.manualStock).toBe(1);
+    const [updated] = await db.select().from(skus).where(eq(skus.id, manual!.id));
+    expect(updated).toMatchObject({ manualStock: 1, priceCents: 1200 });
     form.set("label", "首次入库");
     form.set("content", "ONE\nONE\nTWO");
     expect(await importCardsAction(null, form)).toMatchObject({ok: false});
@@ -154,6 +158,26 @@ describe("管理员鉴权", () => {
     form.set("id", String(auto!.productId));
     expect(await deleteProductAction(null, form)).toMatchObject({ok:false, message: expect.stringContaining("保留批次")});
     expect(await db.select().from(cardBatches)).toHaveLength(1);
+  });
+
+  it("旧规格表单仍按美分保存，同时提交的旧值不能覆盖无效美元单价", async () => {
+    await createSessionCookie((await loginAdmin("admin", "super-secret-1"))!);
+    const { productId, skuId } = await seedAutoProduct("legacy-price", 0);
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: await csrfToken(), productId: String(productId), skuId: String(skuId),
+      code: "legacy-price", skuName: "标准", skuStatus: "on", fulfillmentType: "auto", priceMinor: "199",
+    })) form.set(key, value);
+    const savedPrice = () => db.select({ priceCents: skus.priceCents }).from(skus).where(eq(skus.id, skuId));
+    expect((await saveSkuAction(null, form)).ok).toBe(true);
+    expect(await savedPrice()).toEqual([{ priceCents: 199 }]);
+
+    form.set("priceMinor", "500");
+    for (const price of ["0.001", "1000000", "0", ""]) {
+      form.set("priceUsd", price);
+      expect((await saveSkuAction(null, form)).ok).toBe(false);
+      expect(await savedPrice()).toEqual([{ priceCents: 199 }]);
+    }
   });
 
   it("缺卡的未完成订单保留商品关联，订单关闭后允许删除", async () => {
@@ -182,7 +206,6 @@ describe("管理员鉴权", () => {
     expect((await deleteProductAction(null, form)).ok).toBe(false);
     form.set("name", "已删除的商品");
     form.set("slug", product!.slug);
-    form.set("priceMinor", "100");
     expect((await updateProductAction(null, form)).ok).toBe(false);
     expect((await deleteCategoryAction(null, form)).ok).toBe(false);
   });

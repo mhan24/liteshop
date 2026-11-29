@@ -2,6 +2,7 @@
 
 import { useId, useState } from "react";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
+import { formatMinor } from "@/lib/money";
 import type { SkuView } from "@/server/catalog";
 
 export function SkuFields({ sku }: { sku?: SkuView }) {
@@ -12,7 +13,12 @@ export function SkuFields({ sku }: { sku?: SkuView }) {
     {sku && <input type="hidden" name="skuId" value={sku.id} />}
     <div><Label htmlFor={id+"-name"}>规格名称</Label><Input id={id+"-name"} name="skuName" required maxLength={100} defaultValue={sku?.name} /></div>
     <div><Label htmlFor={id+"-code"}>SKU 编码（字母、数字、短横线或下划线）</Label><Input id={id+"-code"} name="code" required maxLength={64} defaultValue={sku?.code} /></div>
-    <div><Label htmlFor={id+"-price"}>单价（美分）</Label><Input id={id+"-price"} className="data" name="priceMinor" type="number" min={1} max={99999999} required defaultValue={sku?.priceCents} /></div>
+    <div>
+      <Label htmlFor={id+"-price"}>单价（美元）</Label>
+      <Input id={id+"-price"} className="data" name="priceUsd" type="number" inputMode="decimal"
+        min="0.01" max="999999.99" step="0.01" placeholder="19.99" required
+        defaultValue={sku ? formatMinor(sku.priceCents) : undefined} />
+    </div>
     <div><Label htmlFor={id+"-status"}>规格状态</Label><Select id={id+"-status"} name="skuStatus" defaultValue={sku?.status ?? "on"}><option value="on">上架</option><option value="off">下架</option></Select></div>
     <div>
       <Label htmlFor={id+"-type"}>交付方式</Label>
