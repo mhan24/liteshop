@@ -1,25 +1,20 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, DrizzleQueryError, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation } from "@/server/db-tx";
 import { db } from "@/db";
 import { categories, cards, cardBatches, orderItems, orders, products, skus } from "@/db/schema";
-import { errorCategory } from "@/lib/error-category";
+import { adminFormError, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
 import { toMinorUnits } from "@/lib/money";
 import { encryptSecret } from "@/lib/secret-box";
 import {
-  validCsrf,
-  expiredAdminForm,
-  type AdminSession,
   audit,
   endAdminSession,
   changeAdminCredentials,
   loginAdmin,
-  requireAdminSession,
-  requireOwnerSession,
 } from "@/server/admin-auth";
 import {
   adminCloseOrder,
@@ -38,42 +33,6 @@ import { updateConfig } from "@/server/settings";
 
 /** 管理后台 Server Actions（统一 useActionState 内联反馈，POST 直返，无 GET 重定向） */
 
-export interface AdminActionResult {
-  ok: boolean;
-  message: string;
-}
-
-class ConfigInputError extends Error {}
-
-type AdminOperation = (session: AdminSession) => Promise<AdminActionResult>;
-
-function withOwner(form: FormData, fn: AdminOperation) {
-  return withAdmin(form, fn, requireOwnerSession);
-}
-
-async function withAdmin(
-  form: FormData,
-  fn: AdminOperation,
-  authorize = requireAdminSession
-): Promise<AdminActionResult> {
-  try {
-    const session = await authorize();
-    if (!await validCsrf(session, form.get("csrf"))) return expiredAdminForm;
-    return await fn(session);
-  } catch (err) {
-    if (err instanceof Error && err.message === "FORBIDDEN") return { ok: false, message: "此操作仅限店主" };
-    if (err instanceof ConfigInputError) return { ok: false, message: err.message };
-    if (err instanceof Error && err.message === "UNAUTHORIZED") {
-      return { ok: false, message: "请先登录" };
-    }
-    if (err instanceof DrizzleQueryError) {
-      console.error("[admin] 数据库操作失败", errorCategory(err));
-      return { ok: false, message: "数据保存失败，请刷新后重试" };
-    }
-    throw err;
-  }
-}
-
 function revalidateStorefront(): void {
   revalidatePath("/", "layout");
 }
@@ -87,9 +46,13 @@ export async function loginAction(
   const username = String(formData.get("username") ?? "").trim();
   const password = String(formData.get("password") ?? "");
   if (!username || !password) return { ok: false, message: "请输入用户名与密码" };
-  const session = await loginAdmin(username, password);
-  if (!session) return { ok: false, message: "用户名或密码错误（连续失败 5 次将锁定 15 分钟）" };
-  return { ok: true, message: "登录成功" };
+  try {
+    const session = await loginAdmin(username, password);
+    if (!session) return { ok: false, message: "用户名或密码错误（连续失败 5 次将锁定 15 分钟）" };
+    return { ok: true, message: "登录成功" };
+  } catch (error) {
+    return adminFormError(error);
+  }
 }
 
 export async function logoutAction(): Promise<void> {
@@ -144,8 +107,9 @@ export async function saveCategoryAction(
         return null;
       });
       if (error) return error;
-    } catch {
-      return { ok: false, message: "分类保存失败，该 URL 标识可能已存在" };
+    } catch (error) {
+      if (isUniqueViolation(error, "categories_slug_unique")) return { ok: false, message: "分类 URL 标识已被使用" };
+      throw error;
     }
     revalidateStorefront();
     return { ok: true, message: "分类已保存" };
@@ -217,8 +181,10 @@ export async function createProductAction(
         await tx.insert(skus).values({ ...sku, productId: product!.id });
         await audit("product.create", input.slug, session.username, tx);
       });
-    } catch {
-      return { ok: false, message: "商品创建失败，请检查商品 URL 标识、规格编码和分类" };
+    } catch (error) {
+      if (isUniqueViolation(error, "products_slug_unique")) return { ok: false, message: "商品 URL 标识已被使用" };
+      if (isUniqueViolation(error, "skus_code_unique")) return { ok: false, message: "规格编码已被使用" };
+      throw error;
     }
     revalidateStorefront();
     return { ok: true, message: "商品已创建" };
@@ -246,8 +212,9 @@ export async function updateProductAction(
         return null;
       });
       if (error) return error;
-    } catch {
-      return { ok: false, message: "商品保存失败，该 URL 标识可能已被其他商品使用" };
+    } catch (error) {
+      if (isUniqueViolation(error, "products_slug_unique")) return { ok: false, message: "商品 URL 标识已被使用" };
+      throw error;
     }
     revalidateStorefront();
     return { ok: true, message: "商品已保存" };
@@ -442,7 +409,7 @@ export async function retryDeliveryAction(
 /** 凭据输入框语义：留空 = 保持原值；__CLEAR__ = 清除；其它 = 加密后替换 */
 function nextSecret(submitted: string, existing: string, requiredMessage?: string): string {
   const value = submitted === "__CLEAR__" ? "" : submitted === "" ? existing : encryptSecret(submitted);
-  if (!value && requiredMessage) throw new ConfigInputError(requiredMessage);
+  if (!value && requiredMessage) throw new AdminInputError(requiredMessage);
   return value;
 }
 

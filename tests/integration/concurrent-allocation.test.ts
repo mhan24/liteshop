@@ -19,7 +19,7 @@ describe("并发卡密分配", () => {
     const { skuId } = await seedAutoProduct("race1", total);
     const results = await Promise.all(
       Array.from({ length: total }, (_, i) =>
-        createOrder({ checkoutKey: crypto.randomUUID(), email: `buyer${i}@test.dev`, items: [{ skuId, quantity: 1 }] })
+        createOrder({ checkoutKey: crypto.randomUUID(), email: `buyer${i}@test.dev`, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] })
       )
     );
     expect(results).toHaveLength(total);
@@ -35,7 +35,7 @@ describe("并发卡密分配", () => {
     const attempts = 12;
     const settled = await Promise.allSettled(
       Array.from({ length: attempts }, (_, i) =>
-        createOrder({ checkoutKey: crypto.randomUUID(), email: `racer${i}@test.dev`, items: [{ skuId, quantity: 1 }] })
+        createOrder({ checkoutKey: crypto.randomUUID(), email: `racer${i}@test.dev`, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] })
       )
     );
     expect(settled.filter((s) => s.status === "fulfilled")).toHaveLength(5);
@@ -56,8 +56,8 @@ describe("并发卡密分配", () => {
       checkoutKey: crypto.randomUUID(),
       email: "buyer@test.dev",
       items: [
-        { skuId, quantity: 2 },
-        { skuId: secondSku, quantity: 3 },
+        { skuId, unitPriceCents: 100, quantity: 2 },
+        { skuId: secondSku, unitPriceCents: 100, quantity: 3 },
       ],
     });
     const orderRows = await db.select().from(orders).where(eq(orders.orderNo, r.orderNo));

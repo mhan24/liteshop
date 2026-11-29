@@ -13,7 +13,7 @@ export const buyerChallenges = pgTable(
   {
     email: text("email").notNull(),
     purpose: text("purpose", { enum: ["register", "reset"] }).notNull(),
-    codeHash: text("code_hash").notNull(),
+    nonce: uuid("nonce").notNull().defaultRandom(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.email, t.purpose] })]

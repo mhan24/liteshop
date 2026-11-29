@@ -36,11 +36,14 @@ beforeEach(async () => {
   vi.mocked(sendMail).mockClear();
 });
 
+function readCode(text: string) {
+  return text.match(/\b[A-F0-9]{12}\b/)![0];
+}
+
 async function codeFor(purpose: Purpose) {
   await updateConfig({ smtpEnabled: true, smtpHost: "smtp.example.test", smtpFrom: "shop@example.test" });
   expect((await requestBuyerCode(email, purpose)).ok).toBe(true);
-  const text = vi.mocked(sendMail).mock.lastCall![3];
-  return text.match(/\b[A-F0-9]{12}\b/)![0];
+  return readCode(vi.mocked(sendMail).mock.lastCall![3]);
 }
 
 async function orderFixture() {
@@ -81,11 +84,55 @@ async function orderFixture() {
 }
 
 describe("买家身份和订单归属", () => {
+  it("并发发送及失败重发均保留原验证码和到期时间", async () => {
+    await updateConfig({ smtpEnabled: true, smtpHost: "smtp.example.test", smtpFrom: "shop@example.test" });
+    const results = await Promise.all([requestBuyerCode(email, "register"), requestBuyerCode(email, "register")]);
+    expect(results.every((r) => r.ok)).toBe(true);
+    const sent = vi.mocked(sendMail);
+    const [first, second] = sent.mock.calls.map((call) => readCode(call[3]));
+    expect(first).toBeDefined();
+    expect(second).toBe(first);
+    const original = await db.select().from(buyerChallenges);
+    sent.mockResolvedValueOnce({ ok: false, error: "SMTP unavailable" });
+    expect((await requestBuyerCode(email, "register")).ok).toBe(false);
+    expect(await db.select().from(buyerChallenges)).toEqual(original);
+    expect(await finishBuyerChallenge(email, "register", first!, password)).toBe(true);
+  });
+
+  it("重发邮件尚未送达时可核销，迟到的重发不会恢复已使用的重置码", async () => {
+    await db.insert(buyers).values({ email, passwordHash: "unused" });
+    const first = await codeFor("reset");
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const sent = vi.mocked(sendMail);
+    sent.mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { ok: true };
+    });
+    const ongoing = requestBuyerCode(email, "reset");
+    try {
+      await Promise.race([started.promise, ongoing.then(() => { throw new Error("未开始重发"); })]);
+      expect(readCode(sent.mock.lastCall![3])).toBe(first);
+      expect(await finishBuyerChallenge(email, "reset", first, password)).toBe(true);
+    } finally {
+      release.resolve();
+      await ongoing;
+    }
+    expect(await db.select().from(buyerChallenges)).toHaveLength(0);
+    const next = await codeFor("reset");
+    expect(next).not.toBe(first);
+    expect(await finishBuyerChallenge(email, "reset", first, "AnotherPassword123")).toBe(false);
+    expect(await finishBuyerChallenge(email, "reset", next, "AnotherPassword123")).toBe(true);
+  });
+
   it("验证码限用途、过期和单次使用；修改密码同时撤销所有旧会话", async () => {
     const old = await codeFor("register");
     await db.update(buyerChallenges).set({ expiresAt: new Date(0) });
     expect(await finishBuyerChallenge(email, "register", old, password)).toBe(false);
     const code = await codeFor("register");
+    expect(code).not.toBe(old);
+    expect(await finishBuyerChallenge(email, "register", old, password)).toBe(false);
     expect(await finishBuyerChallenge(email, "reset", code, password)).toBe(false);
     expect(
       await Promise.all([

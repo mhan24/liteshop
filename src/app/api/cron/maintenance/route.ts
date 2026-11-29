@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { runMaintenance } from "@/server/maintenance";
+import { errorCategory } from "@/lib/error-category";
 import { env } from "@/lib/env";
 import { rateLimit } from "@/lib/rate-limit";
 
@@ -14,7 +15,12 @@ export async function POST(request: Request) {
     return new Response("too many", { status: 429 });
   }
 
-  return Response.json(await runMaintenance());
+  try {
+    return Response.json(await runMaintenance());
+  } catch (error) {
+    console.error("[maintenance] 维护失败", errorCategory(error));
+    return Response.json({ ok: false }, { status: 500 });
+  }
 }
 
 /** Authorization: Bearer <CRON_SECRET>（不走 query：密钥会进访问日志）；常量时间比较 */

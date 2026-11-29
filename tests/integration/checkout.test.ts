@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { cards, orders, payments } from "@/db/schema";
+import { cards, orders, payments, skus } from "@/db/schema";
+import * as buyerSessions from "@/server/buyers";
+import * as gateways from "@/server/payments";
 import { createOrder, OrderError } from "@/server/orders";
 import * as orderNumbers from "@/lib/order-no";
 import { checkoutAction } from "@/actions/shop";
@@ -22,7 +24,7 @@ describe("游客下单（createOrder）", () => {
     const result = await createOrder({
       checkoutKey: crypto.randomUUID(),
       email: "buyer@test.dev",
-      items: [{ skuId, quantity: 2 }],
+      items: [{ skuId, unitPriceCents: 990, quantity: 2 }],
     });
 
     expect(result.orderNo).toMatch(/^LS\d{14}[A-F0-9]{6}$/);
@@ -49,7 +51,7 @@ describe("游客下单（createOrder）", () => {
   it("库存不足：整体失败且不留任何订单/占用", async () => {
     const { skuId } = await seedAutoProduct("p2", 1);
     await expect(
-      createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 3 }] })
+      createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 3 }] })
     ).rejects.toMatchObject({ code: "OUT_OF_STOCK", message: expect.stringContaining("库存不足") });
     const allOrders = await db.select().from(orders);
     expect(allOrders).toHaveLength(0);
@@ -57,9 +59,71 @@ describe("游客下单（createOrder）", () => {
     expect(allCards.every((c) => c.status === "available")).toBe(true);
   });
 
+  it("同总价的规格改价也需逐项重新确认，之后改价或停用网关仍能取回原回执", async () => {
+    const a = await seedAutoProduct("quote-a", 1, 110);
+    const b = await seedAutoProduct("quote-b", 1, 90);
+    const lines = [
+      { skuId: a.skuId, unitPriceCents: 100, quantity: 1 },
+      { skuId: b.skuId, unitPriceCents: 100, quantity: 1 },
+    ];
+    const form = new FormData();
+    form.set("buyerId", "");
+    form.set("email", "buyer@test.dev");
+    form.set("checkoutKey", crypto.randomUUID());
+    form.set("items", JSON.stringify(lines));
+    const payment = vi.spyOn(mockAdapter, "createPayment");
+    const gateway = vi.spyOn(gateways, "getActiveGateway");
+    try {
+      expect(await checkoutAction(null, form)).toMatchObject({ ok: false, refreshQuote: true });
+      expect(await db.select().from(orders)).toHaveLength(0);
+      expect(await db.select().from(cards).where(eq(cards.status, "available"))).toHaveLength(2);
+      expect(payment).not.toHaveBeenCalled();
+
+      lines[0]!.unitPriceCents = 110;
+      lines[1]!.unitPriceCents = 90;
+      form.set("items", JSON.stringify(lines));
+      const first = await checkoutAction(null, form);
+      expect(first.ok).toBe(true);
+      await db.update(skus).set({ priceCents: 205 }).where(eq(skus.id, a.skuId));
+      lines[0]!.unitPriceCents = 205;
+      form.set("items", JSON.stringify(lines));
+      gateway.mockResolvedValue(null);
+      expect(await checkoutAction(null, form)).toMatchObject({
+        ok: true,
+        data: { orderNo: first.data!.orderNo, queryPassword: first.data!.queryPassword, totalDisplay: first.data!.totalDisplay },
+      });
+      expect(payment).toHaveBeenCalledTimes(1);
+      expect(await db.select().from(orders)).toHaveLength(1);
+    } finally {
+      payment.mockRestore();
+      gateway.mockRestore();
+    }
+  });
+
+  it("登录、登出或切换会员后，旧结算页不能创建订单", async () => {
+    const { skuId } = await seedAutoProduct("buyer-session", 1);
+    const form = new FormData();
+    form.set("email", "buyer@test.dev");
+    form.set("checkoutKey", crypto.randomUUID());
+    form.set("items", JSON.stringify([{ skuId, unitPriceCents: 100, quantity: 1 }]));
+    const session = vi.spyOn(buyerSessions, "currentBuyer");
+    try {
+      const member = { id: 7, email: "buyer@test.dev" };
+      for (const [displayed, current] of [["", member], ["7", null], ["8", member]] as const) {
+        form.set("buyerId", displayed);
+        session.mockResolvedValue(current);
+        expect(await checkoutAction(null, form)).toMatchObject({ ok: false, message: expect.stringContaining("登录状态已变化") });
+      }
+      expect(await db.select().from(orders)).toHaveLength(0);
+      expect(await db.select().from(cards).where(eq(cards.status, "available"))).toHaveLength(1);
+    } finally {
+      session.mockRestore();
+    }
+  });
+
   it("订单号冲突后重试，库存仅按成功的订单占用", async () => {
     const { skuId } = await seedAutoProduct("retry", 2);
-    const input = { checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] };
+    const input = { checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] };
     const first = await createOrder(input);
     const generate = vi.spyOn(orderNumbers, "generateOrderNo").mockReturnValueOnce(first.orderNo);
     try {
@@ -78,7 +142,7 @@ describe("游客下单（createOrder）", () => {
       await expect(createOrder({
       checkoutKey: crypto.randomUUID(),
         email: "buyer@test.dev",
-        items: [{ skuId, quantity: 1 }, { skuId, quantity }],
+        items: [{ skuId, unitPriceCents: 100, quantity: 1 }, { skuId, unitPriceCents: 100, quantity }],
       })).rejects.toMatchObject({ code: "INVALID_INPUT" });
     }
     expect(await db.select().from(orders)).toHaveLength(0);
@@ -90,9 +154,10 @@ describe("游客下单（createOrder）", () => {
       kind: "closed", providerRef: "closed-transaction", message: "网关已关闭",
     });
     const form = new FormData();
+    form.set("buyerId", "");
     form.set("email", "buyer@test.dev");
     form.set("checkoutKey", crypto.randomUUID());
-    form.set("items", JSON.stringify([{ skuId, quantity: 1 }]));
+    form.set("items", JSON.stringify([{ skuId, unitPriceCents: 100, quantity: 1 }]));
     try {
       const receipt = await checkoutAction(null, form);
       expect(receipt).toMatchObject({
@@ -109,24 +174,24 @@ describe("游客下单（createOrder）", () => {
     const { skuId } = await seedAutoProduct("off1", 3);
     await db.update(products).set({ status: "off" }).where(eq(products.slug, "off1"));
     await expect(
-      createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] })
+      createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] })
     ).rejects.toThrow(/商品不存在或已下架/);
   });
 
   it("输入校验：邮箱 / 数量 / 空购物车", async () => {
     const { skuId } = await seedAutoProduct("p3", 3);
-    await expect(createOrder({ checkoutKey: crypto.randomUUID(), email: "bad", items: [{ skuId, quantity: 1 }] })).rejects.toThrow(
+    await expect(createOrder({ checkoutKey: crypto.randomUUID(), email: "bad", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] })).rejects.toThrow(
       OrderError
     );
     await expect(
-      createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 0 }] })
+      createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 0 }] })
     ).rejects.toThrow(OrderError);
     await expect(createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [] })).rejects.toThrow(OrderError);
   });
 
   it("查单密码哈希为 Argon2id 且可校验", async () => {
     const { skuId } = await seedAutoProduct("p4", 1);
-    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const orderRows = await db.select().from(orders).where(eq(orders.orderNo, r.orderNo));
     expect(orderRows[0]!.queryPasswordHash.startsWith("$argon2id$")).toBe(true);
     expect(r.queryPassword).toMatch(/^[2-9A-Z]{8}$/);

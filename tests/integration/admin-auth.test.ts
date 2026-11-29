@@ -5,14 +5,16 @@ import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
 import { changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
+import { createOperator, revokeOperator } from "@/actions/operators";
+import { processWorkbenchAction } from "@/actions/workbench";
+import { reviewLatePayment } from "@/actions/review-payment";
 import { getConfig, getSmtpConfig, updateConfig } from "@/server/settings";
-import { admins, adminSessions, cardBatches, cards, orderItems, orders, products, skus } from "@/db/schema";
+import { admins, adminSessions, cardBatches, cards, orderItems, orders, payments, products, skus } from "@/db/schema";
 import {
   changeAdminCredentials,
   endAdminSession,
   getAdminSession,
   loginAdmin,
-  requireAdminSession,
   ensureAdminBootstrapped,
 } from "@/server/admin-auth";
 import { resetDb, seedAutoProduct } from "../helpers";
@@ -73,10 +75,60 @@ describe("管理员鉴权", () => {
     await db.insert(admins).values({ username: "staff", passwordHash: await hashPassword("staff-test-password") });
     await loginAdmin("staff", "staff-test-password");
     const form = new FormData();
-    form.set("csrf", (await requireAdminSession()).csrf);
+    form.set("csrf", (await getAdminSession())!.csrf);
     expect(await saveSmtpAction(null, form)).toMatchObject({ ok: false });
     await db.delete(admins).where(eq(admins.username, "staff"));
     expect(await getAdminSession()).toBeNull();
+  });
+
+  it("后台工作台、核款和运营账号表单在会话失效时返回登录提示", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await endAdminSession();
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    for (const action of [processWorkbenchAction, reviewLatePayment, createOperator, revokeOperator]) {
+      expect(await action(null, form)).toEqual({ ok: false, message: "请先登录" });
+    }
+
+    await db.insert(admins).values({ username: "staff", passwordHash: await hashPassword("staff-test-password") });
+    const staff = (await loginAdmin("staff", "staff-test-password"))!;
+    form.set("csrf", staff.csrf);
+    form.set("kind", "refund");
+    for (const action of [processWorkbenchAction, createOperator, revokeOperator]) {
+      expect(await action(null, form)).toEqual({ ok: false, message: "此操作仅限店主" });
+    }
+    form.set("kind", "reply");
+    form.set("csrf", owner.csrf);
+    for (const action of [processWorkbenchAction, reviewLatePayment]) {
+      expect(await action(null, form)).toEqual({ ok: false, message: "会话已过期，请刷新页面后重试" });
+    }
+  });
+
+  it("核款审计失败会回滚核款标记，日志只记录 SQLSTATE", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const [order] = await db.insert(orders).values({
+      orderNo: "late", checkoutKeyHash: "late", checkoutFingerprint: "fixture",
+      email: "buyer@example.test", queryPasswordHash: "fixture", totalCents: 100,
+    }).returning();
+    const [payment] = await db.insert(payments).values({
+      orderId: order!.id, channel: "mock", amountCents: 100, anomaly: "late",
+    }).returning();
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("paymentId", String(payment!.id));
+    form.set("resolution", "private-transfer-reference");
+    await db.execute(sql`ALTER TABLE audit_logs ADD CONSTRAINT test_block_review CHECK (action <> 'payment.review')`);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await reviewLatePayment(null, form)).toEqual({ ok: false, message: "数据库操作失败，请刷新后重试" });
+      expect(log.mock.calls).toEqual([["[admin] 数据库操作失败", "SQLSTATE 23514"]]);
+      const [saved] = await db.select().from(payments).where(eq(payments.id, payment!.id));
+      expect(saved!.reviewedAt).toBeNull();
+    } finally {
+      log.mockRestore();
+      await db.execute(sql`ALTER TABLE audit_logs DROP CONSTRAINT test_block_review`);
+    }
+    expect((await reviewLatePayment(null, form)).ok).toBe(true);
   });
 
   it("改密撤销现有会话，先完成密码验证的并发登录也无法签发新会话", async () => {
@@ -149,14 +201,14 @@ describe("管理员鉴权", () => {
     await getConfig();
     await db.execute(sql`UPDATE app_config SET data = jsonb_set(data, '{smtpPassEnc}', to_jsonb(${encryptSecret("new-password")}::text)) WHERE id = 1`);
     const form = new FormData();
-    form.set("csrf", (await requireAdminSession()).csrf);
+    form.set("csrf", (await getAdminSession())!.csrf);
     expect((await saveSmtpAction(null, form)).ok).toBe(true);
     expect((await getSmtpConfig()).pass).toBe("new-password");
   });
 
   it("同一商品支持卡密批次去重与独立的人工规格库存", async () => {
     await loginAdmin("admin", "super-secret-1");
-    const csrf = (await requireAdminSession()).csrf;
+    const csrf = (await getAdminSession())!.csrf;
     const form = new FormData();
     for (const [key, value] of Object.entries({
       csrf, name: "测试服务", slug: "service", skuName: "激活码", code: "CODE", priceUsd: "19.99", skuStatus: "on", fulfillmentType: "auto",
@@ -223,7 +275,7 @@ describe("管理员鉴权", () => {
     const { productId, skuId } = await seedAutoProduct("legacy-price", 0);
     const form = new FormData();
     for (const [key, value] of Object.entries({
-      csrf: (await requireAdminSession()).csrf, productId: String(productId), skuId: String(skuId),
+      csrf: (await getAdminSession())!.csrf, productId: String(productId), skuId: String(skuId),
       code: "legacy-price", skuName: "标准", skuStatus: "on", fulfillmentType: "auto", priceMinor: "199",
     })) form.set(key, value);
     const savedPrice = () => db.select({ priceCents: skus.priceCents }).from(skus).where(eq(skus.id, skuId));
@@ -251,7 +303,7 @@ describe("管理员鉴权", () => {
       unitPriceCents: 100, quantity: 1, lineTotalCents: 100,
     });
     const form = new FormData();
-    form.set("csrf", (await requireAdminSession()).csrf);
+    form.set("csrf", (await getAdminSession())!.csrf);
     form.set("id", String(product!.id));
     for (const status of ["pending", "reconciling", "paid"] as const) {
       await db.update(orders).set({ status }).where(eq(orders.id, order!.id));

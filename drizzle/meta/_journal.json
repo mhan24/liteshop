@@ -15,6 +15,13 @@
       "when": 1795947546919,
       "tag": "0001_admin_sessions_order_total",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795948966002,
+      "tag": "0002_buyer_challenge_nonce",
+      "breakpoints": true
     }
   ]
 }

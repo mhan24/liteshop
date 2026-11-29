@@ -12,8 +12,8 @@ export default async function AccountOrderPage({ params }: { params: Promise<{ o
   const buyer = await currentBuyer();
   if (!buyer) redirect("/account");
   const order = await ownedOrder(buyer.id, (await params).orderNo);
-  if (!order) notFound();
-  const view = await readOrderView(order);
+  const view = order && await readOrderView(order.id);
+  if (!view) notFound();
   return (
     <CounterPage>
       <CounterHeader title="订单详情" back="我的订单" href="/account" />

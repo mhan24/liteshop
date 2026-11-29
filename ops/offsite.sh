@@ -12,6 +12,7 @@ log() { echo "[offsite] $(date '+%F %T') $*"; }
 
 if [ -z "${RCLONE_CONFIG_OFFSITE_TYPE:-}" ]; then
   log "未配置异地备份（缺少 .env.offsite），备份只在本机，硬盘故障会一起丢失"
+  if [ "${1:-}" = "--once" ]; then exit 1; fi
   exec sleep infinity
 fi
 

@@ -24,7 +24,7 @@ function run(script: string, args: string[], env: Record<string, string>) {
 it("恢复失败保留旧备份、清理临时库并报告失败", () => {
   writeFileSync(join(dir, "liteshop-old.dump"), "previous");
   stub("pg_dump", 'for file do :; done; echo archive > "$file"');
-  stub("pg_restore", '[ "$1" = -l ]');
+  stub("pg_restore", "exit 1");
   stub("createdb", 'for db do :; done; echo "$db" > "$BACKUP_DIR/created"');
   stub("dropdb", 'for db do :; done; echo "$db" > "$BACKUP_DIR/dropped"');
   stub("psql", 'cat >/dev/null; echo archive > archive; touch dump-complete; echo "3|4|2" > counts');
@@ -33,6 +33,24 @@ it("恢复失败保留旧备份、清理临时库并报告失败", () => {
   expect(JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).result).toBe("fail");
   expect(readFileSync(join(dir, "dropped"), "utf8")).toBe(readFileSync(join(dir, "created"), "utf8"));
   expect(readdirSync(dir).filter(name => name.includes(".dump"))).toEqual(["liteshop-old.dump"]);
+});
+
+it("日常备份的数据段损坏时保留旧备份", () => {
+  writeFileSync(join(dir, "liteshop-old.dump"), "previous");
+  stub("date", 'case "$1" in +%u) echo 1;; *) exec /bin/date "$@";; esac');
+  stub("pg_dump", 'for file do :; done; echo truncated > "$file"');
+  stub("pg_restore", '[ "$1" = -l ]'); // 目录仍可读取，解码数据失败。
+  const result = run("backup", ["--once"], { FORCE_DRILL: "0", BACKUP_KEEP: "1" });
+  expect(result.status).toBe(1);
+  expect(JSON.parse(readFileSync(join(dir, "status.json"), "utf8"))).toMatchObject({ result: "fail", message: "备份文件损坏" });
+  expect(readdirSync(dir).filter(name => name.endsWith(".dump"))).toEqual(["liteshop-old.dump"]);
+});
+
+it("未配置异地备份时单次同步立即报告失败", () => {
+  stub("sleep", "exit 23");
+  const result = run("offsite", ["--once"], { RCLONE_CONFIG_OFFSITE_TYPE: "" });
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain("未配置异地备份");
 });
 
 it.each(["upload", "empty"])("异地备份 %s 时保留旧文件", mode => {
@@ -54,7 +72,7 @@ it("同一秒的并行备份分别发布，旧备份按份数清理", async () =
   writeFileSync(join(dir, "liteshop-20200101-000000.dump"), "old");
   stub("date", 'case "$1" in +%u) echo 1;; +%Y%m%d-%H%M%S) echo 20261128-120000;; *) exec /bin/date "$@";; esac');
   stub("pg_dump", 'for file do :; done; echo "$SAMPLE" > "$file"');
-  stub("pg_restore", '[ "$1" = -l ]');
+  stub("pg_restore", '[ "$1" = --file=/dev/null ]');
   await Promise.all(["first", "second"].map(SAMPLE =>
     promisify(execFile)("sh", ["ops/backup.sh", "--once"], {
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, BACKUP_DIR: dir, BACKUP_KEEP: "2", FORCE_DRILL: "0", SAMPLE },

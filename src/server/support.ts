@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, orderItems, orders } from "@/db/schema";
 import { supportCases, supportEvents } from "@/db/support";
+import type { Tx } from "./db-tx";
 
 const paidStatuses = ["paid", "completed"] as const;
 type CaseAction = (typeof supportEvents.$inferSelect)["action"];
@@ -35,15 +36,15 @@ export async function openSupportCase(orderId: string, itemId: number, reason: s
   });
 }
 
-export async function supportHistory(itemIds: number[]) {
+export async function supportHistory(tx: Tx, itemIds: number[]) {
   if (!itemIds.length) return [];
-  const cases = await db
+  const cases = await tx
     .select()
     .from(supportCases)
     .where(inArray(supportCases.itemId, itemIds))
     .orderBy(asc(supportCases.id));
   if (!cases.length) return [];
-  const events = await db
+  const events = await tx
     .select({
       caseId: supportEvents.caseId,
       id: supportEvents.id,

@@ -21,7 +21,7 @@ export default async function CheckoutPage() {
   return (
     <CounterPage>
       <CounterHeader title="订单结算" back="返回购物车" href="/cart" />
-      <CheckoutClient human={human} gatewayReady={gateway.ready} buyerEmail={buyer?.email} />
+      <CheckoutClient human={human} gatewayReady={gateway.ready} buyer={buyer} />
     </CounterPage>
   );
 }

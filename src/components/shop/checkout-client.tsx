@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useActionState, useEffect, useRef, useState } from "react";
-import { checkoutAction, quoteCartAction, type ActionResult, type CheckoutSuccess } from "@/actions/shop";
+import { startTransition, useActionState, useEffect, useRef, useState } from "react";
+import { checkoutAction, quoteCartAction, type CheckoutResult, type CheckoutSuccess } from "@/actions/shop";
 import { EmptyCart } from "./counter";
 import { useCart } from "./cart";
 import { TurnstileWidget } from "./turnstile-widget";
@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { formatMoney } from "@/lib/money";
+import { checkoutRequestIdentity } from "@/lib/checkout-request";
 import type { TurnstileClientConfig } from "@/server/settings";
+import type { Buyer } from "@/server/buyers";
 
 /**
  * 结算页：购物车明细 + 邮箱 + 人机验证 → 创建订单。
@@ -19,11 +21,11 @@ import type { TurnstileClientConfig } from "@/server/settings";
 export function CheckoutClient({
   human,
   gatewayReady,
-  buyerEmail,
+  buyer,
 }: {
   human: TurnstileClientConfig;
   gatewayReady: boolean;
-  buyerEmail?: string;
+  buyer: Buyer | null;
 }) {
   const { items: cart, setQuantity, remove, removePurchased } = useCart();
   const selection = cart
@@ -32,6 +34,7 @@ export function CheckoutClient({
     .join(",");
   const [quote, setQuote] = useState<{
     selection: string;
+    attempt: number;
     rows: Awaited<ReturnType<typeof quoteCartAction>>;
     failed?: boolean;
   }>();
@@ -41,17 +44,17 @@ export function CheckoutClient({
     let active = true;
     quoteCartAction(selection.split(",").map(Number)).then(
       (rows) => {
-        if (active) setQuote({ selection, rows });
+        if (active) setQuote({ selection, attempt, rows });
       },
       () => {
-        if (active) setQuote({ selection, rows: [], failed: true });
+        if (active) setQuote({ selection, attempt, rows: [], failed: true });
       }
     );
     return () => {
       active = false;
     };
   }, [selection, attempt]);
-  const ready = quote?.selection === selection && !quote?.failed;
+  const ready = quote?.selection === selection && quote.attempt === attempt && !quote.failed;
   const items = cart.map((row) => {
     const sku = quote?.rows.find((sku) => sku.id === row.skuId);
     return sku
@@ -68,7 +71,7 @@ export function CheckoutClient({
   });
   const pendingKey = useRef({ signature: "", key: "" });
   const [state, formAction, pending] = useActionState(
-    async (prev: ActionResult<CheckoutSuccess> | null, form: FormData) => {
+    async (prev: CheckoutResult | null, form: FormData): Promise<CheckoutResult> => {
       const lines = items.map((row) => ({
         skuId: row.skuId,
         quantity: row.quantity,
@@ -78,9 +81,12 @@ export function CheckoutClient({
             String(form.get(`field-${row.skuId}-${index}`) ?? "").trim(),
           ])
         ),
+        unitPriceCents: row.priceCents,
       }));
+      form.set("buyerId", String(buyer?.id ?? ""));
       form.set("items", JSON.stringify(lines));
-      const payload = JSON.stringify([buyerEmail ?? null, form.get("email"), form.get("note"), lines]);
+      const payload = checkoutRequestIdentity(buyer?.id ?? null, String(form.get("email") ?? ""),
+        String(form.get("note") ?? ""), lines);
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
       const signature = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
         ""
@@ -96,7 +102,13 @@ export function CheckoutClient({
         /* 私密浏览时复用当前组件中的幂等键。 */
       }
       form.set("checkoutKey", pendingKey.current.key);
-      const result = await checkoutAction(prev, form);
+      let result: CheckoutResult;
+      try {
+        result = await checkoutAction(prev, form);
+      } catch {
+        return { ok: false, message: "未收到结算回执，请保留当前下单信息，再次提交以查询结果。" };
+      }
+      if (result.refreshQuote) setAttempt((n) => n + 1);
       if (result.ok) {
         try {
           sessionStorage.removeItem(storageKey);
@@ -158,7 +170,7 @@ export function CheckoutClient({
             {d.queryPassword}
           </p>
           <p className="text-sm text-muted">
-            {buyerEmail
+            {buyer
               ? "本单已保存到会员账户。游客查询时需提供下单邮箱、订单号和查单密码。"
               : "密码仅在此显示。请连同订单号一起保存，用于查询交付和申请售后。"}
           </p>
@@ -189,7 +201,12 @@ export function CheckoutClient({
   const total = items.reduce((acc, i) => acc + i.priceCents * i.quantity, 0);
 
   return (
-    <form action={formAction} className="counter-ticket">
+    <form method="post" onSubmit={(event) => {
+      event.preventDefault();
+      if (pending || !ready || items.length > 20) return;
+      const form = new FormData(event.currentTarget);
+      startTransition(() => formAction(form));
+    }} className="counter-ticket">
       <section className="counter-panel">
         <h2 className="counter-heading">选购明细</h2>
         {quote?.failed && (
@@ -232,7 +249,7 @@ export function CheckoutClient({
                   移除
                 </Button>
               </div>
-              {ready && item.inputFields.length > 0 && (
+              {quote?.selection === selection && item.inputFields.length > 0 && (
                 <fieldset className="w-full space-y-2">
                   <legend className="text-sm">交付所需信息</legend>
                   {item.inputFields.map((field, index) => {
@@ -259,13 +276,13 @@ export function CheckoutClient({
               name="email"
               autoComplete="email"
               type="email"
-              defaultValue={buyerEmail}
-              readOnly={!!buyerEmail}
+              defaultValue={buyer?.email}
+              readOnly={!!buyer}
               required
               placeholder="you@example.com"
             />
             <p className="text-xs leading-5 text-muted">
-              {buyerEmail ? "本订单将保存到当前会员账户。" : "请保存此邮箱，用于查询订单和交付内容。"}
+              {buyer ? "本订单将保存到当前会员账户。" : "请保存此邮箱，用于查询订单和交付内容。"}
             </p>
           </div>
 
@@ -304,7 +321,7 @@ export function CheckoutClient({
 
           {!gatewayReady ? (
             <p className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2 text-sm text-tint-red-fg">
-              收款通道尚未就绪，暂时无法下单，请联系客服或稍后再试。
+              收款通道暂不可用。已提交过的订单可用原信息重试，取回订单回执。
             </p>
           ) : null}
         </div>
@@ -353,7 +370,7 @@ export function CheckoutClient({
           </dl>
           <Button
             type="submit"
-            disabled={pending || !gatewayReady || !ready || items.length > 20}
+            disabled={pending || !ready || items.length > 20}
             className="w-full"
           >
             {pending ? "正在创建订单…" : !ready ? "正在核对规格…" : `提交订单 · ${formatMoney(total)}`}

@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLogs, deliveries, orderItems, orders, payments } from "@/db/schema";
+import { auditLogs, orderItems, orders, payments } from "@/db/schema";
 import { guestOrder } from "./buyers";
 import { deliverPaidLines } from "./fulfillment";
 import { assertTransition } from "./order-state";
@@ -52,9 +52,12 @@ export async function sweepExpired(limit = 200): Promise<SweepResult> {
   // Leave time for email and notifications if every gateway call consumes its 15-second timeout.
   const deadline = performance.now() + 15_000;
   for (let offset = 0; offset < pending.length && performance.now() < deadline; offset += 4) {
-    await Promise.all(pending.slice(offset, offset + 4).map(async ({ orderNo }) => {
+    const batch = await Promise.allSettled(pending.slice(offset, offset + 4).map(async ({ orderNo }) => {
       if (await syncCancellation(orderNo) === "closed") closed.push(orderNo);
     }));
+    for (const result of batch) {
+      if (result.status === "rejected") throw result.reason;
+    }
   }
   return { closedOrders: closed };
 }
@@ -69,7 +72,7 @@ export async function cancelPendingOrder(
 ): Promise<{ ok: boolean; message: string }> {
   const order = await guestOrder(email, orderNo, password);
   if (!order) return { ok: false, message: "订单不存在，或下单邮箱与查单密码不匹配" };
-  return requestClose(orderNo);
+  return requestClose(order.orderNo);
 }
 
 /** 待支付订单继续付款；LitePay 复用尚在有效期的原交易。 */
@@ -171,42 +174,6 @@ export async function retryDelivery(orderNo: string, actor: string): Promise<{ o
       ? { ok: true, message: completed ? "订单已全部交付" : "自动交付已完成，余下规格等待人工交付" }
       : { ok: false, message: "可用卡密不足，请先导入卡密再重试" };
   });
-}
-
-/** 待发送交付邮件 */
-export async function pendingDeliveryEmails(limit = 50) {
-  return db
-    .select({
-      deliveryId: deliveries.id,
-      orderNo: orders.orderNo,
-      email: orders.email,
-      content: deliveries.content,
-      attempts: deliveries.emailAttempts,
-    })
-    .from(deliveries)
-    .innerJoin(orders, eq(deliveries.orderId, orders.id))
-    .where(
-      and(
-        sql`${deliveries.emailSentAt} is null`,
-        sql`${deliveries.emailAttempts} < 5`
-      )
-    )
-    .orderBy(asc(deliveries.id))
-    .limit(limit);
-}
-
-export async function markDeliveryEmailSent(deliveryId: number): Promise<void> {
-  await db
-    .update(deliveries)
-    .set({ emailSentAt: new Date(), emailError: null })
-    .where(eq(deliveries.id, deliveryId));
-}
-
-export async function markDeliveryEmailFailed(deliveryId: number, error: string): Promise<void> {
-  await db
-    .update(deliveries)
-    .set({ emailAttempts: sql`${deliveries.emailAttempts} + 1`, emailError: error.slice(0, 500) })
-    .where(eq(deliveries.id, deliveryId));
 }
 
 /** 公开付款状态页只读取展示所需的订单、商品与当前付款链接。 */

@@ -14,6 +14,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+node -e 'process.exit(typeof fetch === "function" && typeof AbortSignal.timeout === "function" ? 0 : 1)' 2>/dev/null || {
+  echo "部署端健康检查需要支持 fetch 和 AbortSignal.timeout 的 Node.js，请安装项目使用的 Node.js 24" >&2
+  exit 1
+}
+
 DEPLOY_ENV_FILE=".deploy.env"
 [ -f "$DEPLOY_ENV_FILE" ] || { echo "✗ 缺少 ${DEPLOY_ENV_FILE}（参照 .deploy.env.example）"; exit 1; }
 # shellcheck disable=SC1090
@@ -125,7 +130,7 @@ mkdir -p backups
 tmp=$(mktemp "backups/pre-deploy-$(date +%Y%m%d-%H%M%S).XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 docker compose exec -T db sh -ec 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F c' > "$tmp"
-docker compose exec -T db pg_restore -l < "$tmp" > /dev/null
+docker compose exec -T db pg_restore --file=/dev/null < "$tmp"
 ln "$tmp" "$tmp.dump"
 echo "  $tmp.dump"
 suffix=${tmp#backups/pre-deploy-}
@@ -154,7 +159,7 @@ REMOTE
 
 # ---- 5. 外部验收和确认 ----
 echo "▶ 从部署端验证 $SITE_URL"
-curl -fsS --max-time 15 "$SITE_URL/api/health" >/dev/null
+node scripts/check-health.mjs "${SITE_URL%/}/api/health"
 remote_script "$REMOTE_DIR" "$STAGE" "$SHA" "$ENV_BEFORE" <<'REMOTE'
 set -eu
 cd "$1"

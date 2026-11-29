@@ -35,11 +35,11 @@ export interface ActionResult<T = undefined> {
 }
 
 const checkoutSchema = z.object({
-  email: z.string().email().max(200),
+  email: z.string().trim().email().max(200),
   note: z.string().max(500).optional(),
   checkoutKey: z.string().uuid(),
   items: z
-    .array(z.object({ skuId: z.number().int().positive(), quantity: z.number().int().min(1).max(99),
+    .array(z.object({ skuId: z.number().int().positive(), unitPriceCents: z.number().int().nonnegative(), quantity: z.number().int().min(1).max(99),
       inputValues: z.record(z.string().min(1).max(50), z.string().trim().min(1).max(500)).optional(),
     }))
     .min(1)
@@ -55,6 +55,8 @@ export interface CheckoutSuccess {
   reconciling: boolean;
 }
 
+export type CheckoutResult = ActionResult<CheckoutSuccess> & { refreshQuote?: boolean };
+
 async function clientIp(): Promise<string> {
   return clientIpFromHeaders(await headers());
 }
@@ -67,13 +69,15 @@ export async function quoteCartAction(ids: number[]) {
 export async function checkoutAction(
   _prev: ActionResult<CheckoutSuccess> | null,
   formData: FormData
-): Promise<ActionResult<CheckoutSuccess>> {
+): Promise<CheckoutResult> {
   const limited = rateLimit(`checkout:${await clientIp()}`, 10, 10 * 60_000);
   if (!limited.ok) {
     return { ok: false, message: `操作过于频繁，请 ${limited.retryAfterSeconds} 秒后重试` };
   }
 
   const buyer = await currentBuyer();
+  if (formData.get("buyerId") !== String(buyer?.id ?? "") || (buyer && formData.get("email") !== buyer.email))
+    return { ok: false, message: "登录状态已变化，请刷新结算页，确认下单账户后重新提交。" };
   let parsed: z.infer<typeof checkoutSchema>;
   try {
     parsed = checkoutSchema.parse({
@@ -114,7 +118,8 @@ export async function checkoutAction(
       },
     };
   } catch (err) {
-    if (err instanceof OrderError) return { ok: false, message: err.message };
+    if (err instanceof OrderError)
+      return { ok: false, message: err.message, refreshQuote: err.code === "PRICE_CHANGED" };
     console.error("[checkout]", errorCategory(err));
     return { ok: false, message: "下单失败，请稍后重试" };
   }

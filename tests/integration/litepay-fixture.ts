@@ -29,7 +29,7 @@ async function configureGateway(): Promise<void> {
 async function prepareLitepayOrder(slug: string, quantity = 1, cardCount = 3) {
   await configureGateway();
   const { skuId } = await seedAutoProduct(slug, cardCount, 100);
-  const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity }] });
+  const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity }] });
   const orderRows = await db.select().from(orders).where(eq(orders.orderNo, r.orderNo));
   const order = orderRows[0]!;
   const providerRef = `LP${Date.now().toString(36)}`;

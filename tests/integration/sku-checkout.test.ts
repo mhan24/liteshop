@@ -15,7 +15,7 @@ describe("SKU 结算与分行履约", () => {
 
   it("同一请求并发或丢失回执后重试只发起一次支付，且不能跨请求读取回执", async () => {
     const { skuId } = await seedAutoProduct("idempotency", 3);
-    const input = { email: "guest@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId, quantity: 1 }] };
+    const input = { email: "guest@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId, unitPriceCents: 100, quantity: 1 }] };
     const createPayment = vi.spyOn(mockAdapter, "createPayment");
     const [first, second] = await Promise.all([createOrder(input), createOrder(input)]);
     expect(first.orderNo).toBe(second.orderNo);
@@ -33,10 +33,10 @@ describe("SKU 结算与分行履约", () => {
     const [manual] = await db.insert(skus).values({ productId, code: "manual", name: "人工开通",
       priceCents: 203, manualStock: 2, inputFields: ["账号"], fulfillmentType: "manual" }).returning();
     const input = { email: "mixed@test.dev", checkoutKey: crypto.randomUUID(),
-      items: [{ skuId, quantity: 1 }, { skuId: manual!.id, quantity: 2 }] };
+      items: [{ skuId, unitPriceCents: 149, quantity: 1 }, { skuId: manual!.id, unitPriceCents: 203, quantity: 2 }] };
     await expect(createOrder(input)).rejects.toMatchObject({ code: "INVALID_INPUT" });
     const receipt = await createOrder({ ...input, items: [
-      { skuId, quantity: 1 }, { skuId: manual!.id, quantity: 2, inputValues: { "账号": "owner" } },
+      { skuId, unitPriceCents: 149, quantity: 1 }, { skuId: manual!.id, unitPriceCents: 203, quantity: 2, inputValues: { "账号": "owner" } },
     ] });
     expect(receipt.totalCents).toBe(555);
     expect((await db.select().from(skus).where(eq(skus.id, manual!.id)))[0]!.manualStock).toBe(0);
@@ -62,7 +62,7 @@ describe("SKU 结算与分行履约", () => {
     const { productId } = await seedAutoProduct("manual-stock", 0);
     const [manual] = await db.insert(skus).values({ productId, code: "m", name: "人工",
       priceCents: 100, manualStock: 1, fulfillmentType: "manual" }).returning();
-    const place = () => createOrder({ email: "a@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId: manual!.id, quantity: 1 }] });
+    const place = () => createOrder({ email: "a@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId: manual!.id, unitPriceCents: 100, quantity: 1 }] });
     const attempts = await Promise.allSettled([place(), place()]);
     expect(attempts.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     const [order] = await db.select().from(orders);
@@ -72,7 +72,7 @@ describe("SKU 结算与分行履约", () => {
 
   it("关单外部请求期间先确认的付款优先，随后返回的取消响应不会退回已售库存", async () => {
     const { skuId } = await seedAutoProduct("close-race", 1);
-    const { orderNo } = await createOrder({ checkoutKey: crypto.randomUUID(), email: "race@test.dev", items: [{ skuId, quantity: 1 }] });
+    const { orderNo } = await createOrder({ checkoutKey: crypto.randomUUID(), email: "race@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     vi.spyOn(mockAdapter, "cancelPayment").mockImplementationOnce(async () => {
       await payOrderWithMock(orderNo);
       return { ok: true, message: "success" };
@@ -87,7 +87,7 @@ describe("SKU 结算与分行履约", () => {
     const { skuId } = await seedAutoProduct("cancel-backlog", 5);
     const numbers: string[] = [];
     for (let index = 0; index < 5; index++) {
-      const order = await createOrder({ email: "a@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId, quantity: 1 }] });
+      const order = await createOrder({ email: "a@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
       numbers.push(order.orderNo);
       const requested = new Date(1000 + index);
       await db.update(orders).set({ status: "reconciling", cancelRequestedAt: requested, updatedAt: requested })

@@ -1,6 +1,7 @@
 import { beforeEach, expect, it } from "vitest";
 import { db } from "@/db";
-import { products, skus } from "@/db/schema";
+import sitemap from "@/app/sitemap";
+import { categories, products, skus } from "@/db/schema";
 import { listStoreProducts } from "@/server/catalog";
 import HomePage from "@/app/(shop)/page";
 import { resetDb } from "../helpers";
@@ -37,4 +38,18 @@ it("规格搜索保留同商品的所有上架规格，库存与报价按规格�
     {code:"MONTH", stock:3}, {code:"YEAR", stock:0},
   ] });
   expect(await listStoreProducts({ q:"停售" })).toEqual([]);
+});
+
+it("站点地图收录售罄商品和空分类，跳过下架商品与没有上架规格的商品", async () => {
+  await db.insert(categories).values({ name: "空分类", slug: "empty" });
+  const rows = await db.insert(products).values([
+    { name: "售罄", slug: "sold-out" }, { name: "无规格", slug: "no-skus" },
+    { name: "规格下架", slug: "retired-skus" }, { name: "商品下架", slug: "hidden", status: "off" },
+  ]).returning();
+  for (const product of rows.filter((p) => p.slug !== "no-skus")) {
+    await db.insert(skus).values({ productId: product.id, code: product.slug, name: "默认", priceCents: 100,
+      fulfillmentType: "auto", status: product.slug === "retired-skus" ? "off" : "on" });
+  }
+  expect((await sitemap()).map((entry) => new URL(entry.url).pathname))
+    .toEqual(["/", "/category/empty", "/products/sold-out"]);
 });

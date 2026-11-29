@@ -27,6 +27,7 @@ COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/drizzle ./drizzle
 COPY --from=builder /app/scripts/db/migrate.mjs ./scripts/db/migrate.mjs
+COPY --from=builder /app/scripts/check-health.mjs ./scripts/check-health.mjs
 # standalone 的 node_modules 由依赖追踪生成（drizzle-orm 被 Turbopack 打包进 chunk，
 # 但启动迁移脚本 scripts/db/migrate.mjs 需要完整包，从 builder 补拷）
 COPY --from=builder /app/node_modules/drizzle-orm ./node_modules/drizzle-orm
@@ -36,4 +37,4 @@ USER node
 EXPOSE 3000
 
 # 启动前执行版本化迁移（幂等），随后运行应用
-CMD ["sh", "-c", "node scripts/db/migrate.mjs && node server.js"]
+CMD ["sh", "-c", "node scripts/db/migrate.mjs && exec node server.js"]

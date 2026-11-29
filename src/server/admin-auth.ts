@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { cache } from "react";
@@ -98,18 +98,6 @@ export async function getAdminSession(): Promise<AdminSession | null> {
   return admin ? { ...admin, csrf: csrfFor(token) } : null;
 }
 
-export async function requireAdminSession(): Promise<AdminSession> {
-  const session = await getAdminSession();
-  if (!session) throw new Error("UNAUTHORIZED");
-  return session;
-}
-
-export async function requireOwnerSession(): Promise<AdminSession> {
-  const session = await requireAdminSession();
-  if (session.role !== "owner") throw new Error("FORBIDDEN");
-  return session;
-}
-
 /** RSC 布局与页面各自验证；同一次服务端渲染共用查询。 */
 export const requireAdminPageSession = cache(async () => {
   const session = await getAdminSession();
@@ -136,17 +124,6 @@ export async function changeAdminCredentials(adminId: number, password: string, 
     });
     return true;
   });
-}
-
-export const expiredAdminForm = { ok: false, message: "会话已过期，请刷新页面后重试" };
-
-export async function validCsrf(session: AdminSession, value: FormDataEntryValue | null): Promise<boolean> {
-  const origin = (await headers()).get("origin");
-  if (origin && origin !== env.SITE_URL) return false;
-  if (typeof value !== "string" || value.length !== session.csrf.length) return false;
-  const actual = Buffer.from(value);
-  const expected = Buffer.from(session.csrf);
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 /* ===== 审计 ===== */

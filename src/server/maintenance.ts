@@ -6,6 +6,16 @@ import { flushDeliveryEmails } from "./mail";
 import { flushNotifications } from "./notify";
 import { invalidateConfig } from "./settings";
 
+async function purgeExpiredRecords() {
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - 30 * 86400_000);
+  await db.delete(notifyLogs).where(lt(notifyLogs.createdAt, cutoff));
+  await db.delete(notifications).where(lt(notifications.createdAt, cutoff));
+  await db.delete(buyerChallenges).where(lt(buyerChallenges.expiresAt, now));
+  await db.delete(adminSessions).where(lt(adminSessions.expiresAt, now));
+  await db.delete(buyerSessions).where(lt(buyerSessions.expiresAt, now));
+}
+
 /** Both the worker and an operator-triggered run claim the same session lock.
  * PostgreSQL releases it on disconnect, including a killed worker. */
 export async function runMaintenance() {
@@ -16,19 +26,19 @@ export async function runMaintenance() {
     );
     if (!rows[0]?.acquired) return { ok: true, skipped: true };
     invalidateConfig();
-    const sweep = await sweepExpired();
-    const mail = await flushDeliveryEmails(50);
-    const notified = await flushNotifications(20);
-    const now = new Date();
-    const cutoff = new Date(now.getTime() - 30 * 86400_000);
-    await db.delete(notifyLogs).where(lt(notifyLogs.createdAt, cutoff));
-    await db.delete(notifications).where(lt(notifications.createdAt, cutoff));
-    await db.delete(buyerChallenges).where(lt(buyerChallenges.expiresAt, now));
-    await db.delete(adminSessions).where(lt(adminSessions.expiresAt, now));
-    await db.delete(buyerSessions).where(lt(buyerSessions.expiresAt, now));
+    // The sweep can enqueue notices. Run both queues even if it failed,
+    // and finish every in-flight task before releasing the session lock.
+    const [sweep] = await Promise.allSettled([sweepExpired()]);
+    const [mail, notified, cleanup] = await Promise.allSettled([
+      flushDeliveryEmails(), flushNotifications(), purgeExpiredRecords(),
+    ]);
+    if (sweep.status === "rejected") throw sweep.reason;
+    if (mail.status === "rejected") throw mail.reason;
+    if (notified.status === "rejected") throw notified.reason;
+    if (cleanup.status === "rejected") throw cleanup.reason;
     return {
-      ok: true, closedOrders: sweep.closedOrders, emailSent: mail.sent,
-      emailFailed: mail.failed, notifySent: notified.sent, notifyFailed: notified.failed,
+      ok: true, closedOrders: sweep.value.closedOrders, emailSent: mail.value.sent,
+      emailFailed: mail.value.failed, notifySent: notified.value.sent, notifyFailed: notified.value.failed,
     };
   } finally {
     client.release(true);

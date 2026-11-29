@@ -1,6 +1,6 @@
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { hash, verify } from "@node-rs/argon2";
-import { and, desc, eq, gt, lt } from "drizzle-orm";
+import { and, desc, eq, gt, lt, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { db } from "@/db";
 import { buyerChallenges, buyers, buyerSessions, orderOwners } from "@/db/identity";
@@ -18,60 +18,56 @@ const sessionLifetime = 14 * 24 * 3600 * 1000;
 const hashOptions = { memoryCost: 19456, timeCost: 2, parallelism: 1 };
 let dummyPassword: Promise<string> | undefined;
 
-function codeDigest(email: string, purpose: Purpose, code: string) {
+function challengeCode(email: string, purpose: Purpose, nonce: string) {
   return createHmac("sha256", env.AUTH_SECRET)
-    .update(JSON.stringify(["buyer-code", email, purpose, code]))
-    .digest("hex");
+    .update(JSON.stringify(["buyer-code", email, purpose, nonce]))
+    .digest("hex").slice(0, 12).toUpperCase();
 }
 
 export async function requestBuyerCode(email: string, purpose: Purpose) {
   const cfg = await getSmtpConfig();
   if (!cfg.enabled || !cfg.host || !cfg.from)
     return { ok: false, message: "商店尚未开启邮箱验证，您仍可使用游客结算。" };
-  // 两类地址收到相同格式的回复。验证码仅授权对应邮箱和用途。
-  const code = randomBytes(6).toString("hex").toUpperCase();
-  const challenge = {
-    email,
-    purpose,
-    codeHash: codeDigest(email, purpose, code),
-    expiresAt: new Date(Date.now() + 15 * 60_000),
-  };
-  await db.delete(buyerChallenges).where(lt(buyerChallenges.expiresAt, new Date()));
-  await db
-    .insert(buyerChallenges)
-    .values(challenge)
+  // 并发重发共用同一挑战及到期时间。SMTP 在数据库语句提交后才开始。
+  const active = gt(buyerChallenges.expiresAt, sql`statement_timestamp()`);
+  const [challenge] = await db.insert(buyerChallenges)
+    .values({ email, purpose, expiresAt: sql`statement_timestamp() + interval '15 minutes'` })
     .onConflictDoUpdate({
       target: [buyerChallenges.email, buyerChallenges.purpose],
-      set: challenge,
-    });
+      set: {
+        nonce: sql`CASE WHEN ${active} THEN ${buyerChallenges.nonce} ELSE excluded.nonce END`,
+        expiresAt: sql`CASE WHEN ${active} THEN ${buyerChallenges.expiresAt} ELSE excluded.expires_at END`,
+      },
+    }).returning({ nonce: buyerChallenges.nonce, expiresAt: buyerChallenges.expiresAt });
+  const code = challengeCode(email, purpose, challenge!.nonce);
+  const expires = challenge!.expiresAt.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
   const label = purpose === "register" ? "注册账户" : "重置密码";
   const sent = await sendMail(
     cfg,
     email,
     `商店${label}验证码`,
-    `您的${label}验证码是 ${code}。15 分钟内有效。如非本人申请，请忽略此邮件。`
+    `您的${label}验证码是 ${code}。请在北京时间 ${expires} 前填写。如非本人申请，请忽略此邮件。`
   );
   return sent.ok
-    ? { ok: true, message: "验证码已发送，请在 15 分钟内填写。" }
+    ? { ok: true, message: "验证码已发送，请在邮件注明的有效期内填写。" }
     : { ok: false, message: "验证码邮件发送失败，请稍后重试。" };
 }
 
 export async function finishBuyerChallenge(email: string, purpose: Purpose, code: string, password: string) {
   if (password.length < 12 || password.length > 128 || !/^[A-F0-9]{12}$/.test(code)) return false;
+  const active = and(
+    eq(buyerChallenges.email, email), eq(buyerChallenges.purpose, purpose),
+    gt(buyerChallenges.expiresAt, sql`clock_timestamp()`)
+  );
+  const [challenge] = await db.select({ nonce: buyerChallenges.nonce }).from(buyerChallenges).where(active);
+  if (!challenge || !timingSafeEqual(Buffer.from(code), Buffer.from(challengeCode(email, purpose, challenge.nonce)))) return false;
+
+  const passwordHash = await hash(password, hashOptions);
   return db.transaction(async (tx) => {
-    const [used] = await tx
-      .delete(buyerChallenges)
-      .where(
-        and(
-          eq(buyerChallenges.email, email),
-          eq(buyerChallenges.purpose, purpose),
-          eq(buyerChallenges.codeHash, codeDigest(email, purpose, code)),
-          gt(buyerChallenges.expiresAt, new Date())
-        )
-      )
+    const [used] = await tx.delete(buyerChallenges)
+      .where(and(active, eq(buyerChallenges.nonce, challenge.nonce)))
       .returning({ email: buyerChallenges.email });
     if (!used) return false;
-    const passwordHash = await hash(password, hashOptions);
     if (purpose === "register") {
       const inserted = await tx
         .insert(buyers)
@@ -157,7 +153,10 @@ export async function assignOrderOwner(tx: Tx, orderId: string, buyerId: number)
 
 export async function guestOrder(email: string, orderNo: string, password: string) {
   const [order] = await db
-    .select()
+    .select({
+      id: orders.id, orderNo: orders.orderNo, status: orders.status, totalCents: orders.totalCents,
+      queryPasswordHash: orders.queryPasswordHash,
+    })
     .from(orders)
     .where(and(eq(orders.email, email.trim().toLowerCase()), eq(orders.orderNo, orderNo.trim())));
   const valid = await verifyQueryPassword(order?.queryPasswordHash ?? null, password);
@@ -174,11 +173,11 @@ export async function claimGuestOrder(buyer: Buyer, orderNo: string, password: s
 
 export async function ownedOrder(buyerId: number, orderNo: string) {
   const [row] = await db
-    .select({ order: orders })
+    .select({ id: orders.id, orderNo: orders.orderNo })
     .from(orderOwners)
     .innerJoin(orders, eq(orderOwners.orderId, orders.id))
     .where(and(eq(orderOwners.buyerId, buyerId), eq(orders.orderNo, orderNo)));
-  return row?.order ?? null;
+  return row ?? null;
 }
 
 export async function buyerOrders(buyerId: number, offset = 0) {

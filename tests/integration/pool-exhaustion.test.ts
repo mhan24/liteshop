@@ -40,7 +40,7 @@ describe("连接池耗尽", () => {
     const products = await Promise.all(Array.from({ length: POOL_MAX }, (_, i) => seedAutoProduct(`pool-${i}`, 1)));
     const results = await Promise.all(
       Array.from({ length: POOL_MAX }, (_, i) =>
-        createOrder({ checkoutKey: crypto.randomUUID(), email: `pool${i}@test.dev`, items: [{ skuId: products[i]!.skuId, quantity: 1 }] })
+        createOrder({ checkoutKey: crypto.randomUUID(), email: `pool${i}@test.dev`, items: [{ skuId: products[i]!.skuId, unitPriceCents: 100, quantity: 1 }] })
       )
     );
     expect(results).toHaveLength(POOL_MAX);

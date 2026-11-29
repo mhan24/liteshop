@@ -44,9 +44,10 @@ let skuId: number;
 
 function checkoutForm(token?: string) {
   const fd = new FormData();
+  fd.set("buyerId", "");
   fd.set("email", "buyer@test.dev");
   fd.set("checkoutKey", crypto.randomUUID());
-  fd.set("items", JSON.stringify([{ skuId, quantity: 1 }]));
+  fd.set("items", JSON.stringify([{ skuId, unitPriceCents: 100, quantity: 1 }]));
   if (token !== undefined) fd.set("cfToken", token);
   return fd;
 }

@@ -3,7 +3,7 @@
 set -eu
 umask 077
 
-export PGHOST="${DB_HOST:-db}" PGUSER="${DB_USER:-liteshop}" PGDATABASE="${DB_NAME:-liteshop}"
+export PGHOST="${DB_HOST:-db}" PGUSER="${DB_USER:-liteshop}" PGDATABASE="${DB_NAME:-liteshop_v3}"
 KEEP="${BACKUP_KEEP:-14}"
 cd "${BACKUP_DIR:-/backups}"
 case "$KEEP" in ''|*[!0-9]*) echo "BACKUP_KEEP 必须为正整数" >&2; exit 1;; esac
@@ -53,17 +53,13 @@ run_once() (
   if [ "$(date +%u)" = 7 ] || [ "${FORCE_DRILL:-0}" = 1 ]; then drill=1; fi
   if [ "$drill" = 1 ]; then
     dump_for_drill || { status fail "快照备份失败"; exit 1; }
-  else
-    pg_dump -Fc -f "$work/archive" || { status fail "pg_dump 失败"; exit 1; }
-  fi
-  if ! pg_restore -l "$work/archive" > /dev/null; then
-    status fail "备份文件损坏"; exit 1
-  fi
-  if [ "$drill" = 1 ]; then
     if ! restore_drill; then
       status fail "备份 $ts 恢复演练失败"; exit 1
     fi
     result="${result}，恢复演练通过"
+  else
+    pg_dump -Fc -f "$work/archive" || { status fail "pg_dump 失败"; exit 1; }
+    pg_restore --file=/dev/null "$work/archive" || { status fail "备份文件损坏"; exit 1; }
   fi
   if ! ln "$work/archive" "$file"; then
     status fail "无法保存备份 $ts"; exit 1

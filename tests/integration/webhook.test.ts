@@ -19,7 +19,7 @@ describe("支付回调（webhook）", () => {
 
   async function createPendingOrder(slug: string, quantity = 1, cardCount = 5) {
     const { skuId } = await seedAutoProduct(slug, cardCount, 100);
-    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity }] });
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity }] });
     const orderRows = await db.select().from(orders).where(eq(orders.orderNo, r.orderNo));
     const payRows = await db.select().from(payments).where(eq(payments.orderId, orderRows[0]!.id));
     return { r, order: orderRows[0]!, payment: payRows[0]! };

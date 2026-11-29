@@ -21,7 +21,7 @@ describe("发卡恢复与支付尝试", () => {
 
   it("锁定的卡被删 → 支付后停在 paid 且不卖出任何卡；补货后重试发卡成功", async () => {
     const { skuId, batchId } = await seedAutoProduct("rs1", 2);
-    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 2 }] });
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 2 }] });
     const order = await orderRow(r.orderNo);
     // 后台误删一张已锁定的卡（旧实现允许）
     const held = await db.select().from(cards).where(eq(cards.reservedOrderId, order.id));
@@ -51,8 +51,8 @@ describe("发卡恢复与支付尝试", () => {
       checkoutKey: crypto.randomUUID(),
       email: "buyer@test.dev",
       items: [
-        { skuId, quantity: 1 },
-        { skuId, quantity: 1 },
+        { skuId, unitPriceCents: 100, quantity: 1 },
+        { skuId, unitPriceCents: 100, quantity: 1 },
       ],
     });
     await payOrderWithMock(r.orderNo);
@@ -65,7 +65,7 @@ describe("发卡恢复与支付尝试", () => {
   it("网关适配器抛异常 → 订单进入 reconciling（不会停在无有效期的 pending）", async () => {
     const { skuId } = await seedAutoProduct("ex1", 1);
     vi.spyOn(mockAdapter, "createPayment").mockRejectedValueOnce(new Error("boom"));
-    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     expect(r.reconciling).toBe(true);
     const order = await orderRow(r.orderNo);
     expect(order.status).toBe("reconciling");
@@ -88,7 +88,7 @@ describe("发卡恢复与支付尝试", () => {
       await gate;
       return original(gateway, input);
     });
-    const creating = createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const creating = createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const no = await started;
     try {
       expect((await adminCloseOrder(no, "admin")).ok).toBe(true);
@@ -115,7 +115,7 @@ describe("发卡恢复与支付尝试", () => {
         expiresAt: new Date(Date.now() + gateway.timeoutSeconds * 1000), raw: {},
       } };
     });
-    const result = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const result = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     expect(result).toMatchObject({ status: "completed", reconciling: false, paymentUrl: null });
     expect(result.queryPassword).toBeTruthy();
     const { payment, order } = await orderWithPayment(result.orderNo);
@@ -128,7 +128,7 @@ describe("发卡恢复与支付尝试", () => {
     vi.spyOn(mockAdapter, "createPayment").mockResolvedValueOnce({
       kind: "closed", providerRef: "closed-ref", message: "网关订单已取消",
     });
-    const result = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const result = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     expect(result).toMatchObject({ status: "closed", paymentUrl: null });
     const { payment } = await orderWithPayment(result.orderNo);
     expect(payment).toMatchObject({ status: "expired", providerRef: "closed-ref" });
@@ -137,7 +137,7 @@ describe("发卡恢复与支付尝试", () => {
 
   it("建单响应丢失（providerRef 为空）时验签回调可认领当前尝试并发卡", async () => {
     const { skuId } = await seedAutoProduct("cl1", 1);
-    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const { order, payment } = await orderWithPayment(r.orderNo);
     await db.update(payments).set({ providerRef: null }).where(eq(payments.id, payment.id));
 
@@ -151,7 +151,7 @@ describe("发卡恢复与支付尝试", () => {
 
   it("重新支付：需要查单密码；旧尝试作废，旧交易到账记 late", async () => {
     const { skuId } = await seedAutoProduct("rp1", 1);
-    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const { order, payment: first } = await orderWithPayment(r.orderNo);
 
     expect((await resumePayment(r.orderNo, "buyer@test.dev", "")).ok).toBe(false);
@@ -178,7 +178,7 @@ describe("发卡恢复与支付尝试", () => {
   it.each(["rejected", "unknown"] as const)("前一笔网关调用仍在途时继续支付不会创建新尝试：%s", async (kind) => {
     const { skuId } = await seedAutoProduct("unresolved-attempt", 1);
     const buyer = "buyer@test.dev";
-    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: buyer, items: [{ skuId, quantity: 1 }] });
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: buyer, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const gateway = vi.spyOn(mockAdapter, "createPayment").mockImplementationOnce(async () => {
@@ -213,7 +213,7 @@ describe("发卡恢复与支付尝试", () => {
       return kind === "closed" ? { kind, providerRef: "closed", message: "原交易已关闭" } : { kind, message: "网关拒绝建单" };
     });
     vi.spyOn(mockAdapter, "cancelPayment").mockResolvedValueOnce({ ok: false, message: "交易尚不存在" });
-    const creating = createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const creating = createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const orderNo = await entered.promise;
     try {
       await adminCloseOrder(orderNo, "staff");
@@ -230,7 +230,7 @@ describe("发卡恢复与支付尝试", () => {
 
   it("并发重新支付只会留下一条当前尝试", async () => {
     const { skuId } = await seedAutoProduct("rp2", 1);
-    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const order = await orderRow(r.orderNo);
     await Promise.all(
       Array.from({ length: 4 }, () => resumePayment(r.orderNo, "buyer@test.dev", r.queryPassword))

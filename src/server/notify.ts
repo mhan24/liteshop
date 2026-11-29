@@ -138,7 +138,9 @@ export async function flushNotifications(limit = 20): Promise<{ sent: number; fa
     .limit(limit);
   let sent = 0;
   let failed = 0;
+  const deadline = performance.now() + 15_000;
   for (const n of pending) {
+    if (performance.now() >= deadline) break;
     const r = await sendTelegram(target.token, target.chatId, n.text);
     if (r.ok) {
       await db.update(notifications).set({ sentAt: new Date(), lastError: null }).where(eq(notifications.id, n.id));

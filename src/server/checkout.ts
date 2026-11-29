@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, orderItems, payments, products, skus } from "@/db/schema";
 import { env } from "@/lib/env";
+import { checkoutRequestIdentity } from "@/lib/checkout-request";
 import { sha256Hex } from "@/lib/litepay-sign";
 import { generateOrderNo } from "@/lib/order-no";
 import { hashQueryPassword, queryPasswordFromBytes } from "@/lib/query-password";
@@ -18,6 +19,7 @@ import { isUniqueViolation, type Tx } from "./db-tx";
 
 export interface CheckoutItemInput {
   skuId: number;
+  unitPriceCents: number;
   quantity: number;
   inputValues?: Record<string, string>;
 }
@@ -45,6 +47,8 @@ function normalizeItems(items: CheckoutItemInput[]) {
   for (const item of items) {
     if (!Number.isSafeInteger(item.skuId) || item.skuId < 1 || !Number.isInteger(item.quantity) ||
         item.quantity < 1 || item.quantity > 99) throw new OrderError("INVALID_INPUT", "请检查规格和数量");
+    if (!Number.isSafeInteger(item.unitPriceCents) || item.unitPriceCents < 0)
+      throw new OrderError("INVALID_INPUT", "请重新核对商品单价");
     const values = item.inputValues ?? {};
     if (typeof values !== "object" || Array.isArray(values)) throw new OrderError("INVALID_INPUT", "交付资料格式有误");
     const fields = Object.entries(values).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
@@ -52,12 +56,14 @@ function normalizeItems(items: CheckoutItemInput[]) {
         typeof v !== "string" || !v.trim() || v.length > 500)) throw new OrderError("INVALID_INPUT", "交付资料格式有误");
     const inputValues = Object.fromEntries(fields.map(([k, v]) => [k, v.trim()]));
     const prev = merged.get(item.skuId);
+    if (prev && prev.unitPriceCents !== item.unitPriceCents)
+      throw new OrderError("INVALID_INPUT", "同一规格的单价须一致");
     if (prev && JSON.stringify(inputValues) !== JSON.stringify(prev.inputValues)) {
       throw new OrderError("INVALID_INPUT", "同一规格的交付资料须一致");
     }
     const quantity = item.quantity + (prev?.quantity ?? 0);
     if (quantity > 99) throw new OrderError("INVALID_INPUT", "同一规格限购 99 件");
-    merged.set(item.skuId, { skuId: item.skuId, quantity, inputValues });
+    merged.set(item.skuId, { skuId: item.skuId, unitPriceCents: item.unitPriceCents, quantity, inputValues });
   }
   return [...merged.values()].sort((a, b) => a.skuId - b.skuId);
 }
@@ -76,6 +82,8 @@ async function readLines(tx: Tx, items: ReturnType<typeof normalizeItems>) {
     const product = sku && byProduct.get(sku.productId);
     if (!sku || !product || product.status !== "on" || sku.status !== "on")
       throw new OrderError("PRODUCT_NOT_FOUND", "商品不存在或已下架");
+    if (sku.priceCents !== item.unitPriceCents)
+      throw new OrderError("PRICE_CHANGED", "商品价格已变动，请核对最新价格后再次提交。");
     if (sku.inputFields.length !== Object.keys(item.inputValues).length ||
         sku.inputFields.some((key) => !Object.hasOwn(item.inputValues, key)))
       throw new OrderError("INVALID_INPUT", "请按所选规格填写完整交付资料");
@@ -97,7 +105,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
   const note = input.note?.trim().slice(0, 500) ?? "";
   const key = input.checkoutKey.toLowerCase();
   const checkoutKeyHash = sha256Hex(key);
-  const fingerprint = sha256Hex(JSON.stringify([memberId ?? null, email, note, items]));
+  const fingerprint = sha256Hex(checkoutRequestIdentity(memberId ?? null, email, note, items));
   // Neither the request key nor a recoverable guest password is stored. Identical retries can recover a lost receipt.
   const queryPassword = queryPasswordFromBytes(createHmac("sha256", env.AUTH_SECRET)
     .update(`checkout-v3:${key}:${fingerprint}`).digest());
