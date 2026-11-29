@@ -46,6 +46,17 @@ it("日常备份的数据段损坏时保留旧备份", () => {
   expect(readdirSync(dir).filter(name => name.endsWith(".dump"))).toEqual(["liteshop-old.dump"]);
 });
 
+it("空库归档虽可完整解码，缺少商城表时仍保留旧备份", () => {
+  const original = "liteshop-20000101-000000.dump";
+  writeFileSync(join(dir, original), "previous");
+  stub("date", 'case "$1" in +%u) echo 1;; *) exec /bin/date "$@";; esac');
+  stub("pg_dump", 'for file do :; done; echo empty > "$file"');
+  stub("pg_restore", '[ "$1" = --file=/dev/null ]');
+  expect(run("backup", ["--once"], { BACKUP_KEEP: "1" }).status).toBe(1);
+  expect(JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).message).toBe("备份缺少商城业务表");
+  expect(readdirSync(dir).filter(name => name.endsWith(".dump"))).toEqual([original]);
+});
+
 it("未配置异地备份时单次同步立即报告失败", () => {
   stub("sleep", "exit 23");
   const result = run("offsite", ["--once"], { RCLONE_CONFIG_OFFSITE_TYPE: "" });
@@ -86,7 +97,7 @@ it("同一秒的并行备份分别发布，旧备份按份数清理", async () =
   writeFileSync(join(dir, "liteshop-20200101-000000.dump"), "old");
   stub("date", 'case "$1" in +%u) echo 1;; +%Y%m%d-%H%M%S) echo 20261128-120000;; *) exec /bin/date "$@";; esac');
   stub("pg_dump", 'for file do :; done; echo "$SAMPLE" > "$file"');
-  stub("pg_restore", '[ "$1" = --file=/dev/null ]');
+  stub("pg_restore", 'case "$1" in --list|--file=/dev/null) exit 0;; *) exit 1;; esac');
   await Promise.all(["first", "second"].map(SAMPLE =>
     promisify(execFile)("sh", ["ops/backup.sh", "--once"], {
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, BACKUP_DIR: dir, BACKUP_KEEP: "2", FORCE_DRILL: "0", SAMPLE },

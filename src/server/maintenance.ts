@@ -1,6 +1,6 @@
 import { lt } from "drizzle-orm";
 import { db, pool } from "@/db";
-import { adminSessions, buyerChallenges, buyerSessions, notifications, notifyLogs } from "@/db/schema";
+import { adminSessions, buyerChallenges, buyerSessions, notifications, notifyLogs, telegramCooldowns } from "@/db/schema";
 import { sweepExpired } from "./orders";
 import { flushDeliveryEmails } from "./mail";
 import { flushNotifications } from "./notify";
@@ -11,6 +11,7 @@ async function purgeExpiredRecords() {
   const cutoff = new Date(now.getTime() - 30 * 86400_000);
   await db.delete(notifyLogs).where(lt(notifyLogs.createdAt, cutoff));
   await db.delete(notifications).where(lt(notifications.createdAt, cutoff));
+  await db.delete(telegramCooldowns).where(lt(telegramCooldowns.retryAt, now));
   await db.delete(buyerChallenges).where(lt(buyerChallenges.expiresAt, now));
   await db.delete(adminSessions).where(lt(adminSessions.expiresAt, now));
   await db.delete(buyerSessions).where(lt(buyerSessions.expiresAt, now));
@@ -20,6 +21,8 @@ async function purgeExpiredRecords() {
  * PostgreSQL releases it on disconnect, including a killed worker. */
 export async function runMaintenance() {
   const client = await pool.connect();
+  const lock = new AbortController();
+  client.on("error", (error) => lock.abort(error));
   try {
     const { rows } = await client.query<{ acquired: boolean }>(
       "SELECT pg_try_advisory_lock(hashtextextended('liteshop:maintenance', 0)) AS acquired"
@@ -28,10 +31,12 @@ export async function runMaintenance() {
     invalidateConfig();
     // The sweep can enqueue notices. Run both queues even if it failed,
     // and finish every in-flight task before releasing the session lock.
-    const [sweep] = await Promise.allSettled([sweepExpired()]);
+    const [sweep] = await Promise.allSettled([sweepExpired(undefined, lock.signal)]);
+    lock.signal.throwIfAborted();
     const [mail, notified, cleanup] = await Promise.allSettled([
-      flushDeliveryEmails(), flushNotifications(), purgeExpiredRecords(),
+      flushDeliveryEmails(undefined, lock.signal), flushNotifications(undefined, lock.signal), purgeExpiredRecords(),
     ]);
+    lock.signal.throwIfAborted();
     if (sweep.status === "rejected") throw sweep.reason;
     if (mail.status === "rejected") throw mail.reason;
     if (notified.status === "rejected") throw notified.reason;

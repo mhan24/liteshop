@@ -22,11 +22,13 @@ function Operation({
   id,
   csrf,
   orderNo,
+  lastEventId,
 }: {
   action: Action;
   id: number;
   csrf: string;
   orderNo?: string;
+  lastEventId?: number;
 }) {
   const danger = action !== "reply";
   const input = `${action}-${id}`;
@@ -48,6 +50,7 @@ function Operation({
       >
         <input type="hidden" name="kind" value={action} />
         <input type="hidden" name="id" value={id} />
+        {lastEventId !== undefined && <input type="hidden" name="lastEventId" value={lastEventId} />}
         {orderNo && <input type="hidden" name="orderNo" value={orderNo} />}
         {action === "refund" && (
           <>
@@ -81,7 +84,7 @@ export default async function WorkbenchPage({
   const query = await searchParams;
   const closed = query.tab === "closed";
   const page = Math.max(1, Math.min(100000, Math.floor(Number(query.page) || 1)));
-  const { manual, cases, events } = await workbenchData(closed, (page - 1) * 20);
+  const { manual, cases } = await workbenchData(closed, (page - 1) * 20);
   const path = `${env.ADMIN_PATH}/workbench`;
   return (
     <div className="desk-page">
@@ -120,7 +123,7 @@ export default async function WorkbenchPage({
             </Link>
           </nav>
           {!cases.length && <p className="desk-empty">暂无{closed ? "已关闭" : "待处理"}工单。</p>}
-          {cases.slice(0, 20).map(({ support: c, name, sku, orderNo }) => (
+          {cases.slice(0, 20).map(({ support: c, name, sku, orderNo, events }) => (
             <Card key={c.id} className="desk-case space-y-2">
               <p className="data text-sm text-muted">
                 #{c.id} · {orderNo}
@@ -129,28 +132,26 @@ export default async function WorkbenchPage({
                 {name} · {sku}
               </h3>
               <p className="whitespace-pre-wrap break-all text-sm">{c.reason}</p>
-              {events
-                .filter((e) => e.caseId === c.id)
-                .map((e) => (
-                  <div className="space-y-1 border-t border-line pt-2 text-sm" key={e.id}>
-                    <p className="text-muted">
-                      {supportActionLabels[e.action]} · {e.actor} ·{" "}
-                      <span className="data">{e.createdAt.toLocaleString("zh-CN")}</span>
+              {events.map((e) => (
+                <div className="space-y-1 border-t border-line pt-2 text-sm" key={e.id}>
+                  <p className="text-muted">
+                    {supportActionLabels[e.action]} · {e.actor} ·{" "}
+                    <span className="data">{e.createdAt.toLocaleString("zh-CN")}</span>
+                  </p>
+                  {e.refundCents !== null && (
+                    <p className="data break-all">
+                      {formatMoney(e.refundCents)} · {e.refundRef}
                     </p>
-                    {e.refundCents !== null && (
-                      <p className="data break-all">
-                        {formatMoney(e.refundCents)} · {e.refundRef}
-                      </p>
-                    )}
-                    <p className="whitespace-pre-wrap break-all">{e.message}</p>
-                  </div>
-                ))}
+                  )}
+                  <p className="whitespace-pre-wrap break-all">{e.message}</p>
+                </div>
+              ))}
               {!closed && (
                 <div className="divide-y divide-line border-t border-line">
-                  <Operation action="reply" id={c.id} csrf={session.csrf} />
-                  <Operation action="supplement" id={c.id} csrf={session.csrf} />
-                  {session.role === "owner" && <Operation action="refund" id={c.id} csrf={session.csrf} />}
-                  <Operation action="close" id={c.id} csrf={session.csrf} />
+                  {(["reply", "supplement", "refund", "close"] as const)
+                    .filter((action) => action !== "refund" || session.role === "owner")
+                    .map((action) => <Operation key={action} action={action} id={c.id}
+                      csrf={session.csrf} lastEventId={events.at(-1)?.id ?? 0} />)}
                 </div>
               )}
             </Card>

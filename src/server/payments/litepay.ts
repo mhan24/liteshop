@@ -64,11 +64,6 @@ export function normalizeTimeout(raw: number | string | null | undefined): numbe
   return Math.min(Math.max(sec, MIN_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS);
 }
 
-function normalizeApiBase(raw: string | null | undefined): string | null {
-  const origin = normalizeHttpUrl(raw ?? undefined);
-  return origin ? origin.replace(/\/+$/, "") : null;
-}
-
 /** 网关对外的收银台域名可以与内部 API 不同，但路径必须指向同一笔交易。 */
 export function litepayCashierUrl(raw: string | null, tradeId: string | null, apiBase?: string | null): string | null {
   const safe = normalizeHttpUrl(raw);
@@ -87,7 +82,7 @@ export async function getLitepayConfig(): Promise<LitepayConfig> {
   const token = rawToken?.trim() ? rawToken : null;
   return {
     enabled: c.litepayEnabled,
-    apiBase: normalizeApiBase(c.litepayApiBase),
+    apiBase: c.litepayApiBase || null,
     hasToken: token !== null,
     token,
     timeoutSeconds: normalizeTimeout(c.litepayTimeoutSeconds),

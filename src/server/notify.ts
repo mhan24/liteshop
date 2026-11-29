@@ -1,9 +1,11 @@
-import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import { and, asc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { cards, notifications, skus } from "@/db/schema";
+import { cards, notifications, skus, telegramCooldowns } from "@/db/schema";
 import { formatMoney } from "@/lib/money";
 import { revealSecret } from "@/lib/secret-box";
 import type { Tx } from "./db-tx";
+import { leaseAvailable, nextLease } from "./queue-lease";
 import { getConfig } from "./settings";
 
 /**
@@ -91,24 +93,51 @@ export async function notifyLowStockCrossings(
 export interface TelegramResult {
   ok: boolean;
   error?: string;
+  rateLimited?: boolean;
 }
 
-export async function sendTelegram(token: string, chatId: string, text: string): Promise<TelegramResult> {
+function rateLimited(retryAt: Date): TelegramResult {
+  const seconds = Math.max(1, Math.ceil((retryAt.getTime() - Date.now()) / 1000));
+  return { ok: false, rateLimited: true, error: `Telegram 限流，请在 ${seconds} 秒后重试` };
+}
+
+async function sendTelegram(token: string, chatId: string, text: string, signal?: AbortSignal): Promise<TelegramResult> {
+  // 正式令牌的数字前缀是 bot ID。轮换该令牌时同一聊天仍受原限流约束。
+  const bot = /^\d+(?=:)/.exec(token)?.[0] ?? token;
+  const target = createHash("sha256").update(JSON.stringify([bot, chatId.toLowerCase()])).digest("hex");
+  const [cooldown] = await db.select().from(telegramCooldowns)
+    .where(and(eq(telegramCooldowns.target, target), gt(telegramCooldowns.retryAt, sql`now()`)));
+  if (cooldown) return rateLimited(cooldown.retryAt);
+  signal?.throwIfAborted();
+  let res: Response;
+  let json: { ok?: boolean; error_code?: number; description?: string; parameters?: { retry_after?: number } } | null;
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
       signal: AbortSignal.timeout(10_000),
     });
-    const json = (await res.json().catch(() => null)) as { ok?: boolean; description?: string } | null;
-    if (res.ok && json?.ok) return { ok: true };
-    // 错误信息里不能带令牌（URL 里有）；只回传 Telegram 的描述
-    return { ok: false, error: `HTTP ${res.status} ${json?.description ?? ""}`.trim() };
+    json = await res.json().catch(() => null);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, error: msg.replaceAll(token, "***") };
   }
+  if (res.status === 429 || json?.error_code === 429) {
+    const header = res.headers.get("Retry-After");
+    const seconds = Number(json?.parameters?.retry_after ?? header);
+    const now = Date.now();
+    const retryAt = new Date(Number.isSafeInteger(seconds) && seconds > 0 ? now + seconds * 1000 : Date.parse(header ?? ""));
+    if (!(retryAt.getTime() > now)) retryAt.setTime(now + 60_000);
+    const [saved] = await db.insert(telegramCooldowns).values({ target, retryAt })
+      .onConflictDoUpdate({ target: telegramCooldowns.target,
+        set: { retryAt: sql`greatest(${telegramCooldowns.retryAt}, excluded.retry_at)` } })
+      .returning({ retryAt: telegramCooldowns.retryAt });
+    return rateLimited(saved!.retryAt);
+  }
+  if (res.ok && json?.ok === true) return { ok: true };
+  const detail = typeof json?.description === "string" ? json.description.replaceAll(token, "***").slice(0, 500) : "";
+  return { ok: false, error: `HTTP ${res.status} ${detail}`.trim() };
 }
 
 async function telegramTarget(): Promise<{ token: string; chatId: string } | null> {
@@ -118,22 +147,23 @@ async function telegramTarget(): Promise<{ token: string; chatId: string } | nul
 }
 
 /** cron 调用：投递待发通知 */
-export async function flushNotifications(limit = 20): Promise<{ sent: number; failed: number; skipped: boolean }> {
+export async function flushNotifications(limit = 20, signal?: AbortSignal): Promise<{ sent: number; failed: number; skipped: boolean }> {
   const target = await telegramTarget();
   if (!target) return { sent: 0, failed: 0, skipped: true };
+  const ready = and(isNull(notifications.sentAt), lt(notifications.attempts, MAX_ATTEMPTS), leaseAvailable(notifications.leaseUntil));
 
   // 超过 24 小时未发出的积压直接放弃（标记 attempts 上限，保留记录供排查）
   await db
     .update(notifications)
     .set({ attempts: MAX_ATTEMPTS, lastError: "积压超过 24 小时，已放弃投递" })
     .where(
-      and(isNull(notifications.sentAt), lt(notifications.attempts, MAX_ATTEMPTS), lt(notifications.createdAt, new Date(Date.now() - STALE_MS)))
+      and(ready, lt(notifications.createdAt, new Date(Date.now() - STALE_MS)))
     );
 
   const pending = await db
     .select()
     .from(notifications)
-    .where(and(isNull(notifications.sentAt), lt(notifications.attempts, MAX_ATTEMPTS)))
+    .where(ready)
     .orderBy(asc(notifications.id))
     .limit(limit);
   let sent = 0;
@@ -141,15 +171,26 @@ export async function flushNotifications(limit = 20): Promise<{ sent: number; fa
   const deadline = performance.now() + 15_000;
   for (const n of pending) {
     if (performance.now() >= deadline) break;
-    const r = await sendTelegram(target.token, target.chatId, n.text);
+    signal?.throwIfAborted();
+    const id = eq(notifications.id, n.id);
+    const [claim] = await db.update(notifications).set({ leaseUntil: nextLease }).where(and(id, ready))
+      .returning({ until: notifications.leaseUntil });
+    if (!claim) continue;
+    const owned = and(id, eq(notifications.leaseUntil, claim.until!));
+    const r = await sendTelegram(target.token, target.chatId, n.text, signal);
+    if (r.rateLimited) {
+      await db.update(notifications).set({ leaseUntil: null }).where(owned);
+      return { sent, failed, skipped: true };
+    }
     if (r.ok) {
-      await db.update(notifications).set({ sentAt: new Date(), lastError: null }).where(eq(notifications.id, n.id));
+      await db.update(notifications).set({ sentAt: new Date(), lastError: null, leaseUntil: null })
+        .where(and(id, isNull(notifications.sentAt)));
       sent += 1;
     } else {
       await db
         .update(notifications)
-        .set({ attempts: sql`${notifications.attempts} + 1`, lastError: (r.error ?? "unknown").slice(0, 500) })
-        .where(eq(notifications.id, n.id));
+        .set({ attempts: sql`${notifications.attempts} + 1`, lastError: (r.error ?? "unknown").slice(0, 500), leaseUntil: null })
+        .where(owned);
       failed += 1;
     }
   }

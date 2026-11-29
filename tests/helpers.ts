@@ -11,7 +11,7 @@ export async function resetDb(): Promise<void> {
     TRUNCATE TABLE
       notify_logs, deliveries, payments, order_items, orders,
       cards, products, categories,
-      audit_logs, app_config, admins, notifications, buyers, buyer_challenges
+      audit_logs, app_config, admins, notifications, telegram_cooldowns, buyers, buyer_challenges
     RESTART IDENTITY CASCADE
   `);
   invalidateConfig();

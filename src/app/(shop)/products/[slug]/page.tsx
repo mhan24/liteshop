@@ -8,13 +8,6 @@ import { CounterPage } from "@/components/shop/counter";
 import { BrandMark } from "@/components/ui/brand-mark";
 import { AddToCart } from "@/components/shop/add-to-cart";
 
-export const revalidate = 60;
-
-export async function generateStaticParams() {
-  // 增量静态生成：首请求时渲染并缓存，商品变更由后台 revalidatePath 失效
-  return [];
-}
-
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   const product = await getProductBySlug(slug);

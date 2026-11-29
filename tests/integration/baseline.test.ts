@@ -1,5 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { Pool } from "pg";
@@ -13,8 +16,8 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
   await admin.query(`CREATE DATABASE ${name}`);
   url.pathname = "/" + name;
   const test = new Pool({ connectionString: url.href });
-  const migrate = () => promisify(execFile)(process.execPath, ["scripts/db/migrate.mjs"], {
-    env: { ...process.env, DATABASE_URL: url.href },
+  const migrate = (cwd?: string) => promisify(execFile)(process.execPath, [resolve("scripts/db/migrate.mjs")], {
+    cwd, env: { ...process.env, DATABASE_URL: url.href },
   });
   const seed = (password: string) => promisify(execFile)(process.execPath, ["--import", "tsx", "scripts/db/seed.ts"], {
     env: { ...process.env, NODE_ENV: "development", DATABASE_URL: url.href, ADMIN_PASSWORD: password },
@@ -28,6 +31,19 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
     await migrate();
     expect((await test.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations")).rows[0].n).toBe(migrations.length);
     await expect(test.query("SELECT count(*) FROM admin_sessions, skus, order_owners, support_cases")).resolves.toBeDefined();
+    const fixture = await mkdtemp(join(tmpdir(), "liteshop-journal-"));
+    try {
+      await cp("drizzle", join(fixture, "drizzle"), { recursive: true });
+      const file = join(fixture, "drizzle/meta/_journal.json");
+      const journal = JSON.parse(await readFile(file, "utf8"));
+      // 在已迁移的库上追加同时间戳的迁移，Drizzle 会直接跳过且返回成功。
+      journal.entries.push({ ...journal.entries.at(-1), idx: migrations.length, tag: "clock_collision" });
+      await writeFile(file, JSON.stringify(journal));
+      await writeFile(join(fixture, "drizzle/clock_collision.sql"), "CREATE TABLE clock_collision (id integer);");
+      await expect(migrate(fixture)).rejects.toThrow("时间戳无效或未递增");
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
     await expect(seed("")).rejects.toThrow("ADMIN_PASSWORD");
     await Promise.all([seed("dev-only-password"), seed("dev-only-password")]);
     const seeded = await test.query("SELECT (SELECT count(*)::int FROM admins) AS admins, (SELECT count(*)::int FROM skus) AS skus, (SELECT count(*)::int FROM cards) AS cards");

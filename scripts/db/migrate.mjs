@@ -19,6 +19,12 @@ try {
   }
   const config = { migrationsFolder: "./drizzle" };
   const expected = readMigrationFiles(config);
+  // Drizzle 只运行时间戳晚于库中最后一条记录的迁移。
+  for (const [index, entry] of expected.entries()) {
+    if (!Number.isSafeInteger(entry.folderMillis) || (index > 0 && entry.folderMillis <= expected[index - 1].folderMillis)) {
+      throw new Error(`本地第 ${index + 1} 条迁移的时间戳无效或未递增，请修正迁移清单。`);
+    }
+  }
   for (const [index, row] of applied.entries()) {
     const entry = expected[index];
     if (!entry || row.hash !== entry.hash || row.created_at !== String(entry.folderMillis)) {

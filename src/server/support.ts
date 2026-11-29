@@ -13,7 +13,7 @@ export const supportActionLabels: Record<CaseAction, string> = {
   close: "工单已关闭",
 };
 
-export async function openSupportCase(orderId: string, itemId: number, reason: string) {
+export async function openSupportCase(orderId: string, itemId: number, reason: string, lastCaseId: number) {
   if (!reason.trim() || reason.length > 1000)
     return { ok: false, message: "请填写 1 至 1000 字的问题说明。" };
   return db.transaction(async (tx) => {
@@ -23,16 +23,16 @@ export async function openSupportCase(orderId: string, itemId: number, reason: s
       .innerJoin(orders, eq(orders.id, orderItems.orderId))
       .where(
         and(eq(orders.id, orderId), eq(orderItems.id, itemId), inArray(orders.status, [...paidStatuses]))
-      );
+      ).for("update", { of: orderItems });
     if (!item) return { ok: false, message: "该订单明细无法申请售后。" };
-    const inserted = await tx
+    const [latest] = await tx.select({ id: supportCases.id, status: supportCases.status }).from(supportCases)
+      .where(eq(supportCases.itemId, item.id)).orderBy(desc(supportCases.id)).limit(1);
+    if (latest?.status === "open") return { ok: false, message: "该明细已有待处理的申请。" };
+    if ((latest?.id ?? 0) !== lastCaseId) return { ok: false, message: "售后记录已更新，请重新查看订单后再申请。" };
+    await tx
       .insert(supportCases)
-      .values({ itemId, reason: reason.trim() })
-      .onConflictDoNothing()
-      .returning({ id: supportCases.id });
-    return inserted.length
-      ? { ok: true, message: "售后申请已提交，处理进度可在订单详情查看。" }
-      : { ok: false, message: "该明细已有待处理的申请。" };
+      .values({ itemId, reason: reason.trim() });
+    return { ok: true, message: "售后申请已提交，处理进度可在订单详情查看。" };
   });
 }
 
@@ -66,6 +66,7 @@ export async function supportHistory(tx: Tx, itemIds: number[]) {
 
 export async function handleSupportCase(input: {
   caseId: number;
+  lastEventId: number;
   actor: { username: string; role: "owner" | "operator" };
   action: CaseAction;
   message: string;
@@ -90,11 +91,17 @@ export async function handleSupportCase(input: {
   return db.transaction(async (tx) => {
     const [c] = await tx.select().from(supportCases).where(eq(supportCases.id, caseId)).for("update");
     if (!c || c.status !== "open") return { ok: false, message: "工单不存在或已关闭。" };
-    const [line] = await tx.select().from(orderItems).where(eq(orderItems.id, c.itemId));
-    if (!line) return { ok: false, message: "订单明细不存在。" };
-    const [order] = await tx.select().from(orders).where(eq(orders.id, line.orderId)).for("update");
+    const [latest] = await tx.select({ id: supportEvents.id }).from(supportEvents)
+      .where(eq(supportEvents.caseId, caseId)).orderBy(desc(supportEvents.id)).limit(1);
+    if ((latest?.id ?? 0) !== input.lastEventId) return { ok: false, message: "工单已有新的处理记录，请刷新后核对。" };
+    const [order] = await tx.select({ id: orders.id, status: orders.status, orderNo: orders.orderNo, totalCents: orders.totalCents })
+      .from(orders).innerJoin(orderItems, eq(orderItems.orderId, orders.id))
+      .where(eq(orderItems.id, c.itemId)).for("update", { of: orders });
     if (!order || (order.status !== "paid" && order.status !== "completed"))
       return { ok: false, message: "订单尚未确认付款。" };
+    // 首次交付同样持有订单锁，取得锁后再读取交付状态。
+    const [line] = await tx.select().from(orderItems).where(eq(orderItems.id, c.itemId));
+    if (!line) return { ok: false, message: "订单明细不存在。" };
     if (action === "supplement" && line.fulfillmentStatus !== "delivered")
       return { ok: false, message: "请先完成本条明细的首次交付。" };
     if (action === "refund") {
@@ -145,40 +152,42 @@ export async function handleSupportCase(input: {
 }
 
 export async function workbenchData(closed: boolean, offset: number) {
-  const manual = await db
-    .select({ orderNo: orders.orderNo, item: orderItems })
-    .from(orderItems)
-    .innerJoin(orders, eq(orders.id, orderItems.orderId))
-    .where(
-      and(
-        eq(orders.status, "paid"),
-        eq(orderItems.fulfillmentType, "manual"),
-        eq(orderItems.fulfillmentStatus, "pending")
+  return db.transaction(async (tx) => {
+    const manual = await tx
+      .select({ orderNo: orders.orderNo, item: orderItems })
+      .from(orderItems)
+      .innerJoin(orders, eq(orders.id, orderItems.orderId))
+      .where(
+        and(
+          eq(orders.status, "paid"),
+          eq(orderItems.fulfillmentType, "manual"),
+          eq(orderItems.fulfillmentStatus, "pending")
+        )
       )
-    )
-    .orderBy(asc(orders.paidAt), asc(orderItems.id))
-    .limit(50);
-  const cases = await db
-    .select({
-      support: supportCases,
-      name: orderItems.productName,
-      sku: orderItems.skuName,
-      orderNo: orders.orderNo,
-    })
-    .from(supportCases)
-    .innerJoin(orderItems, eq(orderItems.id, supportCases.itemId))
-    .innerJoin(orders, eq(orders.id, orderItems.orderId))
-    .where(eq(supportCases.status, closed ? "closed" : "open"))
-    .orderBy(desc(supportCases.id))
-    .limit(21)
-    .offset(offset);
-  const ids = cases.slice(0, 20).map(({ support }) => support.id);
-  const events = ids.length
-    ? await db
-        .select()
-        .from(supportEvents)
-        .where(inArray(supportEvents.caseId, ids))
-        .orderBy(asc(supportEvents.id))
-    : [];
-  return { manual, cases, events };
+      .orderBy(asc(orders.paidAt), asc(orderItems.id))
+      .limit(50);
+    const cases = await tx
+      .select({
+        support: supportCases,
+        name: orderItems.productName,
+        sku: orderItems.skuName,
+        orderNo: orders.orderNo,
+      })
+      .from(supportCases)
+      .innerJoin(orderItems, eq(orderItems.id, supportCases.itemId))
+      .innerJoin(orders, eq(orders.id, orderItems.orderId))
+      .where(eq(supportCases.status, closed ? "closed" : "open"))
+      .orderBy(desc(supportCases.id))
+      .limit(21)
+      .offset(offset);
+    const ids = cases.slice(0, 20).map(({ support }) => support.id);
+    const events = ids.length
+      ? await tx
+          .select()
+          .from(supportEvents)
+          .where(inArray(supportEvents.caseId, ids))
+          .orderBy(asc(supportEvents.id))
+      : [];
+    return { manual, cases: cases.map((row) => ({ ...row, events: events.filter((event) => event.caseId === row.support.id) })) };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

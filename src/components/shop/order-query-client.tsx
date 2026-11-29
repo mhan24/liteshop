@@ -236,6 +236,7 @@ export function QueryResult({
                     <BuyerForm action={requestSupportAction} label="提交售后申请" secondary>
                       <input type="hidden" name="orderNo" value={order.orderNo} />
                       <input type="hidden" name="itemId" value={item.id} />
+                      <input type="hidden" name="lastCaseId" value={item.cases.at(-1)?.id ?? 0} />
                       {!member && (
                         <div>
                           <input type="hidden" name="email" value={guestEmail ?? ""} />

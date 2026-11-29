@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { cards, orders, payments, skus } from "@/db/schema";
 import * as buyerSessions from "@/server/buyers";
 import * as gateways from "@/server/payments";
 import { createOrder, OrderError } from "@/server/orders";
 import * as orderNumbers from "@/lib/order-no";
-import { checkoutAction } from "@/actions/shop";
+import { cancelOrderAction, checkoutAction, queryOrderAction, resumePaymentAction } from "@/actions/shop";
 import { mockAdapter } from "@/server/payments/mock";
+import { resetRateLimit } from "@/lib/rate-limit";
 import { verifyQueryPassword } from "@/lib/query-password";
 import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
@@ -16,6 +17,7 @@ vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: as
 /** 游客下单：金额服务端计算、卡密锁定、一次性查单密码 */
 describe("游客下单（createOrder）", () => {
   beforeEach(async () => {
+    resetRateLimit("checkout:unknown");
     await resetDb();
   });
 
@@ -46,6 +48,26 @@ describe("游客下单（createOrder）", () => {
     expect(payRows[0]!.status).toBe("pending");
     expect(payRows[0]!.channel).toBe("mock");
     expect(payRows[0]!.isCurrent).toBe(true);
+  });
+
+  it("查单、取消与继续付款遇到数据库错误时只记录错误分类", async () => {
+    const form = new FormData();
+    form.set("orderNo", "LS-unavailable");
+    form.set("email", "private-lookup@example.test");
+    form.set("password", "TEST2345");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await db.execute(sql`ALTER TABLE orders RENAME TO temporarily_unavailable_orders`);
+    try {
+      const results = await Promise.all([
+        queryOrderAction(form), cancelOrderAction(null, form), resumePaymentAction(null, form),
+      ]);
+      expect(results.every((result) => !result.ok)).toBe(true);
+      expect(log).toHaveBeenCalledTimes(3);
+      for (const args of log.mock.calls) expect(args).toEqual(["[buyer] 数据库操作失败", "SQLSTATE 42P01"]);
+    } finally {
+      await db.execute(sql`ALTER TABLE temporarily_unavailable_orders RENAME TO orders`);
+      log.mockRestore();
+    }
   });
 
   it("库存不足：整体失败且不留任何订单/占用", async () => {
@@ -196,11 +218,10 @@ describe("游客下单（createOrder）", () => {
     expect(await db.select().from(orders)).toHaveLength(0);
   });
 
-  it("建单时网关已关闭交易，回执保留查单密码和购物车", async () => {
+  it.each(["closed", "rejected"] as const)("建单时网关明确关单或拒单，回执保留查单密码和购物车：%s", async (kind) => {
     const { skuId } = await seedAutoProduct("already-closed", 1);
-    const adapter = vi.spyOn(mockAdapter, "createPayment").mockResolvedValueOnce({
-      kind: "closed", providerRef: "closed-transaction", message: "网关已关闭",
-    });
+    const adapter = vi.spyOn(mockAdapter, "createPayment").mockResolvedValueOnce(kind === "closed"
+      ? { kind, providerRef: "closed-transaction", message: "网关已关闭" } : { kind, message: "网关拒单" });
     const form = new FormData();
     form.set("buyerId", "");
     form.set("email", "buyer@test.dev");
@@ -212,6 +233,9 @@ describe("游客下单（createOrder）", () => {
         ok: true, message: expect.stringContaining("已关闭"),
         data: { purchasedItems: [], queryPassword: expect.any(String), paymentUrl: null },
       });
+      expect(await checkoutAction(null, form)).toEqual(receipt);
+      expect(adapter).toHaveBeenCalledTimes(1);
+      expect(await db.$count(cards, eq(cards.status, "available"))).toBe(1);
     } finally {
       adapter.mockRestore();
     }

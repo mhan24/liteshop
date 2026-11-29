@@ -22,8 +22,7 @@ export async function markReconcilingInTx(tx: Tx, order: typeof orders.$inferSel
 
 type AttemptOutcome =
   | { kind: "inactive"; status: string; message: string }
-  | { kind: "created"; payment: { paymentUrl: string | null; expiresAt: Date | null } }
-  | { kind: "rejected"; message: string };
+  | { kind: "created"; payment: { paymentUrl: string | null; expiresAt: Date | null } };
 
 /**
  * 为订单发起一次支付尝试（新建订单或重新支付共用）。
@@ -193,7 +192,7 @@ async function finishUnsuccessfulAttempt(orderNo: string, paymentId: number,
       payloadHash: sha256Hex(`rejected:${orderNo}:${paymentId}`),
       payload: `网关建单被拒绝，订单已关闭并释放库存：${outcome.message}`.slice(0, 2000),
     });
-    return { kind: "rejected", message: outcome.message };
+    return { kind: "inactive", status: "closed", message: "收款通道未受理，订单已关闭" };
   });
 }
 
@@ -239,7 +238,7 @@ export async function queueCancellation(tx: Tx, orderId: string) {
 }
 
 // A process exit on either side of the external call leaves a durable, idempotent request for the worker.
-export async function syncCancellation(orderNo: string) {
+export async function syncCancellation(orderNo: string, signal?: AbortSignal) {
   const [pending] = await db.select({
     order: { status: orders.status, cancelRequestedAt: orders.cancelRequestedAt },
     payment: { id: payments.id, channel: payments.channel, status: payments.status, providerRef: payments.providerRef },
@@ -255,10 +254,12 @@ export async function syncCancellation(orderNo: string) {
     const adapter = getAdapter(payment.channel);
     try {
       const gateway = await getGatewayByType(payment.channel);
+      signal?.throwIfAborted();
       const receipt = await adapter.cancelPayment(gateway, payment.providerRef, orderNo);
       confirmed = receipt.ok;
       if (receipt.ok) closedTrade = receipt.providerRef;
     } catch {
+      signal?.throwIfAborted();
       confirmed = false;
     }
   }

@@ -3,6 +3,7 @@ import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveries, orders } from "@/db/schema";
 import { getSiteName, getSmtpConfig, type SmtpConfig } from "./settings";
+import { leaseAvailable, nextLease } from "./queue-lease";
 /** 邮件通知：交付内容发送 + 重试（deliveries 表持久化 attempts，cron 兜底重投） */
 
 export interface SendResult {
@@ -63,13 +64,14 @@ export async function sendTestEmail(to: string): Promise<SendResult> {
 }
 
 /** 维护锁保护单轮投递，超出本轮时间预算的邮件留待下一轮。 */
-export async function flushDeliveryEmails(limit = 50): Promise<{ sent: number; failed: number }> {
+export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Promise<{ sent: number; failed: number }> {
   const cfg = await getSmtpConfig();
   if (!cfg.enabled || !cfg.host || !cfg.from) return { sent: 0, failed: 0 };
+  const ready = and(isNull(deliveries.emailSentAt), lt(deliveries.emailAttempts, 5), leaseAvailable(deliveries.emailLeaseUntil));
   const rows = await db.select({
     id: deliveries.id, orderNo: orders.orderNo, email: orders.email, content: deliveries.content,
   }).from(deliveries).innerJoin(orders, eq(deliveries.orderId, orders.id))
-    .where(and(isNull(deliveries.emailSentAt), lt(deliveries.emailAttempts, 5)))
+    .where(ready)
     .orderBy(asc(deliveries.id)).limit(limit);
   const siteName = await getSiteName();
   const deadline = performance.now() + 15_000;
@@ -77,16 +79,24 @@ export async function flushDeliveryEmails(limit = 50): Promise<{ sent: number; f
   let failed = 0;
   for (const row of rows) {
     if (performance.now() >= deadline) break;
+    signal?.throwIfAborted();
+    const id = eq(deliveries.id, row.id);
+    const [claim] = await db.update(deliveries).set({ emailLeaseUntil: nextLease }).where(and(id, ready))
+      .returning({ until: deliveries.emailLeaseUntil });
+    if (!claim) continue;
+    signal?.throwIfAborted();
     const result = row.content.trim()
       ? await sendDeliveryEmail(row.orderNo, row.email, row.content, cfg, siteName)
       : { ok: false, error: "交付内容为空" };
     if (result.ok) {
-      await db.update(deliveries).set({ emailSentAt: new Date(), emailError: null }).where(eq(deliveries.id, row.id));
+      await db.update(deliveries).set({ emailSentAt: new Date(), emailError: null, emailLeaseUntil: null })
+        .where(and(id, isNull(deliveries.emailSentAt)));
       sent += 1;
     } else {
       await db.update(deliveries).set({
         emailAttempts: sql`${deliveries.emailAttempts} + 1`, emailError: (result.error ?? "unknown").slice(0, 500),
-      }).where(eq(deliveries.id, row.id));
+        emailLeaseUntil: null,
+      }).where(and(id, eq(deliveries.emailLeaseUntil, claim.until!)));
       failed += 1;
     }
   }

@@ -4,8 +4,6 @@ import { notFound } from "next/navigation";
 import { getCategoryBySlug, listStoreProducts } from "@/server/catalog";
 import { ProductCard } from "@/components/shop/product-card";
 
-export const dynamic = "force-dynamic";
-
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
   const category = await getCategoryBySlug(slug);

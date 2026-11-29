@@ -6,15 +6,11 @@ import { BrandMark } from "@/components/ui/brand-mark";
 import { ThemeSelect } from "@/components/ui/theme-select";
 import { getSiteName, getSupportUrl } from "@/server/settings";
 
+// 商品库存和店铺配置来自运行中的数据库。
+export const dynamic = "force-dynamic";
+
 export default async function ShopLayout({ children }: { children: React.ReactNode }) {
-  // 构建期预渲染静态页（/cart 等）时数据库不可用 → 回落默认值
-  let siteName = "liteshop";
-  let supportUrl: string | null = null;
-  try {
-    [siteName, supportUrl] = await Promise.all([getSiteName(), getSupportUrl()]);
-  } catch {
-    /* build-time fallback */
-  }
+  const [siteName, supportUrl] = await Promise.all([getSiteName(), getSupportUrl()]);
 
   return (
     <CartProvider>

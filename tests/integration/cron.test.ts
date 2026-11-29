@@ -1,16 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
-import { db } from "@/db";
+import type { PoolClient } from "pg";
+import { db, pool } from "@/db";
 import { deliveries, notifications } from "@/db/schema";
+import { encryptSecret } from "@/lib/secret-box";
 import * as mail from "@/server/mail";
 import * as notify from "@/server/notify";
+import * as orderTasks from "@/server/orders";
 import { createOrder } from "@/server/orders";
+import { runMaintenance } from "@/server/maintenance";
 import { updateConfig } from "@/server/settings";
 import { resetDb, seedAutoProduct, payOrderWithMock, orderWithPayment } from "../helpers";
 import { POST } from "@/app/api/cron/maintenance/route";
 
 const smtpSend = vi.hoisted(() => vi.fn());
 vi.mock("nodemailer", () => ({ default: { createTransport: () => ({ sendMail: smtpSend }) } }));
+
+async function expireLockConnection(client: PoolClient) {
+  const ended = new Promise<void>((resolve) => client.once("end", resolve));
+  await client.query("SET idle_session_timeout = '100ms'");
+  await ended;
+}
 
 /** 回归：cron 密钥只接受 Authorization 头（不再接受会进访问日志的 ?key=） */
 describe("维护任务鉴权", () => {
@@ -71,6 +81,82 @@ describe("维护任务鉴权", () => {
     const { order } = await orderWithPayment(result.orderNo);
     const [delivery] = await db.select().from(deliveries).where(eq(deliveries.orderId, order.id));
     expect(delivery).toMatchObject({ emailAttempts: 0, emailSentAt: null });
+  });
+
+  it("扫单期间丢锁时不启动邮件或通知阶段", async () => {
+    await resetDb();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(orderTasks, "sweepExpired").mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { closedOrders: [] };
+    });
+    const email = vi.spyOn(mail, "flushDeliveryEmails");
+    const telegram = vi.spyOn(notify, "flushNotifications");
+    const lockClient = new Promise<PoolClient>((resolve) => pool.once("acquire", resolve));
+    const result = runMaintenance();
+    try {
+      await entered.promise;
+      await expireLockConnection(await lockClient);
+    } finally {
+      release.resolve();
+      await expect(result).rejects.toMatchObject({ code: "57P05" });
+    }
+    expect(email).not.toHaveBeenCalled();
+    expect(telegram).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "有效时跳过在途消息", expired: false },
+    { label: "到期后重新领取，迟到的失败不能覆盖成功", expired: true },
+  ])("投递中丢锁后接手邮件与通知，逐条租约$label", async ({ expired }) => {
+    await resetDb();
+    const { skuId } = await seedAutoProduct("lost-lock", 2);
+    for (const email of ["first@test.dev", "second@test.dev"]) {
+      const order = await createOrder({ checkoutKey: crypto.randomUUID(), email, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+      await payOrderWithMock(order.orderNo);
+    }
+    await db.delete(notifications);
+    await db.insert(notifications).values(["first", "second"].map((text) => ({ kind: "test" as const, text })));
+    await updateConfig({ smtpEnabled: true, smtpHost: "smtp.test", smtpFrom: "shop@test.dev",
+      telegramEnabled: true, telegramBotTokenEnc: encryptSecret("345:local"), telegramChatId: "123" });
+    const mailing = Promise.withResolvers<void>();
+    const notifying = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    smtpSend.mockReset().mockResolvedValue(undefined).mockImplementationOnce(async () => {
+      mailing.resolve();
+      await release.promise;
+      if (expired) throw new Error("上一轮的 SMTP 失败回执");
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ ok: true }))
+      .mockImplementationOnce(async () => {
+        notifying.resolve();
+        await release.promise;
+        return Response.json({ ok: !expired }, { status: expired ? 503 : 200 });
+      });
+    const lockClient = new Promise<PoolClient>((resolve) => pool.once("acquire", resolve));
+    const result = runMaintenance();
+    try {
+      await Promise.all([mailing.promise, notifying.promise]);
+      await expireLockConnection(await lockClient);
+      if (expired) {
+        await db.update(deliveries).set({ emailLeaseUntil: new Date(0) });
+        await db.update(notifications).set({ leaseUntil: new Date(0) });
+      }
+      // 旧外部回执仍然在途，此时启动接手的维护轮次。
+      expect(await runMaintenance()).toMatchObject({ emailSent: expired ? 2 : 1, notifySent: expired ? 2 : 1 });
+    } finally {
+      release.resolve();
+      await expect(result).rejects.toMatchObject({ code: "57P05" });
+    }
+    const expected = expired ? ["first", "first", "second"] : ["first", "second"];
+    expect(smtpSend.mock.calls.map(([m]) => m.to.split("@")[0])).toEqual(expected);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).text)).toEqual(expected);
+    expect((await db.select().from(deliveries)).every((d) =>
+      d.emailSentAt && !d.emailLeaseUntil && !d.emailError && d.emailAttempts === 0)).toBe(true);
+    expect((await db.select().from(notifications)).every((n) =>
+      n.sentAt && !n.leaseUntil && !n.lastError && n.attempts === 0)).toBe(true);
   });
 
   it("单封慢邮件耗尽本轮预算时，剩余邮件下轮继续投递", async () => {

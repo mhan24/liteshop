@@ -13,8 +13,6 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export const dynamic = "force-dynamic";
-
 const STATUS_META: Record<
   string,
   { label: string; tone: "neutral" | "green" | "yellow" | "blue"; subtitle: string }

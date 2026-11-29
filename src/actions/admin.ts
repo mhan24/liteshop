@@ -436,8 +436,8 @@ export async function saveLitepayAction(
     const currencies = String(formData.get("litepayCurrencies") ?? "").trim().slice(0, 64);
     const reselect = String(formData.get("litepayReselect") ?? "") === "on";
 
-    const apiBase = apiBaseRaw === "" ? "" : normalizeHttpUrl(apiBaseRaw);
-    if (apiBase === null) return { ok: false, message: "网关地址不合法，仅支持 http:// 或 https:// 域名" };
+    const apiBase = apiBaseRaw === "" ? "" : normalizeSiteOrigin(apiBaseRaw);
+    if (apiBase === null) return { ok: false, message: "网关地址请只填 http(s) 协议、域名与可选端口" };
     if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < MIN_TIMEOUT_SECONDS || timeoutSeconds > MAX_TIMEOUT_SECONDS) {
       return { ok: false, message: `订单有效期需为 ${MIN_TIMEOUT_SECONDS}–${MAX_TIMEOUT_SECONDS} 秒之间的整数` };
     }

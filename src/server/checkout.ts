@@ -85,7 +85,7 @@ async function readLines(tx: Tx, items: ReturnType<typeof normalizeItems>) {
       throw new OrderError("PRICE_CHANGED", "商品价格已变动，请核对最新价格后再次提交。");
     if (sku.inputFields.length !== Object.keys(item.inputValues).length ||
         sku.inputFields.some((key) => !Object.hasOwn(item.inputValues, key)))
-      throw new OrderError("INVALID_INPUT", "请按所选规格填写完整交付资料");
+      throw new OrderError("FIELDS_CHANGED", "请核对该规格当前所需的交付资料，补全后再次提交。");
     return {
       ...item, skuName: sku.name, skuCode: sku.code, productId: product.id, productName: product.name,
       fulfillmentType: sku.fulfillmentType, unitPriceCents: sku.priceCents,
@@ -156,9 +156,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
     const outcome = await startPaymentAttempt({
       gateway, siteUrl, orderId: order.id, orderNo: order.orderNo, amountCents: order.totalCents, subject: result.subject,
     });
-    if (outcome.kind === "rejected") {
-      throw new OrderError("PAYMENT_FAILED", `创建支付失败：${outcome.message}`);
-    } else if (outcome.kind === "inactive") {
+    if (outcome.kind === "inactive") {
       status = outcome.status;
     } else {
       paymentUrl = outcome.payment.paymentUrl;

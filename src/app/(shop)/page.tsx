@@ -4,8 +4,6 @@ import { listCategories, listStoreProducts } from "@/server/catalog";
 import { ProductCard } from "@/components/shop/product-card";
 import { TicketArt } from "@/components/shop/ticket-art";
 
-export const dynamic = "force-dynamic";
-
 export const metadata: Metadata = {
   title: "数字商品商店",
   description: "选购数字卡密与人工服务，查询订单和交付进度。",

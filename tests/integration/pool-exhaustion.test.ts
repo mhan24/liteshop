@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { pool } from "@/db";
 import { invalidateConfig } from "@/server/settings";
 import { createOrder } from "@/server/orders";
 import { resetDb, seedAutoProduct } from "../helpers";
@@ -31,7 +32,7 @@ vi.mock("@/server/inventory", async (importOriginal) => {
   };
 });
 
-describe("连接池耗尽", () => {
+describe("数据库连接池", () => {
   beforeEach(async () => {
     await resetDb();
   });
@@ -45,4 +46,22 @@ describe("连接池耗尽", () => {
     );
     expect(results).toHaveLength(POOL_MAX);
   }, 25_000);
+
+  it("数据库回收空闲连接后可继续查询，日志只记录 SQLSTATE", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const client = await pool.connect();
+      const ended = new Promise<void>((resolve) => client.once("end", resolve));
+      try {
+        await client.query("SET idle_session_timeout = '100ms'");
+      } finally {
+        client.release();
+      }
+      await ended;
+      expect((await pool.query("SELECT 1 AS ok")).rows).toEqual([{ ok: 1 }]);
+      expect(log.mock.calls).toEqual([["[db] 空闲连接断开", "SQLSTATE 57P05"]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
 });

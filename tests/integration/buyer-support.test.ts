@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
+import { requestSupportAction } from "@/actions/buyer";
 import { buyerChallenges, buyers } from "@/db/identity";
 import { deliveries, orderItems, orders } from "@/db/schema";
-import { supportCases } from "@/db/support";
+import { supportCases, supportEvents } from "@/db/support";
 import { hashQueryPassword } from "@/lib/query-password";
 import {
   authenticateBuyer,
@@ -15,12 +16,18 @@ import {
   resolveBuyerSession,
   type Purpose,
 } from "@/server/buyers";
-import { handleSupportCase, openSupportCase } from "@/server/support";
+import type { Tx } from "@/server/db-tx";
+import { handleSupportCase, openSupportCase, workbenchData } from "@/server/support";
 import { queryOrder } from "@/server/order-query";
 import { updateConfig } from "@/server/settings";
 import { sendMail } from "@/server/mail";
 import { resetDb } from "../helpers";
 
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
+  cookies: async () => ({ get: () => undefined }),
+}));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/server/mail", async (original) => ({
   ...(await original<typeof import("@/server/mail")>()),
   sendMail: vi.fn(async () => ({ ok: true })),
@@ -38,6 +45,15 @@ beforeEach(async () => {
 
 function readCode(text: string) {
   return text.match(/\b[A-F0-9]{12}\b/)![0];
+}
+
+// 在 PostgreSQL 明确报告另一条连接正等待本事务后才放行。
+async function waitForBlockedReader(tx: Tx) {
+  await vi.waitFor(async () => {
+    const result = await tx.execute(sql`SELECT EXISTS (SELECT FROM pg_locks
+      WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`);
+    expect(result.rows[0]!.waiting).toBe(true);
+  }, { timeout: 3000 });
 }
 
 async function codeFor(purpose: Purpose) {
@@ -171,11 +187,11 @@ describe("逐行交付和售后", () => {
   it("混合订单可见已交付行；补发保留首次交付并只处理一次", async () => {
     const { order, first, second } = await orderFixture();
     const other = await orderFixture();
-    expect((await openSupportCase(other.order.id, first.id, "wrong item")).ok).toBe(false);
-    const concurrent = await Promise.all([1, 2].map(() => openSupportCase(order.id, first.id, "补发")));
+    expect((await openSupportCase(other.order.id, first.id, "wrong item", 0)).ok).toBe(false);
+    const concurrent = await Promise.all([1, 2].map(() => openSupportCase(order.id, first.id, "补发", 0)));
     expect(concurrent.filter((r) => r.ok)).toHaveLength(1);
     const [c] = await db.select().from(supportCases).where(eq(supportCases.itemId, first.id));
-    const input = { caseId: c!.id, actor: operator, action: "supplement" as const, message: "replacement" };
+    const input = { caseId: c!.id, lastEventId: 0, actor: operator, action: "supplement" as const, message: "replacement" };
     expect((await handleSupportCase(input)).ok).toBe(true);
     expect((await handleSupportCase(input)).ok).toBe(false);
     const view = await queryOrder(email, order.orderNo, queryPassword);
@@ -186,13 +202,88 @@ describe("逐行交付和售后", () => {
     expect(view!.items.find((i) => i.id === second.id)?.deliveryContent).toBeNull();
   });
 
+  it("旧表单重发不会产生第二次回复或工单，读到新进度后仍能继续处理", async () => {
+    const { order, first } = await orderFixture();
+    const open = (lastCaseId: number) => openSupportCase(order.id, first.id, "请联系我", lastCaseId);
+    expect((await open(0)).ok).toBe(true);
+    const [c] = await db.select().from(supportCases);
+    const input = { caseId: c!.id, actor: operator, action: "reply" as const, message: "请查收邮件", lastEventId: 0 };
+    const replies = await Promise.all([handleSupportCase(input), handleSupportCase(input)]);
+    expect(replies.filter((r) => r.ok)).toHaveLength(1);
+    expect((await handleSupportCase({ ...input, action: "close" })).ok).toBe(false);
+    const [event] = await db.select().from(supportEvents);
+    expect((await handleSupportCase({ ...input, action: "close", lastEventId: event!.id })).ok).toBe(true);
+    expect((await open(0)).ok).toBe(false);
+    expect((await open(c!.id)).ok).toBe(true);
+    expect(await db.select().from(supportCases)).toHaveLength(2);
+    expect(await db.select().from(supportEvents)).toHaveLength(2);
+  });
+
+  it("首次交付正在提交时，补发在订单解锁后按已交付状态处理", async () => {
+    const { order, second } = await orderFixture();
+    expect((await openSupportCase(order.id, second.id, "请补发", 0)).ok).toBe(true);
+    const [c] = await db.select().from(supportCases);
+    const input = { caseId: c!.id, actor: operator, action: "supplement" as const, message: "补发内容", lastEventId: 0 };
+    expect((await handleSupportCase(input)).ok).toBe(false);
+    let supplement: ReturnType<typeof handleSupportCase> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, order.id)).for("update");
+      await tx.insert(deliveries).values({ orderId: order.id, orderItemId: second.id, content: "首次交付", cardIds: [] });
+      await tx.update(orderItems).set({ fulfillmentStatus: "delivered" }).where(eq(orderItems.id, second.id));
+      await tx.update(orders).set({ status: "completed" }).where(eq(orders.id, order.id));
+      supplement = handleSupportCase(input);
+      await waitForBlockedReader(tx);
+    });
+    expect(await supplement).toMatchObject({ ok: true });
+    const view = await queryOrder(email, order.orderNo, queryPassword);
+    expect(view?.items.find((line) => line.id === second.id)).toMatchObject({
+      deliveryContent: "首次交付", cases: [{ events: [{ action: "supplement", message: "补发内容" }] }],
+    });
+  });
+
+  it("工作台读到一半关闭工单，工单状态与处理记录仍属于同一快照", async () => {
+    const { order, first } = await orderFixture();
+    await openSupportCase(order.id, first.id, "商品咨询", 0);
+    const [c] = await db.select().from(supportCases);
+    let reading: ReturnType<typeof workbenchData> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE support_events IN ACCESS EXCLUSIVE MODE`);
+      reading = workbenchData(false, 0);
+      await waitForBlockedReader(tx);
+      await tx.insert(supportEvents).values({ caseId: c!.id, actor: operator.username, action: "close", message: "已处理" });
+      await tx.update(supportCases).set({ status: "closed" }).where(eq(supportCases.id, c!.id));
+    });
+    expect((await reading)?.cases).toMatchObject([{ support: { status: "open" }, events: [] }]);
+    expect((await workbenchData(true, 0)).cases).toMatchObject([{ support: { status: "closed" }, events: [{ action: "close" }] }]);
+  });
+
+  it("售后写入失败时仅记录错误代码，修复后可重试原申请", async () => {
+    const { order, first } = await orderFixture();
+    const form = new FormData();
+    for (const [name, value] of Object.entries({
+      orderNo: order.orderNo, email, password: queryPassword, itemId: String(first.id), reason: "私密售后说明", lastCaseId: "0",
+    })) form.set(name, value);
+    await db.execute(sql`ALTER TABLE support_cases ADD CONSTRAINT test_block_support CHECK (false) NOT VALID`);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await requestSupportAction(null, form)).toEqual({ ok: false, message: "服务暂时不可用，请稍后重试。" });
+      expect(log.mock.calls).toEqual([["[buyer] 数据库操作失败", "SQLSTATE 23514"]]);
+      expect(await db.select().from(supportCases)).toHaveLength(0);
+    } finally {
+      log.mockRestore();
+      await db.execute(sql`ALTER TABLE support_cases DROP CONSTRAINT test_block_support`);
+    }
+    expect((await requestSupportAction(null, form)).ok).toBe(true);
+  });
+
   it("退款仅限店主；并发分行登记不超过实付总额，凭证不可重复", async () => {
     const { order, first, second } = await orderFixture();
-    await openSupportCase(order.id, first.id, "refund");
-    await openSupportCase(order.id, second.id, "refund");
+    await openSupportCase(order.id, first.id, "refund", 0);
+    await openSupportCase(order.id, second.id, "refund", 0);
     const cases = await db.select().from(supportCases).orderBy(supportCases.id);
     const base = {
       caseId: cases[0]!.id,
+      lastEventId: 0,
       actor: operator,
       action: "refund" as const,
       message: "confirmed",

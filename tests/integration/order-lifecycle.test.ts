@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { cards, deliveries, orders, payments } from "@/db/schema";
 import {
@@ -13,6 +13,8 @@ import {
 import * as support from "@/server/support";
 import { guestOrder } from "@/server/buyers";
 import { queryOrder, readOrderView } from "@/server/order-query";
+import { listOperations } from "@/server/operations";
+import { deliverPaidLines } from "@/server/fulfillment";
 import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
 /** 查单密码验证、过期清扫、取消、对账与重试发卡 */
@@ -69,6 +71,32 @@ describe("订单查询与生命周期", () => {
     const { r } = await setupCompletedOrder("q2");
     expect(await queryOrder("buyer@test.dev", "", r.queryPassword)).toBeNull();
     expect(await queryOrder("buyer@test.dev", r.orderNo, "")).toBeNull();
+  });
+
+  it("后台列表读取明细期间到账，订单状态和卡密批次仍属同一快照", async () => {
+    const { skuId, batchId, contents } = await seedAutoProduct("admin-snapshot", 1);
+    const { orderNo } = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    let page: ReturnType<typeof listOperations> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE deliveries IN ACCESS EXCLUSIVE MODE`);
+      page = listOperations("", 1);
+      await vi.waitFor(async () => {
+        const waiting = await tx.execute(sql`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+          AND relation = 'deliveries'::regclass AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
+        expect(waiting.rows[0]?.blocked).toBe(true);
+      }, { timeout: 3000 });
+      const [order] = await tx.update(orders).set({ status: "paid", paidAt: new Date() })
+        .where(eq(orders.orderNo, orderNo)).returning({ id: orders.id });
+      await tx.update(payments).set({ status: "confirmed" }).where(eq(payments.orderId, order!.id));
+      expect(await deliverPaidLines(tx, order!.id)).toMatchObject({ completed: true });
+    });
+    const first = (await page)?.rows[0];
+    expect(first?.status).toBe("pending");
+    expect(first?.lines[0]?.receipt).toBeFalsy();
+    expect((await listOperations("", 1)).rows[0]).toMatchObject({
+      status: "completed", lines: [{ receipt: { content: expect.stringContaining(contents[0]!), batches: [`#${batchId} 测试批次`] } }],
+    });
   });
 
   it("过期清扫：关闭订单、释放卡密、支付记录作废", async () => {

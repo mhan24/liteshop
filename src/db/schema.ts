@@ -266,6 +266,7 @@ export const deliveries = pgTable(
     /** 交付邮件重试 */
     emailAttempts: integer("email_attempts").notNull().default(0),
     emailSentAt: timestamp("email_sent_at", { withTimezone: true }),
+    emailLeaseUntil: timestamp("email_lease_until", { withTimezone: true }),
     emailError: text("email_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -310,11 +311,17 @@ export const notifications = pgTable(
     text: text("text").notNull(),
     attempts: integer("attempts").notNull().default(0),
     sentAt: timestamp("sent_at", { withTimezone: true }),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
     lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("notifications_pending_idx").on(t.sentAt, t.attempts)]
 );
+
+export const telegramCooldowns = pgTable("telegram_cooldowns", {
+  target: text("target").primaryKey(),
+  retryAt: timestamp("retry_at", { withTimezone: true }).notNull(),
+});
 
 /* ================= 管理审计 ================= */
 

@@ -60,6 +60,11 @@ run_once() (
   else
     pg_dump -Fc -f "$work/archive" || { status fail "pg_dump 失败"; exit 1; }
     pg_restore --file=/dev/null "$work/archive" || { status fail "备份文件损坏"; exit 1; }
+    # 空库导出的归档也能正常解码。确认包含恢复演练核对的商城表后再参与轮转。
+    pg_restore --list --strict-names -n public -t orders -t cards -t deliveries -t order_items \
+      -t payments -t skus -t buyers -t support_cases -t support_events "$work/archive" >/dev/null || {
+      status fail "备份缺少商城业务表"; exit 1;
+    }
   fi
   if ! ln "$work/archive" "$file"; then
     status fail "无法保存备份 $ts"; exit 1

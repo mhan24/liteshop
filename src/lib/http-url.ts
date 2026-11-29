@@ -28,7 +28,7 @@ export function normalizeHttpUrl(raw: string | undefined | null): string | null 
   return url.toString();
 }
 
-/** 商城部署在站点根路径，回调、站点地图和页面地址均从同一源拼接。 */
+/** 商城和支付网关均从根地址拼接端点，拒绝会改变目标的路径、查询串和片段。 */
 export function normalizeSiteOrigin(raw: string): string | null {
   const href = normalizeHttpUrl(raw);
   if (!href) return null;

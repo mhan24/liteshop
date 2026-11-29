@@ -275,8 +275,7 @@ describe("发卡恢复与支付尝试", () => {
       expect((await db.select().from(cards))[0]!.status).toBe("reserved");
     } finally {
       release.resolve();
-      if (kind === "closed") await expect(creating).resolves.toMatchObject({ status: "closed" });
-      else await expect(creating).rejects.toMatchObject({ code: "PAYMENT_FAILED" });
+      await expect(creating).resolves.toMatchObject({ status: "closed", paymentUrl: null, queryPassword: expect.any(String) });
     }
     expect((await orderRow(orderNo)).status).toBe("closed");
     expect((await db.select().from(cards))[0]!.status).toBe("available");

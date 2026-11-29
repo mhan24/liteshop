@@ -23,7 +23,7 @@ export interface SweepResult {
 }
 
 /** 关闭过期 pending 订单并释放卡密；同步作废过期支付记录并通知网关撤销 */
-export async function sweepExpired(limit = 200): Promise<SweepResult> {
+export async function sweepExpired(limit = 200, signal?: AbortSignal): Promise<SweepResult> {
   const closed = await db.transaction(async (tx) => {
     const closedBeforePayment: string[] = [];
     const now = new Date();
@@ -32,6 +32,7 @@ export async function sweepExpired(limit = 200): Promise<SweepResult> {
       lt(orders.expiresAt, now), and(isNull(orders.expiresAt), lt(orders.updatedAt, stalledBefore)),
     ))).orderBy(asc(orders.id)).limit(limit).for("update", { skipLocked: true });
     for (const order of candidates) {
+      signal?.throwIfAborted();
       if (order.expiresAt) {
         await queueCancellation(tx, order.id);
         continue;
@@ -53,8 +54,9 @@ export async function sweepExpired(limit = 200): Promise<SweepResult> {
   // Leave time for email and notifications if every gateway call consumes its 15-second timeout.
   const deadline = performance.now() + 15_000;
   for (let offset = 0; offset < pending.length && performance.now() < deadline; offset += 4) {
+    signal?.throwIfAborted();
     const batch = await Promise.allSettled(pending.slice(offset, offset + 4).map(async ({ orderNo }) => {
-      if (await syncCancellation(orderNo) === "closed") closed.push(orderNo);
+      if (await syncCancellation(orderNo, signal) === "closed") closed.push(orderNo);
     }));
     for (const result of batch) {
       if (result.status === "rejected") throw result.reason;
@@ -98,8 +100,7 @@ export async function resumePayment(
   if (outcome.kind === "created") {
     return { ok: true, message: "请继续付款", data: { paymentUrl: outcome.payment.paymentUrl } };
   }
-  if (outcome.kind === "inactive") return { ok: false, message: outcome.message };
-  return { ok: false, message: `创建支付失败：${outcome.message}` };
+  return { ok: false, message: outcome.message };
 }
 
 /* ================= 管理员操作 ================= */

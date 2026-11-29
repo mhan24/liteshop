@@ -29,6 +29,20 @@
       "when": 1795950037017,
       "tag": "0003_sku_edits_payment_signing_key",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795951028512,
+      "tag": "0004_telegram_cooldowns",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795951871348,
+      "tag": "0005_delivery_queue_leases",
+      "breakpoints": true
     }
   ]
 }

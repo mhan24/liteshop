@@ -5,11 +5,12 @@ import { db } from "@/db";
 import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
-import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
+import { getLitepayConfig, isLitepayReady } from "@/server/payments/litepay";
+import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveLitepayAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
 import { createOperator, revokeOperator } from "@/actions/operators";
 import { processWorkbenchAction } from "@/actions/workbench";
 import { reviewLatePayment } from "@/actions/review-payment";
-import { getConfig, getSmtpConfig, updateConfig } from "@/server/settings";
+import { getConfig, getSmtpConfig, invalidateConfig, updateConfig } from "@/server/settings";
 import { admins, adminSessions, cardBatches, cards, orderItems, orders, payments, products, skus } from "@/db/schema";
 import {
   changeAdminCredentials,
@@ -206,6 +207,24 @@ describe("管理员鉴权", () => {
     } finally {
       await db.execute(sql`ALTER TABLE audit_logs DROP CONSTRAINT test_block_smtp_log`);
     }
+  });
+
+  it("LitePay 拒绝带路径或查询串的网关地址，保留原收款配置", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("litepayEnabled", "on");
+    form.set("litepayToken", "local-test-token");
+    form.set("litepayApiBase", "https://PAY.example.test:8443/");
+    expect((await saveLitepayAction(null, form)).ok).toBe(true);
+    for (const suffix of ["/pay/checkout", "/?merchant=test", "/#checkout"]) {
+      form.set("litepayApiBase", "https://different.example.test" + suffix);
+      expect((await saveLitepayAction(null, form)).ok).toBe(false);
+    }
+    expect((await getLitepayConfig()).apiBase).toBe("https://pay.example.test:8443");
+    await db.execute(sql`UPDATE app_config SET data = jsonb_set(data, '{litepayApiBase}', '"https://old.example.test/?shop=1"') WHERE id=1`);
+    invalidateConfig();
+    expect(isLitepayReady(await getLitepayConfig())).toBe(false);
   });
 
   it("保存 SMTP 时留空密码保留数据库中刚轮换的密文", async () => {

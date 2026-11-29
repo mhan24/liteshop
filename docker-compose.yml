@@ -8,6 +8,9 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
+      NODE_ENV: production
+      HOSTNAME: 0.0.0.0
+      PORT: "3000"
       DATABASE_URL: postgres://liteshop@db:5432/liteshop_v3
       PGPASSWORD: ${POSTGRES_PASSWORD:?请设置数据库口令}
       TZ: Asia/Shanghai
@@ -48,6 +51,7 @@ services:
     restart: unless-stopped
     environment:
       DB_NAME: liteshop_v3
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
       PGPASSWORD: ${POSTGRES_PASSWORD:?请设置数据库口令}
       TZ: Asia/Shanghai
     volumes:
@@ -85,6 +89,7 @@ services:
     stop_grace_period: 90s
     env_file: .env
     environment:
+      NODE_ENV: production
       DATABASE_URL: postgres://liteshop@db:5432/liteshop_v3
       PGPASSWORD: ${POSTGRES_PASSWORD:?请设置数据库口令}
       TZ: Asia/Shanghai

@@ -18,6 +18,7 @@ import {
   OrderError,
 } from "@/server/orders";
 import { queryOrder, type OrderQueryView } from "@/server/order-query";
+import { buyerActionError } from "@/server/buyer-form";
 import { currentBuyer } from "@/server/buyers";
 import { getCheckoutSkus } from "@/server/catalog";
 import { humanVerificationError } from "@/server/human-verify";
@@ -69,6 +70,10 @@ export async function checkoutAction(
   _prev: ActionResult<CheckoutSuccess> | null,
   formData: FormData
 ): Promise<CheckoutResult> {
+  return checkout(formData).catch(buyerActionError);
+}
+
+async function checkout(formData: FormData): Promise<CheckoutResult> {
   const limited = rateLimit(`checkout:${await clientIp()}`, 10, 10 * 60_000);
   if (!limited.ok) {
     return { ok: false, message: `操作过于频繁，请 ${limited.retryAfterSeconds} 秒后重试` };
@@ -119,7 +124,7 @@ export async function checkoutAction(
     };
   } catch (err) {
     if (err instanceof OrderError)
-      return { ok: false, message: err.message, refreshQuote: err.code === "PRICE_CHANGED" };
+      return { ok: false, message: err.message, refreshQuote: ["PRICE_CHANGED", "FIELDS_CHANGED", "OUT_OF_STOCK", "PRODUCT_NOT_FOUND"].includes(err.code) };
     console.error("[checkout]", errorCategory(err));
     return { ok: false, message: "下单失败，请稍后重试" };
   }
@@ -147,16 +152,20 @@ export async function queryOrderAction(formData: FormData): Promise<ActionResult
   }
 
   // 人机验证（后台开启后生效）：查询入口可被撞库枚举，与下单同样设防
-  const humanError = await humanVerificationError(formData);
-  if (humanError) return { ok: false, message: humanError };
+  try {
+    const humanError = await humanVerificationError(formData);
+    if (humanError) return { ok: false, message: humanError };
 
-  const view = await queryOrder(email, orderNo, password);
-  if (!view) return { ok: false, message: "订单不存在，或下单邮箱与查单密码不匹配" };
-  return {
-    ok: true,
-    message: "查询成功",
-    data: { order: view, totalDisplay: formatMoney(view.totalCents) },
-  };
+    const view = await queryOrder(email, orderNo, password);
+    if (!view) return { ok: false, message: "订单不存在，或下单邮箱与查单密码不匹配" };
+    return {
+      ok: true,
+      message: "查询成功",
+      data: { order: view, totalDisplay: formatMoney(view.totalCents) },
+    };
+  } catch (error) {
+    return buyerActionError(error);
+  }
 }
 
 export async function cancelOrderAction(
@@ -165,7 +174,7 @@ export async function cancelOrderAction(
 ): Promise<ActionResult> {
   const limited = rateLimit(`cancel:${await clientIp()}`, 10, 10 * 60_000);
   if (!limited.ok) return { ok: false, message: "操作过于频繁，请稍后重试" };
-  return cancelPendingOrder(...buyerCredentials(formData));
+  return cancelPendingOrder(...buyerCredentials(formData)).catch(buyerActionError);
 }
 
 export async function resumePaymentAction(
@@ -174,7 +183,7 @@ export async function resumePaymentAction(
 ): Promise<ActionResult<{ paymentUrl: string | null }>> {
   const limited = rateLimit(`resume:${await clientIp()}`, 6, 10 * 60_000);
   if (!limited.ok) return { ok: false, message: "操作过于频繁，请稍后重试" };
-  return resumePayment(...buyerCredentials(formData));
+  return resumePayment(...buyerCredentials(formData)).catch(buyerActionError);
 }
 
 /** 订单号 + 邮箱 + 查单密码（取消 / 重新支付与查询同为三因子） */

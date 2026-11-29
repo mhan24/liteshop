@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
+import { checkCatalogCheckout } from "./catalog.mjs";
 import { checkBuyerFlows } from "./buyer.mjs";
 
 const base = `http://127.0.0.1:${process.env.PORT}`;
@@ -8,6 +9,8 @@ const admin = `${base}${process.env.ADMIN_PATH}`;
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || undefined });
 try {
   const page = await browser.newPage();
+  const cart = await page.goto(`${base}/cart`);
+  assert.match(cart.headers()["cache-control"] ?? "", /no-store/, "购物车应由当前店铺配置渲染");
   await page.goto(`${admin}/login`);
   await page.locator('[name="username"]').fill(process.env.ADMIN_USER);
   await page.locator('[name="password"]').fill(process.env.ADMIN_PASSWORD);
@@ -46,8 +49,10 @@ try {
   await login.getByRole("button").click();
   await login.getByText("邮箱或密码有误。").waitFor();
   assert.equal(await login.locator('[name="email"]').inputValue(), "absent@example.test");
-  await page.close();
   await checkBuyerFlows(browser, base);
+  await page.goto(`${admin}/settings`);
+  await checkCatalogCheckout(browser, page, base);
+  await page.close();
 } finally {
   await browser.close();
 }

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { cards, notifications, orders } from "@/db/schema";
+import { cards, notifications, orders, telegramCooldowns } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
 import { createOrder, handlePaymentWebhook, resolveReconcilingAsPaid, resumePayment } from "@/server/orders";
-import { flushNotifications } from "@/server/notify";
+import { flushNotifications, sendTestNotification } from "@/server/notify";
 import { updateConfig } from "@/server/settings";
 import { buildMockNotifyBody, mockAdapter } from "@/server/payments/mock";
 import { orderWithPayment, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
@@ -81,21 +81,23 @@ describe("运营通知", () => {
   });
 
   it("投递：未配置时跳过；成功标记已发；失败重试且错误信息不含令牌", async () => {
-    await db.insert(notifications).values([{ kind: "test", text: "a" }, { kind: "test", text: "b" }]);
+    await db.insert(notifications).values(["a", "b", "c"].map((text) => ({ kind: "test" as const, text })));
     expect((await flushNotifications()).skipped).toBe(true);
 
     await updateConfig({ telegramEnabled: true, telegramBotTokenEnc: encryptSecret("SECRET-TOKEN"), telegramChatId: "123" });
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
-      .mockRejectedValueOnce(new Error("connect failed https://api.telegram.org/botSECRET-TOKEN/sendMessage"));
+      .mockRejectedValueOnce(new Error("connect failed https://api.telegram.org/botSECRET-TOKEN/sendMessage"))
+      .mockResolvedValueOnce(Response.json({ ok: "false", description: "upstream /botSECRET-TOKEN/sendMessage" }));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await flushNotifications()).toEqual({ sent: 1, failed: 1, skipped: false });
+    expect(await flushNotifications()).toEqual({ sent: 1, failed: 2, skipped: false });
     expect(String(fetchMock.mock.calls[0]![0])).toContain("SECRET-TOKEN");
     const rows = await db.select().from(notifications).orderBy(notifications.id);
     expect(rows[0]!.sentAt).not.toBeNull();
     expect(rows[1]!.attempts).toBe(1);
     expect(rows[1]!.lastError).not.toContain("SECRET-TOKEN");
+    expect(rows[2]).toMatchObject({ attempts: 1, sentAt: null, lastError: "HTTP 200 upstream /bot***/sendMessage" });
   });
 
   it("Telegram 慢响应耗尽时间预算后，余下通知留待下一轮", async () => {
@@ -111,5 +113,57 @@ describe("运营通知", () => {
     const rows = await db.select().from(notifications).orderBy(notifications.id);
     expect(rows[2]).toMatchObject({ sentAt: null, attempts: 0 });
     expect(await flushNotifications()).toEqual({ sent: 1, failed: 0, skipped: false });
+  });
+
+  it("Telegram 限流时保留整批通知和重试次数，同一目标的后台测试也等待恢复", async () => {
+    const settings = { telegramEnabled: true, telegramBotTokenEnc: encryptSecret("345:private"), telegramChatId: "123" };
+    await updateConfig(settings);
+    await db.insert(notifications).values(["a", "b"].map((text) => ({ kind: "test" as const, text, attempts: 4 })));
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(Response.json({
+      ok: false, error_code: 429, parameters: { retry_after: 600 },
+    }, { status: 429 })));
+    vi.stubGlobal("fetch", fetchMock);
+    const started = Date.now();
+    const deferred = { sent: 0, failed: 0, skipped: true };
+    expect(await flushNotifications()).toEqual(deferred);
+    expect(await flushNotifications()).toEqual(deferred);
+    expect(await sendTestNotification()).toMatchObject({ ok: false, rateLimited: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((await db.select().from(notifications)).map((n) => n.attempts)).toEqual([4, 4]);
+    // 换收信目标可以立即测试；换回后原目标仍在冷却。
+    fetchMock.mockImplementation(() => Promise.resolve(Response.json({ ok: true })));
+    await updateConfig({ telegramChatId: "456" });
+    expect((await sendTestNotification()).ok).toBe(true);
+    await updateConfig({ ...settings, telegramBotTokenEnc: encryptSecret("345:rotated") });
+    expect(await sendTestNotification()).toMatchObject({ ok: false, rateLimited: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [saved] = await db.select().from(telegramCooldowns);
+    expect(saved!.retryAt.getTime()).toBeGreaterThanOrEqual(started + 600_000);
+    expect(saved!.target).toMatch(/^[a-f0-9]{64}$/);
+    await db.update(telegramCooldowns).set({ retryAt: new Date(0) });
+    expect(await flushNotifications()).toEqual({ sent: 2, failed: 0, skipped: false });
+    expect((await db.select().from(notifications)).every((n) => n.sentAt && n.attempts === 4)).toBe(true);
+  });
+
+  it("并发请求收到不同的限流期限时，后到的短期限不能覆盖长的", async () => {
+    await updateConfig({ telegramEnabled: true, telegramBotTokenEnc: encryptSecret("345:private"), telegramChatId: "123" });
+    const entered = Promise.withResolvers<void>();
+    const shortResponse = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn().mockImplementationOnce(() => {
+      entered.resolve();
+      return shortResponse.promise;
+    }).mockResolvedValueOnce(new Response(null, { status: 429, headers: { "Retry-After": "720" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const started = Date.now();
+    const first = sendTestNotification();
+    try {
+      await entered.promise;
+      expect(await sendTestNotification()).toMatchObject({ rateLimited: true });
+    } finally {
+      shortResponse.resolve(Response.json({ error_code: 429, parameters: { retry_after: 3 } }));
+      await first;
+    }
+    const [saved] = await db.select().from(telegramCooldowns);
+    expect(saved!.retryAt.getTime()).toBeGreaterThanOrEqual(started + 720_000);
   });
 });

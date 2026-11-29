@@ -1,4 +1,5 @@
 import { and, asc, eq, exists, inArray, ilike, or, sql, type SQL } from "drizzle-orm";
+import { cache } from "react";
 import { db } from "@/db";
 import { cards, categories, products, skus } from "@/db/schema";
 
@@ -76,18 +77,21 @@ export async function getCategoryBySlug(slug: string) {
   return category ?? null;
 }
 
-export async function getProductBySlug(slug: string): Promise<ProductView | null> {
+export const getProductBySlug = cache(async (slug: string): Promise<ProductView | null> => {
   const [product] = await selectProducts([eq(products.slug, slug)]);
   return product ?? null;
-}
+});
 
 export async function listAllProducts(): Promise<ProductView[]> {
   return selectProducts([], true);
 }
 
 export async function getCheckoutSkus(ids: number[]) {
-  const products = await selectProducts([inArray(skus.id, ids)]);
-  return products.flatMap((product) => product.skus.map((sku) => ({
-    ...sku, slug: product.slug, productName: product.name,
-  })));
+  const availableCards = db.$count(cards, and(eq(cards.skuId, skus.id), eq(cards.status, "available")));
+  return db.select({
+    id: skus.id, name: skus.name, productName: products.name, priceCents: skus.priceCents,
+    fulfillmentType: skus.fulfillmentType, inputFields: skus.inputFields,
+    stock: sql<number>`case when ${skus.fulfillmentType} = 'manual' then ${skus.manualStock} else ${availableCards} end`.mapWith(Number),
+  }).from(skus).innerJoin(products, eq(products.id, skus.productId))
+    .where(and(inArray(skus.id, ids), eq(skus.status, "on"), eq(products.status, "on"))).orderBy(skus.id);
 }

@@ -26,27 +26,41 @@ export async function operationCounts() {
 
 export async function listOperations(filter: string, page: number) {
   const where = filter === "review" ? needsReview : filter === "stock" ? missingStock : undefined;
-  const rows = await db.select().from(orders).where(where)
-    .orderBy(desc(orders.createdAt), desc(orders.id)).limit(31).offset(30 * (page - 1));
-  const visible = rows.slice(0, 30);
-  const ids = visible.map((order) => order.id);
-  if (!ids.length) return { rows: [], more: false };
-  const [lines, receipts, exceptions, soldCards] = await Promise.all([
-    db.select().from(orderItems).where(inArray(orderItems.orderId, ids)).orderBy(orderItems.id),
-    db.select().from(deliveries).where(inArray(deliveries.orderId, ids)),
-    db.select({ id: payments.id, orderId: payments.orderId, providerRef: payments.providerRef, reviewedAt: payments.reviewedAt })
-      .from(payments).where(and(inArray(payments.orderId, ids), eq(payments.anomaly, "late"))),
-    db.select({ id: cards.id, batchId: cardBatches.id, label: cardBatches.label }).from(cards)
+  return db.transaction(async (tx) => {
+    const rows = await tx.select({
+      id: orders.id, orderNo: orders.orderNo, email: orders.email, status: orders.status,
+      createdAt: orders.createdAt, paidAt: orders.paidAt, totalCents: orders.totalCents, note: orders.note,
+    }).from(orders).where(where).orderBy(desc(orders.createdAt), desc(orders.id)).limit(31).offset(30 * (page - 1));
+    const visible = rows.slice(0, 30);
+    const ids = visible.map((order) => order.id);
+    if (!ids.length) return { rows: [], more: false };
+
+    const lines = await tx.select({
+      id: orderItems.id, orderId: orderItems.orderId, productName: orderItems.productName, skuName: orderItems.skuName,
+      fulfillmentType: orderItems.fulfillmentType, quantity: orderItems.quantity,
+      receipt: { content: deliveries.content, cardIds: deliveries.cardIds },
+    }).from(orderItems).leftJoin(deliveries, eq(deliveries.orderItemId, orderItems.id))
+      .where(inArray(orderItems.orderId, ids)).orderBy(orderItems.id);
+    const exceptions = await tx.select({
+      id: payments.id, orderId: payments.orderId, providerRef: payments.providerRef, reviewedAt: payments.reviewedAt,
+    }).from(payments).where(and(inArray(payments.orderId, ids), eq(payments.anomaly, "late")));
+    const soldCards = await tx.select({ id: cards.id, batchId: cardBatches.id, label: cardBatches.label }).from(cards)
       .innerJoin(cardBatches, eq(cards.batchId, cardBatches.id))
-      .where(and(eq(cards.status, "sold"), inArray(cards.reservedOrderId, ids))),
-  ]);
-  const batchesByCard = new Map(soldCards.map((card) => [card.id, `#${card.batchId} ${card.label}`]));
-  const byLine = new Map(receipts.map((r) => [r.orderItemId, { ...r, batches: [...new Set(r.cardIds.map((id) => batchesByCard.get(id)).filter(Boolean))] }]));
-  return {
-    more: rows.length > 30,
-    rows: visible.map((order) => ({
-      ...order, lines: lines.filter((l) => l.orderId === order.id).map((line) => ({ ...line, receipt: byLine.get(line.id) })),
-      exceptions: exceptions.filter((e) => e.orderId === order.id),
-    })),
-  };
+      .where(and(eq(cards.status, "sold"), inArray(cards.reservedOrderId, ids)));
+    const batchesByCard = new Map(soldCards.map((card) => [card.id, `#${card.batchId} ${card.label}`]));
+    return {
+      more: rows.length > 30,
+      rows: visible.map((order) => ({
+        ...order,
+        lines: lines.filter((line) => line.orderId === order.id).map(({ receipt, ...line }) => ({
+          ...line,
+          receipt: receipt && {
+            content: receipt.content,
+            batches: [...new Set(receipt.cardIds.map((id) => batchesByCard.get(id)).filter(Boolean))],
+          },
+        })),
+        exceptions: exceptions.filter((e) => e.orderId === order.id),
+      })),
+    };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

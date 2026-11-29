@@ -17,6 +17,7 @@ import { isEncryptedSecret, revealSecret } from "@/lib/secret-box";
  */
 
 const str = (fallback = "") => z.string().trim().catch(fallback);
+const origin = str().transform((value) => normalizeSiteOrigin(value) ?? "");
 const bool = (fallback: boolean) => z.boolean().catch(fallback);
 const int = (fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER) =>
   z.number().int().min(min).max(max).catch(fallback);
@@ -30,12 +31,12 @@ const secret = () =>
 export const configSchema = z.object({
   /* 站点 */
   siteName: str(),
-  siteUrl: str().transform((value) => normalizeSiteOrigin(value) ?? ""),
+  siteUrl: origin,
   supportUrl: str(),
   lowStockThreshold: int(5),
   /* LitePay 网关 */
   litepayEnabled: bool(false),
-  litepayApiBase: str(),
+  litepayApiBase: origin,
   litepayTokenEnc: secret(),
   litepayTimeoutSeconds: int(600, 120, 86_400),
   litepayCurrencies: str(),

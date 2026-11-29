@@ -85,8 +85,12 @@ jobs:
         run: |
           cp .env.example .env
           trap 'rm -f .env' EXIT
+          printf '\nNODE_ENV=development\nPORT=3999\nHOSTNAME=localhost\nBACKUP_KEEP=3\n' >> .env
           DOMAIN=shop.example.test POSTGRES_PASSWORD='ci:/@test' docker compose config --format json |
-            jq -e '.services.worker.stop_grace_period == "1m30s"'
+            jq -e '.services.worker.stop_grace_period == "1m30s" and
+              .services.backup.environment.BACKUP_KEEP == "3" and
+              .services.worker.environment.NODE_ENV == "production" and
+              (.services.app.environment | .NODE_ENV == "production" and .PORT == "3000" and .HOSTNAME == "0.0.0.0")'
 
       - name: Build
         env:

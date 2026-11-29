@@ -10,8 +10,6 @@ export const metadata: Metadata = {
 };
 
 // 人机验证开关读自数据库：不能静态预渲染
-export const dynamic = "force-dynamic";
-
 export default async function OrderQueryPage() {
   const human = await getTurnstileClientConfig();
   return (

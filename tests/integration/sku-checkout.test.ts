@@ -34,7 +34,7 @@ describe("SKU 结算与分行履约", () => {
       priceCents: 203, manualStock: 2, inputFields: ["账号"], fulfillmentType: "manual" }).returning();
     const input = { email: "mixed@test.dev", checkoutKey: crypto.randomUUID(),
       items: [{ skuId, unitPriceCents: 149, quantity: 1 }, { skuId: manual!.id, unitPriceCents: 203, quantity: 2 }] };
-    await expect(createOrder(input)).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    await expect(createOrder(input)).rejects.toMatchObject({ code: "FIELDS_CHANGED" });
     const receipt = await createOrder({ ...input, items: [
       { skuId, unitPriceCents: 149, quantity: 1 }, { skuId: manual!.id, unitPriceCents: 203, quantity: 2, inputValues: { "账号": "owner" } },
     ] });

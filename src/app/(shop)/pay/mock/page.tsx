@@ -5,8 +5,6 @@ import { env } from "@/lib/env";
 import { mockPayAction } from "@/actions/shop";
 
 export const metadata: Metadata = { robots: { index: false, follow: false } };
-export const dynamic = "force-dynamic";
-
 /** 本地模拟收银台（仅 PAYMENT_DRIVER=mock） */
 export default async function MockPayPage({
   searchParams,

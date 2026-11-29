@@ -31,6 +31,7 @@ export async function processWorkbenchAction(_: AdminActionResult | null, form: 
       }
       result = await handleSupportCase({
         caseId: id,
+        lastEventId: Number(form.get("lastEventId") ?? NaN),
         actor: session,
         action,
         message,
