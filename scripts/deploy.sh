@@ -143,7 +143,7 @@ mkdir -p ops
 cp -R "$stage/ops/." ops/
 cp "$stage/docker-compose.yml" "$stage/Caddyfile" .
 docker compose up -d --no-build --remove-orphans --wait --wait-timeout 180
-docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+docker compose exec -T caddy caddy reload --config - --adapter caddyfile < Caddyfile
 # Compose 看不到绑定目录中文件的变化。仅重启仍为旧实例的脚本服务。
 for service in backup offsite; do
   if [ -s "$stage/$service.old" ] && [ "$(cat "$stage/$service.old")" = "$(docker compose ps -q "$service")" ]; then

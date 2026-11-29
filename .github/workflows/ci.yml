@@ -123,10 +123,10 @@ jobs:
           docker run --rm -e DOMAIN=shop.example.com -e PAY_DOMAIN=pay.example.com \
             -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine \
             caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile > "$RUNNER_TEMP/caddy.json"
-          jq -e 'any(.apps.http.servers[].routes[];
-            any(.match[]?.host[]?; . == "efpay.9527.tr") and
-            any(.. | objects | .upstreams[]?; .dial == "172.18.0.1:8090")
-          )' "$RUNNER_TEMP/caddy.json"
+          jq -e 'def proxies($host; $upstream): any(.apps.http.servers[].routes[];
+            any(.match[]?.host[]?; . == $host) and any(.. | objects | .upstreams[]?; .dial == $upstream));
+            proxies("shop.example.com"; "app:3000") and proxies("pay.example.com"; "litepay:3000")
+            and proxies("efpay.9527.tr"; "172.18.0.1:8090")' "$RUNNER_TEMP/caddy.json"
 
   # 测试全部通过后，在原生 arm64 机器上构建生产镜像并推送到 GHCR（标签 = 提交号）。
   # 只构建、不部署：部署仍由 scripts/deploy.sh 在用户明确指令下执行（见 AGENTS.md）。
