@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
-    # 集成测试需要真实 PostgreSQL（连接串与 vitest.config.ts 一致）
+    # 集成测试需要真实 PostgreSQL（连接串与 vitest.config.mts 一致）
     services:
       postgres:
         image: postgres:18-alpine
@@ -34,7 +34,7 @@ jobs:
     env:
       NEXT_TELEMETRY_DISABLED: "1"
       # next build 以 NODE_ENV=production 运行，env 校验会（正确地）拒绝 mock 驱动；
-      # 测试的 PAYMENT_DRIVER=mock 由 vitest.config.ts 注入。
+      # 测试的 PAYMENT_DRIVER=mock 由 vitest.config.mts 注入。
       PAYMENT_DRIVER: auto
       AUTH_SECRET: ci-secret-not-used-in-production-0123456789
 
@@ -79,7 +79,15 @@ jobs:
             "SELECT count(*) FROM pg_database WHERE datname LIKE 'liteshop_restore_%'")
           test "$remaining" = 0
 
+      - name: Validate Compose configuration
+        run: |
+          cp .env.example .env
+          trap 'rm -f .env' EXIT
+          DOMAIN=shop.example.test POSTGRES_PASSWORD='ci:/@test' docker compose config -q
+
       - name: Build
+        env:
+          DATABASE_URL: postgres://build@127.0.0.1:1/build
         run: npm run build
 
       - name: Standalone worker

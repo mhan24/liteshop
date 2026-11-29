@@ -1,4 +1,5 @@
-import { scryptSync, randomBytes } from "node:crypto";
+import { localDatabaseUrl } from "./local-database.mjs";
+import { hashPassword } from "../../src/lib/admin-password";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { eq } from "drizzle-orm";
@@ -10,54 +11,43 @@ import { admins, cardBatches, cards, categories, products, skus } from "../../sr
  * 幂等：存在即跳过。
  */
 
-function hashPassword(password: string): string {
-  const salt = randomBytes(16);
-  const hash = scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 });
-  return `scrypt:16384:8:1:${salt.toString("hex")}:${hash.toString("hex")}`;
-}
+const demos = [
+  {
+    slug: "demo-card-basic", name: "演示卡密", description: "选择面额，模拟付款后可在订单中查看测试卡密。",
+    variants: [
+      { code: "DEMO-BASIC", name: "基础版", price: 100, count: 10, manual: false },
+      { code: "DEMO-PRO", name: "专业版", price: 500, count: 5, manual: false },
+    ],
+  },
+  {
+    slug: "demo-service", name: "演示人工服务", description: "下单时填写服务账号，管理员收到付款后填写交付结果。",
+    variants: [{ code: "DEMO-SERVICE", name: "标准服务", price: 300, count: 10, manual: true }],
+  },
+];
 
 async function main() {
-  if (process.env.NODE_ENV === "production") throw new Error("生产环境禁止写入演示库存和开发账号");
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("缺少 DATABASE_URL，请指定开发数据库");
-  const pool = new Pool({ connectionString: url, max: 1 });
+  const pool = new Pool({ connectionString: localDatabaseUrl(), max: 1 });
   const db = drizzle(pool);
 
   try {
-    const adminUser = process.env.ADMIN_USER ?? "admin";
-    const adminPass = process.env.ADMIN_PASSWORD ?? "admin12345";
-    const existing = await db.select().from(admins).where(eq(admins.username, adminUser)).limit(1);
-    if (existing.length === 0) {
-      await db.insert(admins).values({ username: adminUser, passwordHash: hashPassword(adminPass), role: "owner" });
-      console.log(`[seed] 已创建开发管理员 ${adminUser}`);
-    }
+    await db.transaction(async (tx) => {
+      const adminUser = process.env.ADMIN_USER ?? "admin";
+      const existing = await tx.select({ id: admins.id }).from(admins).where(eq(admins.username, adminUser)).limit(1);
+      if (!existing.length) {
+        const password = process.env.ADMIN_PASSWORD;
+        if (!password) throw new Error("请设置 ADMIN_PASSWORD 后创建开发管理员");
+        await tx.insert(admins).values({ username: adminUser, passwordHash: await hashPassword(password), role: "owner" })
+          .onConflictDoNothing();
+      }
 
-    let catRows = await db.select().from(categories).where(eq(categories.slug, "demo")).limit(1);
-    if (catRows.length === 0) {
-      catRows = await db
-        .insert(categories)
-        .values({ slug: "demo", name: "演示分类", description: "用于本地开发与功能演示的商品分类。", sortOrder: 0 })
-        .returning();
-    }
-    const category = catRows[0]!;
+      await tx.insert(categories).values({
+        slug: "demo", name: "演示分类", description: "用于本地开发与功能演示的商品分类。", sortOrder: 0,
+      }).onConflictDoNothing();
+      const [category] = await tx.select({ id: categories.id }).from(categories).where(eq(categories.slug, "demo"));
 
-    const demos = [
-      {
-        slug: "demo-card-basic", name: "演示卡密", description: "选择面额，模拟付款后可在订单中查看测试卡密。",
-        variants: [
-          { code: "DEMO-BASIC", name: "基础版", price: 100, count: 10, manual: false },
-          { code: "DEMO-PRO", name: "专业版", price: 500, count: 5, manual: false },
-        ],
-      },
-      {
-        slug: "demo-service", name: "演示人工服务", description: "下单时填写服务账号，管理员收到付款后填写交付结果。",
-        variants: [{ code: "DEMO-SERVICE", name: "标准服务", price: 300, count: 10, manual: true }],
-      },
-    ];
-    for (const demo of demos) {
-      await db.transaction(async (tx) => {
+      for (const demo of demos) {
         await tx.insert(products).values({
-          categoryId: category.id, slug: demo.slug, name: demo.name, description: demo.description,
+          categoryId: category!.id, slug: demo.slug, name: demo.name, description: demo.description,
         }).onConflictDoNothing();
         const [product] = await tx.select({id: products.id}).from(products).where(eq(products.slug, demo.slug));
         for (const variant of demo.variants) {
@@ -73,8 +63,8 @@ async function main() {
             skuId: created.id, batchId: batch!.id, content: `${variant.code}-${index + 1}`,
           })));
         }
-      });
-    }
+      }
+    });
     console.log("[seed] 完成");
   } finally {
     await pool.end();

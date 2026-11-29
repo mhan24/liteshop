@@ -1,5 +1,6 @@
 "use server";
 
+import { errorCategory } from "@/lib/error-category";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
@@ -114,7 +115,7 @@ export async function checkoutAction(
     };
   } catch (err) {
     if (err instanceof OrderError) return { ok: false, message: err.message };
-    console.error("[checkout]", err);
+    console.error("[checkout]", errorCategory(err));
     return { ok: false, message: "下单失败，请稍后重试" };
   }
 }

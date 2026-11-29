@@ -8,6 +8,13 @@
       "when": 1795934318099,
       "tag": "0000_liteshop_v3",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795947546919,
+      "tag": "0001_admin_sessions_order_total",
+      "breakpoints": true
     }
   ]
 }

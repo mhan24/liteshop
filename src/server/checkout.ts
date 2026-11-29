@@ -14,7 +14,7 @@ import { OrderError } from "./order-state";
 import { getActiveGateway } from "./payments";
 import { startPaymentAttempt } from "./payments/attempt";
 import { getConfig, getSiteUrl } from "./settings";
-import type { Tx } from "./db-tx";
+import { isUniqueViolation, type Tx } from "./db-tx";
 
 export interface CheckoutItemInput {
   skuId: number;
@@ -87,12 +87,6 @@ async function readLines(tx: Tx, items: ReturnType<typeof normalizeItems>) {
   });
 }
 
-function orderNoCollision(err: unknown) {
-  const cause = err instanceof Error && err.cause ? err.cause : err;
-  return typeof cause === "object" && cause !== null && "code" in cause && cause.code === "23505" &&
-    "constraint" in cause && cause.constraint === "orders_order_no_unique";
-}
-
 export async function createOrder(input: CreateOrderInput, memberId?: number): Promise<CreateOrderResult> {
   const email = input.email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200)
@@ -124,7 +118,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
     if (totalCents < 1 || totalCents > 99_999_999) throw new OrderError("INVALID_INPUT", "订单金额超出网关收款范围");
     const [order] = await tx.insert(orders).values({
       orderNo: generateOrderNo(), email, checkoutKeyHash, checkoutFingerprint: fingerprint, queryPasswordHash,
-      totalCents, subtotalCents: totalCents, note: note || null,
+      totalCents, note: note || null,
     }).returning();
     await tx.insert(orderItems).values(lines.map((line) => ({ ...line, orderId: order!.id })));
     if (memberId !== undefined) await assignOrderOwner(tx, order!.id, memberId);
@@ -138,7 +132,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
       result = await place();
       break;
     } catch (err) {
-      if (orderNoCollision(err)) continue;
+      if (isUniqueViolation(err, "orders_order_no_unique")) continue;
       if (err instanceof Error && err.message === "OUT_OF_STOCK") throw new OrderError("OUT_OF_STOCK", "商品库存不足，请调整数量后再提交");
       throw err;
     }

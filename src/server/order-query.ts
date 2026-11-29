@@ -88,7 +88,6 @@ export async function readOrderView(order: typeof orders.$inferSelect) {
       unitPriceCents: i.unitPriceCents,
       lineTotalCents: i.lineTotalCents,
     })),
-    deliveryContent: deliveryRows.map((r) => r.content).join("\n") || null,
     paymentUrl: await activePaymentUrl(order, paymentRows[0]),
   };
 }

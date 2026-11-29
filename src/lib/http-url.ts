@@ -27,3 +27,11 @@ export function normalizeHttpUrl(raw: string | undefined | null): string | null 
   if (/^169\.254\./.test(host)) return null;
   return url.toString();
 }
+
+/** 商城部署在站点根路径，回调、站点地图和页面地址均从同一源拼接。 */
+export function normalizeSiteOrigin(raw: string): string | null {
+  const href = normalizeHttpUrl(raw);
+  if (!href) return null;
+  const origin = new URL(href).origin;
+  return href === origin + "/" ? origin : null;
+}

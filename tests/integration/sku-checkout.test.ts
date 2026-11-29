@@ -45,12 +45,16 @@ describe("SKU 结算与分行履约", () => {
     expect((await fulfill()).ok).toBe(false);
     await payOrderWithMock(receipt.orderNo);
     const details = () => queryOrder(input.email, receipt.orderNo, receipt.queryPassword);
-    expect(await details()).toMatchObject({ status: "paid", deliveryContent: expect.stringContaining("CARD-mixed") });
-    expect((await details())?.items.find((line) => line.id === manualLine!.id)).toMatchObject({
+    const paid = await details();
+    expect(paid?.status).toBe("paid");
+    expect(paid?.items.find((line) => line.fulfillmentType === "auto")?.deliveryContent).toContain("CARD-mixed");
+    expect(paid?.items.find((line) => line.id === manualLine!.id)).toMatchObject({
       inputValues: { "账号": "owner" }, fulfillmentStatus: "pending", deliveryContent: null,
     });
     expect((await Promise.all([fulfill(), fulfill()])).filter((result) => result.ok)).toHaveLength(1);
-    expect(await details()).toMatchObject({ status: "completed", deliveryContent: expect.stringContaining("已为 owner 开通") });
+    const completed = await details();
+    expect(completed?.status).toBe("completed");
+    expect(completed?.items.find((line) => line.id === manualLine!.id)?.deliveryContent).toContain("已为 owner 开通");
     expect(await db.select().from(deliveries)).toHaveLength(2);
   });
 
@@ -77,6 +81,28 @@ describe("SKU 结算与分行履约", () => {
     expect((await db.select().from(orders))[0]).toMatchObject({ status: "completed", cancelRequestedAt: null });
     expect((await db.select().from(cards))[0]!.status).toBe("sold");
     expect(await db.select().from(deliveries)).toHaveLength(1);
+  });
+
+  it("一批撤销耗尽时间预算时结束本轮，下轮先处理尚未尝试的订单", async () => {
+    const { skuId } = await seedAutoProduct("cancel-backlog", 5);
+    const numbers: string[] = [];
+    for (let index = 0; index < 5; index++) {
+      const order = await createOrder({ email: "a@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId, quantity: 1 }] });
+      numbers.push(order.orderNo);
+      const requested = new Date(1000 + index);
+      await db.update(orders).set({ status: "reconciling", cancelRequestedAt: requested, updatedAt: requested })
+        .where(eq(orders.orderNo, order.orderNo));
+    }
+    let elapsed = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+    const cancel = vi.spyOn(mockAdapter, "cancelPayment").mockImplementation(async (_gateway, _tradeId, orderNo) => {
+      elapsed += 15_000;
+      return { ok: orderNo === numbers[4], message: "test" };
+    });
+    expect((await sweepExpired()).closedOrders).toEqual([]);
+    expect(cancel).toHaveBeenCalledTimes(4);
+    expect((await sweepExpired(1)).closedOrders).toEqual([numbers[4]]);
+    expect(cancel).toHaveBeenCalledTimes(5);
   });
 
   it("网关撤销结果不明时继续占卡，worker 恢复后只在网关确认时释放", async () => {

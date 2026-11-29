@@ -19,5 +19,8 @@ describe("支付凭据静态加密（AES-256-GCM）", () => {
   it("非本格式输入返回 null", () => {
     expect(decryptSecret("not-encrypted")).toBeNull();
     expect(isEncryptedSecret(null)).toBe(false);
+    expect(isEncryptedSecret("enc:v10:")).toBe(false);
+    expect(decryptSecret(encryptSecret("secret") + ":extra")).toBeNull();
+    expect(decryptSecret(encryptSecret(""))).toBe("");
   });
 });

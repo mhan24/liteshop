@@ -1,13 +1,31 @@
 import { describe, expect, it } from "vitest";
 import { parseEnv } from "@/lib/env";
 
-const base = { AUTH_SECRET: "x".repeat(32) };
+const base = { AUTH_SECRET: "x".repeat(32), DATABASE_URL: "postgres://localhost/liteshop_test" };
 
 describe("环境变量校验", () => {
   it("回归：生产环境禁止 mock 支付驱动（mock 收银台对任何人开放「确认支付」）", () => {
     expect(() => parseEnv({ ...base, NODE_ENV: "production", PAYMENT_DRIVER: "mock" })).toThrow(/PAYMENT_DRIVER/);
     expect(parseEnv({ ...base, NODE_ENV: "production", PAYMENT_DRIVER: "auto" }).PAYMENT_DRIVER).toBe("auto");
     expect(parseEnv({ ...base, NODE_ENV: "test", PAYMENT_DRIVER: "mock" }).PAYMENT_DRIVER).toBe("mock");
+  });
+
+  it("数据库连接须显式指向 PostgreSQL", () => {
+    for (const value of [undefined, "", "https://example.test/db"]) {
+      expect(() => parseEnv({ ...base, DATABASE_URL: value })).toThrow(/DATABASE_URL/);
+    }
+  });
+
+  it("开发环境允许模板中的空管理员哈希", () => {
+    expect(parseEnv({ ...base, NODE_ENV: "development", ADMIN_PASSWORD_HASH: "" }).ADMIN_PASSWORD_HASH).toBe("");
+  });
+
+  it("SITE_URL 使用 HTTP(S) 源地址，保留端口", () => {
+    expect(parseEnv({ ...base, SITE_URL: "https://Shop.Example:8443/" }).SITE_URL).toBe("https://shop.example:8443");
+    expect(parseEnv({ ...base, PORT: "3100" }).SITE_URL).toBe("http://localhost:3100");
+    for (const url of ["ftp://shop.example", "https://shop.example/sub", "https://shop.example/?q=1", "https://shop.example/#top", "https://name@shop.example"]) {
+      expect(() => parseEnv({ ...base, SITE_URL: url })).toThrow(/SITE_URL/);
+    }
   });
 
   it("ADMIN_PATH 规范化，且不能占用 /api、/_next", () => {

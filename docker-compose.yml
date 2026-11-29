@@ -8,7 +8,8 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      DATABASE_URL: postgres://liteshop:${POSTGRES_PASSWORD:-liteshop}@db:5432/liteshop_v3
+      DATABASE_URL: postgres://liteshop@db:5432/liteshop_v3
+      PGPASSWORD: ${POSTGRES_PASSWORD:?请设置数据库口令}
       TZ: Asia/Shanghai
     depends_on:
       db:
@@ -28,7 +29,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: liteshop
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-liteshop}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置数据库口令}
       POSTGRES_DB: liteshop_v3
     volumes:
       # postgres:18+ 镜像数据目录约定为 /var/lib/postgresql（pg_ctlcluster 兼容布局）
@@ -47,7 +48,7 @@ services:
     restart: unless-stopped
     environment:
       DB_NAME: liteshop_v3
-      PGPASSWORD: ${POSTGRES_PASSWORD:-liteshop}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?请设置数据库口令}
       TZ: Asia/Shanghai
     volumes:
       - ./backups:/backups
@@ -82,7 +83,8 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      DATABASE_URL: postgres://liteshop:${POSTGRES_PASSWORD:-liteshop}@db:5432/liteshop_v3
+      DATABASE_URL: postgres://liteshop@db:5432/liteshop_v3
+      PGPASSWORD: ${POSTGRES_PASSWORD:?请设置数据库口令}
       TZ: Asia/Shanghai
     command: ["node", "worker.cjs"]
     depends_on:

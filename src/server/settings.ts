@@ -1,9 +1,10 @@
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import type { Tx } from "./db-tx";
 import { db } from "@/db";
 import { appConfig } from "@/db/schema";
-import type { Tx } from "./db-tx";
-import { normalizeHttpUrl } from "@/lib/http-url";
+import { env } from "@/lib/env";
+import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
 import { isEncryptedSecret, revealSecret } from "@/lib/secret-box";
 
 /**
@@ -29,11 +30,9 @@ const secret = () =>
 export const configSchema = z.object({
   /* 站点 */
   siteName: str(),
-  siteUrl: str(),
+  siteUrl: str().transform((value) => normalizeSiteOrigin(value) ?? ""),
   supportUrl: str(),
   lowStockThreshold: int(5),
-  /* 管理员会话全局版本（改密 / 全局登出时递增） */
-  adminSessionVersion: int(1, 1),
   /* LitePay 网关 */
   litepayEnabled: bool(false),
   litepayApiBase: str(),
@@ -87,31 +86,18 @@ export function invalidateConfig(): void {
 
 type ConfigPatch = Partial<AppConfig> | ((current: AppConfig) => Partial<AppConfig>);
 
-/** 调用方持有事务，提交后使配置缓存失效。 */
-export async function updateConfigInTx(tx: Tx, patch: ConfigPatch): Promise<AppConfig> {
-  await tx.execute(sql`INSERT INTO app_config (id, data) VALUES (1, '{}'::jsonb) ON CONFLICT (id) DO NOTHING`);
-  const rows = await tx.select({ data: appConfig.data }).from(appConfig).where(eq(appConfig.id, 1)).for("update");
-  const current = configSchema.parse(rows[0]?.data ?? {});
-  const merged = configSchema.parse({ ...current, ...(typeof patch === "function" ? patch(current) : patch) });
-  await tx.update(appConfig).set({ data: merged, updatedAt: new Date() }).where(eq(appConfig.id, 1));
-  return merged;
-}
-
-export async function updateConfig(patch: ConfigPatch): Promise<AppConfig> {
-  const next = await db.transaction((tx) => updateConfigInTx(tx, patch));
+export async function updateConfig(patch: ConfigPatch, writeAudit?: (tx: Tx) => Promise<void>): Promise<AppConfig> {
+  const next = await db.transaction(async (tx) => {
+    await tx.execute(sql`INSERT INTO app_config (id, data) VALUES (1, '{}'::jsonb) ON CONFLICT (id) DO NOTHING`);
+    const rows = await tx.select({ data: appConfig.data }).from(appConfig).where(eq(appConfig.id, 1)).for("update");
+    const current = configSchema.parse(rows[0]?.data ?? {});
+    const merged = configSchema.parse({ ...current, ...(typeof patch === "function" ? patch(current) : patch) });
+    await tx.update(appConfig).set({ data: merged, updatedAt: new Date() }).where(eq(appConfig.id, 1));
+    await writeAudit?.(tx);
+    return merged;
+  });
   invalidateConfig();
   return next;
-}
-
-/** 鉴权直接读取已提交的版本，其他进程撤销会话后立即生效。 */
-export async function getAdminSessionVersion(): Promise<number> {
-  const [row] = await db.select({ version: sql<unknown>`${appConfig.data}->'adminSessionVersion'` })
-    .from(appConfig).where(eq(appConfig.id, 1));
-  if (row?.version == null) return 1;
-  if (typeof row.version !== "number" || !Number.isSafeInteger(row.version) || row.version < 1) {
-    throw new Error("管理员会话版本无效");
-  }
-  return row.version;
 }
 
 /* ===== 派生读取（调用方不必关心存储细节） ===== */
@@ -122,12 +108,7 @@ export async function getSiteName(): Promise<string> {
 
 /** 站点对外地址：配置优先，回落 env。用于 canonical / sitemap / 支付回调与回跳 URL */
 export async function getSiteUrl(): Promise<string> {
-  const envUrl = process.env.SITE_URL ?? "http://localhost:3000";
-  const safe = normalizeHttpUrl((await getConfig()).siteUrl || envUrl) ?? normalizeHttpUrl(envUrl) ?? "http://localhost:3000";
-  const url = new URL(safe);
-  url.search = "";
-  url.hash = "";
-  return url.toString().replace(/\/+$/, "");
+  return (await getConfig()).siteUrl || env.SITE_URL;
 }
 
 /** 联系客服地址（输出为 <a href>，必须严格 http/https；未配置返回 null） */

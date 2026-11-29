@@ -1,3 +1,4 @@
+import { errorCategory } from "@/lib/error-category";
 import { setTimeout } from "node:timers/promises";
 import { pool } from "@/db";
 import { runMaintenance } from "@/server/maintenance";
@@ -15,7 +16,7 @@ async function main() {
         console.info("[worker]", result);
       } catch (error) {
         if (once) throw error;
-        console.error("[worker] maintenance failed", error instanceof Error ? error.name : "error");
+        console.error("[worker] maintenance failed", errorCategory(error));
       }
       if (once || stop.signal.aborted) break;
       await setTimeout(60_000, undefined, { signal: stop.signal }).catch((error) => {
@@ -28,6 +29,6 @@ async function main() {
 }
 
 void main().catch((err) => {
-  console.error("[worker]", err instanceof Error ? err.message : "failed");
+  console.error("[worker] maintenance failed", errorCategory(err));
   process.exitCode = 1;
 });

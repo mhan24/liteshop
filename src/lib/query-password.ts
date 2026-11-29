@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { hash, verify } from "@node-rs/argon2";
 
 /**
@@ -16,11 +15,6 @@ const ARGON2_OPTS = {
   timeCost: 2,
   parallelism: 1,
 };
-
-export function generateQueryPassword(): string {
-  const bytes = randomBytes(PASSWORD_LENGTH);
-  return queryPasswordFromBytes(bytes);
-}
 
 export function queryPasswordFromBytes(bytes: Uint8Array): string {
   let out = "";

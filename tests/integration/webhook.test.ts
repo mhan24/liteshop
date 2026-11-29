@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { cards, deliveries, orders, payments } from "@/db/schema";
+import { cards, deliveries, notifyLogs, orders, payments } from "@/db/schema";
 import { createOrder, getOrderWithItems, handlePaymentWebhook, resumePayment } from "@/server/orders";
 import { activePaymentUrl } from "@/server/order-query";
 import { buildMockNotifyBody } from "@/server/payments/mock";
@@ -63,8 +63,10 @@ describe("支付回调（webhook）", () => {
       status: 2,
     });
     expect((await handlePaymentWebhook("mock", body)).handled).toBe(true);
-    const second = await handlePaymentWebhook("mock", body);
-    expect(second.respond).toBe("success");
+    const repeats = await Promise.all([handlePaymentWebhook("mock", body), handlePaymentWebhook("mock", body)]);
+    expect(repeats.every((r) => r.respond === "success" && r.handled)).toBe(true);
+    const logs = await db.select().from(notifyLogs).where(eq(notifyLogs.orderNo, order.orderNo));
+    expect(logs.map((log) => log.handled)).toEqual([true, true, true]);
 
     const deliveryRows = await db.select().from(deliveries).where(eq(deliveries.orderId, order.id));
     expect(deliveryRows).toHaveLength(1);
@@ -208,11 +210,12 @@ describe("LitePay 渠道回调", () => {
     expect((await handlePaymentWebhook("litepay", body(order.totalCents))).respond).toBe("fail");
     await db.update(payments).set({ channel: "litepay", status: "expired" }).where(eq(payments.id, payment.id));
     await db.update(orders).set({ status: "closed" }).where(eq(orders.id, order.id));
-    for (let i = 0; i < 2; i++) {
-      expect((await handlePaymentWebhook("litepay", body(order.totalCents))).respond).toBe("success");
-    }
+    expect((await handlePaymentWebhook("litepay", body(order.totalCents))).respond).toBe("success");
+    const [first] = await db.select().from(payments).where(eq(payments.id, payment.id));
+    expect(first?.confirmedAt).toBeInstanceOf(Date);
+    expect((await handlePaymentWebhook("litepay", body(order.totalCents))).respond).toBe("success");
     expect((await db.select().from(payments).where(eq(payments.id, payment.id)))[0]).toMatchObject({
-      providerRef: payment.providerRef, status: "late", anomaly: "late",
+      providerRef: payment.providerRef, status: "late", anomaly: "late", confirmedAt: first!.confirmedAt,
     });
     expect(await db.select().from(deliveries).where(eq(deliveries.orderId, order.id))).toHaveLength(0);
   });

@@ -54,7 +54,6 @@ async function orderFixture() {
       checkoutFingerprint: no,
       queryPasswordHash: await hashQueryPassword(queryPassword),
       status: "paid",
-      subtotalCents: 200,
       totalCents: 150,
       paidAt: new Date(),
     })

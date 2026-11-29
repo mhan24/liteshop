@@ -44,6 +44,8 @@ describe("LitePay 建单", () => {
             message: "success",
             data: {
               trade_id: "20260101120000ABCDEF",
+              order_id: input.orderNo,
+              status: 1,
               payment_url: "https://pay.test.local/pay/20260101120000ABCDEF",
               expiration_time: 300,
               amount: "12.34",
@@ -70,7 +72,7 @@ describe("LitePay 建单", () => {
     expect(body.signature).toBe(litepaySign({ ...body, signature: undefined }, "tok_123"));
   });
 
-  it("HTTP 200 + status_code>=400 属于明确拒绝（可安全关单）", async () => {
+  it("HTTP 200 中的签名错误属于明确拒绝", async () => {
     stubFetch(
       () =>
         new Response(JSON.stringify({ status_code: 400, message: "signature verification failed" }), {
@@ -82,6 +84,20 @@ describe("LitePay 建单", () => {
     expect(outcome).toMatchObject({ kind: "rejected" });
   });
 
+  it.each([408, 409, 429, 500, 503])("HTTP 或业务状态 %s 不能证明网关未建单", async (status) => {
+    stubFetch(() => Response.json({ status_code: status, message: "gateway error" }));
+    expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("unknown");
+    stubFetch(() => new Response(null, { status }));
+    expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("unknown");
+  });
+
+  it.each(["database temporarily unavailable", "order create failed: 商户订单号已用于不同订单"])(
+    "网关以业务 400 报告存储或已有订单冲突时保留库存：%s", async (message) => {
+      stubFetch(() => Response.json({ status_code: 400, message }));
+      expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("unknown");
+    }
+  );
+
   it("网关 5xx / 网络异常归为未知（必须保留订单待对账）", async () => {
     stubFetch(() => new Response("boom", { status: 502 }));
     expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("unknown");
@@ -90,10 +106,12 @@ describe("LitePay 建单", () => {
     expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("unknown");
   });
 
-  it.each([{ expiration_time: 0 }, { expiration_time: 999999999 }, { status: 2 }, { order_id: "other-order" }, { amount: "11.34" }])(
+  it.each([{ expiration_time: 0 }, { expiration_time: 999999999 }, { status: 2 }, { order_id: "other-order" },
+    { amount: "11.34" }, { amount: ["12.34"] }, { order_id: undefined }, { amount: undefined }, { status: undefined }, { expiration_time: undefined }])(
     "网关返回已结束或不符的交易时保留对账：%o", async (fields) => {
       const mock = stubFetch(() => Response.json({ status_code: 200, data: {
-        trade_id: "T1", payment_url: "https://pay.test.local/pay/T1", ...fields,
+        trade_id: "T1", order_id: input.orderNo, amount: "12.34", status: 1, expiration_time: 120,
+        payment_url: "https://pay.test.local/pay/T1", ...fields,
       } }));
       const result = await litepayAdapter.createPayment(gateway, { ...input, subject: "数字商品".repeat(30) });
       expect(result.kind).toBe("unknown");
@@ -117,7 +135,7 @@ describe("LitePay 建单", () => {
     ["http://checkout.test/pay/T1", "unknown"],
   ])("核对收银台路径、交易号与协议：%s", async (paymentUrl, kind) => {
     stubFetch(() => Response.json({ status_code: 200, data: {
-      trade_id: "T1", payment_url: paymentUrl, expiration_time: 120,
+      trade_id: "T1", order_id: input.orderNo, amount: "12.34", status: 1, payment_url: paymentUrl, expiration_time: 120,
     } }));
     expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe(kind);
   });
@@ -189,13 +207,25 @@ describe("LitePay 撤销交易", () => {
   it("网关受理时返回 ok", async () => {
     stubFetch(
       () =>
-        new Response(JSON.stringify({ status_code: 200, message: "success" }), {
+        new Response(JSON.stringify({ status_code: 200, message: "success", data: { trade_id: "T1", order_id: input.orderNo } }), {
           status: 200,
           headers: { "content-type": "application/json" },
         })
     );
     const result = await litepayAdapter.cancelPayment!(gateway, "T1");
     expect(result.ok).toBe(true);
+  });
+
+  it.each([undefined, { trade_id: "T2", order_id: input.orderNo }, { trade_id: "T1", order_id: "other" }])(
+    "撤销回执未确认本笔交易时保留库存", async (data) => {
+      stubFetch(() => Response.json({ status_code: 200, message: "success", data }));
+      expect(await litepayAdapter.cancelPayment!(gateway, "T1", input.orderNo)).toMatchObject({ ok: false });
+    }
+  );
+
+  it("按商户订单号撤销时也必须取得有效的网关交易号", async () => {
+    stubFetch(() => Response.json({ status_code: 200, message: "success", data: { order_id: input.orderNo, trade_id: 42 } }));
+    expect(await litepayAdapter.cancelPayment!(gateway, null, input.orderNo)).toMatchObject({ ok: false });
   });
 
   it("网关业务错误时返回失败并带上原因", async () => {

@@ -1,7 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { assertCsrf, requireAdminSession, requireOwnerSession } from "@/server/admin-auth";
+import { validCsrf, expiredAdminForm, requireAdminSession, requireOwnerSession } from "@/server/admin-auth";
 import { env } from "@/lib/env";
 import { toMinorUnits } from "@/lib/money";
 import { manualFulfill } from "@/server/orders";
@@ -11,7 +11,7 @@ import type { ActionResult } from "./shop";
 export async function processWorkbenchAction(_: ActionResult | null, form: FormData) {
   const action = form.get("kind");
   const session = action === "refund" ? await requireOwnerSession() : await requireAdminSession();
-  await assertCsrf(form.get("csrf"));
+  if (!await validCsrf(session, form.get("csrf"))) return expiredAdminForm;
   const message = String(form.get("message") ?? "").trim();
   if (!message || message.length > 8000) return { ok: false, message: "请填写不超过 8000 字的处理内容。" };
   const id = Number(form.get("id"));

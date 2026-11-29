@@ -32,7 +32,7 @@ describe("订单查询与生命周期", () => {
     const good = await queryOrder("buyer@test.dev", r.orderNo, r.queryPassword);
     expect(good).not.toBeNull();
     expect(good!.status).toBe("completed");
-    expect(good!.deliveryContent).toContain("CARD-");
+    expect(good!.items[0]!.deliveryContent).toContain("CARD-");
 
     expect(await queryOrder("wrong@test.dev", r.orderNo, r.queryPassword)).toBeNull();
     expect(await queryOrder("buyer@test.dev", r.orderNo, "2AAAAAAA")).toBeNull();
@@ -73,6 +73,20 @@ describe("订单查询与生命周期", () => {
     expect(held!.status).toBe("reconciling");
     expect((await db.select().from(cards).where(eq(cards.reservedOrderId, held!.id)))[0]!.status).toBe("reserved");
     expect((await db.select().from(orders).where(eq(orders.orderNo, active.orderNo)))[0]!.status).toBe("pending");
+  });
+
+  it("库存预留后、支付尝试落库前进程退出，清扫直接关单并释放卡密", async () => {
+    const { skuId } = await seedAutoProduct("stalled-before-payment", 1);
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const [order] = await db.update(orders).set({ expiresAt: null, updatedAt: new Date(Date.now() - 180_000) })
+      .where(eq(orders.orderNo, r.orderNo)).returning({ id: orders.id });
+    await db.delete(payments).where(eq(payments.orderId, order!.id));
+
+    expect((await sweepExpired()).closedOrders).toEqual([r.orderNo]);
+    expect((await db.select().from(orders).where(eq(orders.id, order!.id)))[0]?.status).toBe("closed");
+    expect(await db.select().from(cards).where(eq(cards.skuId, skuId))).toMatchObject([
+      { status: "available", reservedOrderId: null },
+    ]);
   });
 
   it("买家取消：三因子校验 + 卡密退回库存", async () => {

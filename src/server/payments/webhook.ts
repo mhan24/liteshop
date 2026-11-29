@@ -1,4 +1,5 @@
-import { and, eq, sql } from "drizzle-orm";
+import { errorCategory } from "@/lib/error-category";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, payments, notifyLogs } from "@/db/schema";
 import { sha256Hex } from "@/lib/litepay-sign";
@@ -8,6 +9,7 @@ import { deliverPaidLines } from "../fulfillment";
 import { assertTransition } from "../order-state";
 import { notifyLatePayment, notifyPaidUndelivered } from "../notify";
 import { getAdapter, getGatewayByType } from "./index";
+import { lockOrderByNo } from "./attempt";
 import type { GatewayType, NotifyPayload } from "./types";
 
 export interface WebhookResult {
@@ -27,36 +29,27 @@ export async function handlePaymentWebhook(channel: GatewayType, rawBody: string
     return { respond: channel === "litepay" ? "fail" : "success", handled: false, message: verification.error ?? "验签失败" };
   }
   const payload = verification.payload;
-  const payloadHash = sha256Hex(rawBody);
+  let logId: number;
 
   try {
-    await db.insert(notifyLogs).values({
+    const [log] = await db.insert(notifyLogs).values({
       channel,
       orderNo: payload.orderNo,
       providerRef: payload.providerRef,
-      payloadHash,
+      payloadHash: sha256Hex(rawBody),
       payload: rawBody.slice(0, 10_000),
       handled: false,
-    });
+    }).returning({ id: notifyLogs.id });
+    logId = log!.id;
   } catch (err) {
-    console.error("[webhook] 通知日志写入失败", err);
+    console.error("[webhook] 通知日志写入失败", errorCategory(err));
     return { respond: "fail", handled: false, message: "internal" };
   }
 
   try {
-    return await db.transaction(async (tx) => {
-      const seen = await tx
-        .select({ id: notifyLogs.id })
-        .from(notifyLogs)
-        .where(and(eq(notifyLogs.payloadHash, payloadHash), eq(notifyLogs.handled, true)))
-        .limit(1);
-      if (seen[0]) {
-        return { respond: "success" as const, handled: true, message: "重复通知" };
-      }
-      return processWebhook(tx, channel, payload, payloadHash);
-    });
+    return await db.transaction((tx) => processWebhook(tx, channel, payload, logId));
   } catch (err) {
-    console.error("[webhook] 处理异常", err);
+    console.error("[webhook] 处理异常", errorCategory(err));
     return { respond: "fail", handled: false, message: "internal" };
   }
 }
@@ -65,28 +58,19 @@ async function processWebhook(
   tx: Tx,
   channel: GatewayType,
   payload: NotifyPayload,
-  payloadHash: string
+  logId: number
 ): Promise<WebhookResult> {
   const unaccepted = channel === "litepay" ? "fail" : "success";
-  const markHandled = async (handled: boolean) => {
-    await tx.update(notifyLogs).set({ handled }).where(eq(notifyLogs.payloadHash, payloadHash));
-  };
+  const markHandled = () => tx.update(notifyLogs).set({ handled: true }).where(eq(notifyLogs.id, logId));
 
   // LitePay 只会发成功通知；其它 status 属于别的 BEpusdt 网关语义，记录后忽略
   if (payload.status !== 2) {
-    await markHandled(true);
+    await markHandled();
     return { respond: "success", handled: true, message: `非成功通知（status=${payload.status}），已忽略` };
   }
 
-  const orderRows = await tx
-    .select()
-    .from(orders)
-    .where(eq(orders.orderNo, payload.orderNo))
-    .limit(1)
-    .for("update");
-  const order = orderRows[0];
+  const order = await lockOrderByNo(tx, payload.orderNo);
   if (!order) {
-    await markHandled(false);
     return { respond: unaccepted, handled: false, message: "订单不存在" };
   }
 
@@ -103,36 +87,31 @@ async function processWebhook(
   if (!payment) {
     const [current] = await tx.select().from(payments).where(and(
       eq(payments.orderId, order.id), eq(payments.channel, channel), eq(payments.isCurrent, true),
-      sql`provider_ref is null`,
+      isNull(payments.providerRef),
     )).limit(1);
     payment = current;
   }
 
   if (!payment || payment.orderId !== order.id) {
-    await markHandled(false);
     return { respond: unaccepted, handled: false, message: "交易不属于当前订单" };
   }
 
   if (payload.amount == null) {
-    await markHandled(false);
     return { respond: unaccepted, handled: false, message: "回调缺少金额字段" };
   }
   let amountMinor: number;
   try {
     amountMinor = toMinorUnits(payload.amount);
   } catch {
-    await markHandled(false);
     return { respond: unaccepted, handled: false, message: "回调金额非法" };
   }
   if (amountMinor !== order.totalCents) {
-    await markHandled(false);
     return { respond: unaccepted, handled: false, message: `金额不匹配: ${String(payload.amount)}` };
   }
   if (
     payment.expectedAmount &&
     (!payload.actualAmount || normalizeAmount(payload.actualAmount) !== normalizeAmount(payment.expectedAmount))
   ) {
-    await markHandled(false);
     return { respond: unaccepted, handled: false, message: "actual_amount 与快照不匹配" };
   }
 
@@ -142,7 +121,7 @@ async function processWebhook(
   }
 
   if (payment.status === "confirmed") {
-    await markHandled(true);
+    await markHandled();
     return { respond: "success", handled: true, message: "该交易已确认（幂等）" };
   }
 
@@ -151,12 +130,10 @@ async function processWebhook(
     // 网关重复推送同一笔延迟到账时只通知一次
     if (payment.status !== "late") {
       await notifyLatePayment(tx, order.orderNo, payment.providerRef ?? payload.providerRef, String(payload.amount));
+      await tx.update(payments)
+        .set({ status: "late", anomaly: "late", confirmedAt: new Date(), updatedAt: new Date() })
+        .where(eq(payments.id, payment.id));
     }
-    await tx
-      .update(payments)
-      .set({ status: "late", anomaly: "late", confirmedAt: new Date(), updatedAt: new Date() })
-      .where(eq(payments.id, payment.id));
-    await markHandled(false);
     return { respond: "success", handled: false, message: "延迟到账，已登记待人工核对" };
   }
 
@@ -176,7 +153,7 @@ async function processWebhook(
 
   const { completed, shortStock } = await deliverPaidLines(tx, order.id);
   if (shortStock) await notifyPaidUndelivered(tx, order.orderNo);
-  await markHandled(true);
+  await markHandled();
   return !shortStock
     ? { respond: "success", handled: true, message: completed ? "已确认支付并发放卡密" : "已确认支付，人工规格等待交付" }
     : { respond: "success", handled: false, message: "已确认支付，但卡密不足，待人工处理" };

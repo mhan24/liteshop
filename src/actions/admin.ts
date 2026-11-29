@@ -1,18 +1,21 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, DrizzleQueryError, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
+import { isUniqueViolation } from "@/server/db-tx";
 import { db } from "@/db";
 import { categories, cards, cardBatches, orderItems, orders, products, skus } from "@/db/schema";
-import { normalizeHttpUrl } from "@/lib/http-url";
+import { errorCategory } from "@/lib/error-category";
+import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
 import { toMinorUnits } from "@/lib/money";
 import { encryptSecret } from "@/lib/secret-box";
 import {
-  assertCsrf,
+  validCsrf,
+  expiredAdminForm,
+  type AdminSession,
   audit,
-  clearSessionCookie,
-  createSessionCookie,
+  endAdminSession,
   changeAdminCredentials,
   loginAdmin,
   requireAdminSession,
@@ -42,18 +45,20 @@ export interface AdminActionResult {
 
 class ConfigInputError extends Error {}
 
-type AdminOperation = (session: { username: string }) => Promise<AdminActionResult>;
+type AdminOperation = (session: AdminSession) => Promise<AdminActionResult>;
 
-function withOwner(fn: AdminOperation) {
-  return withAdmin(fn, requireOwnerSession);
+function withOwner(form: FormData, fn: AdminOperation) {
+  return withAdmin(form, fn, requireOwnerSession);
 }
 
 async function withAdmin(
+  form: FormData,
   fn: AdminOperation,
   authorize = requireAdminSession
 ): Promise<AdminActionResult> {
   try {
     const session = await authorize();
+    if (!await validCsrf(session, form.get("csrf"))) return expiredAdminForm;
     return await fn(session);
   } catch (err) {
     if (err instanceof Error && err.message === "FORBIDDEN") return { ok: false, message: "此操作仅限店主" };
@@ -61,16 +66,11 @@ async function withAdmin(
     if (err instanceof Error && err.message === "UNAUTHORIZED") {
       return { ok: false, message: "请先登录" };
     }
+    if (err instanceof DrizzleQueryError) {
+      console.error("[admin] 数据库操作失败", errorCategory(err));
+      return { ok: false, message: "数据保存失败，请刷新后重试" };
+    }
     throw err;
-  }
-}
-
-async function checkCsrf(formData: FormData): Promise<AdminActionResult | null> {
-  try {
-    await assertCsrf(formData.get("csrf"));
-    return null;
-  } catch {
-    return { ok: false, message: "会话已过期，请刷新页面后重试" };
   }
 }
 
@@ -89,13 +89,11 @@ export async function loginAction(
   if (!username || !password) return { ok: false, message: "请输入用户名与密码" };
   const session = await loginAdmin(username, password);
   if (!session) return { ok: false, message: "用户名或密码错误（连续失败 5 次将锁定 15 分钟）" };
-  await createSessionCookie(session);
-  await audit("admin.login", username, username);
   return { ok: true, message: "登录成功" };
 }
 
 export async function logoutAction(): Promise<void> {
-  await clearSessionCookie();
+  await endAdminSession();
 }
 
 /* ===== 分类 ===== */
@@ -115,9 +113,7 @@ export async function saveCategoryAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     const parsed = categorySchema.safeParse({
       name: formData.get("name"),
       slug: String(formData.get("slug") ?? "").trim() || undefined,
@@ -133,20 +129,24 @@ export async function saveCategoryAction(
         .replace(/^-+|-+$/g, "")
         .slice(0, 63) || `cat-${Date.now().toString(36)}`);
     try {
-      const values = { ...parsed.data, slug };
-      if (formData.has("id")) {
-        const id = Number(formData.get("id"));
-        if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "分类无效" };
-        const [row] = await db.update(categories).set({...values, updatedAt: new Date()})
-          .where(eq(categories.id, id)).returning({id: categories.id});
-        if (!row) return { ok: false, message: "分类不存在" };
-      } else {
-        await db.insert(categories).values(values);
-      }
+      const error = await db.transaction(async (tx) => {
+        const values = { ...parsed.data, slug };
+        if (formData.has("id")) {
+          const id = Number(formData.get("id"));
+          if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "分类无效" };
+          const [row] = await tx.update(categories).set({...values, updatedAt: new Date()})
+            .where(eq(categories.id, id)).returning({id: categories.id});
+          if (!row) return { ok: false, message: "分类不存在" };
+        } else {
+          await tx.insert(categories).values(values);
+        }
+        await audit("category.save", slug, session.username, tx);
+        return null;
+      });
+      if (error) return error;
     } catch {
       return { ok: false, message: "分类保存失败，该 URL 标识可能已存在" };
     }
-    await audit("category.save", slug, session.username);
     revalidateStorefront();
     return { ok: true, message: "分类已保存" };
   });
@@ -156,14 +156,16 @@ export async function deleteCategoryAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     const id = Number(formData.get("id"));
     if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
-    const [deleted] = await db.delete(categories).where(eq(categories.id, id)).returning({ id: categories.id });
-    if (!deleted) return { ok: false, message: "分类不存在" };
-    await audit("category.delete", String(id), session.username);
+    const error = await db.transaction(async (tx) => {
+      const [deleted] = await tx.delete(categories).where(eq(categories.id, id)).returning({ id: categories.id });
+      if (!deleted) return { ok: false, message: "分类不存在" };
+      await audit("category.delete", String(id), session.username, tx);
+      return null;
+    });
+    if (error) return error;
     revalidateStorefront();
     return { ok: true, message: "分类已删除，其下商品已保留并设为无分类" };
   });
@@ -179,8 +181,8 @@ const productSchema = z.object({
     .regex(/^[a-z0-9][a-z0-9-]{1,127}$/),
   description: z.string().max(20_000).default(""),
   status: z.enum(["on", "off"]),
-  imageUrl: z.string().trim().max(2000).optional(),
-  seoDescription: z.string().trim().max(300).optional(),
+  imageUrl: z.string().trim().max(2000).nullable(),
+  seoDescription: z.string().trim().max(300).nullable(),
   categoryId: z.coerce.number().int().positive().nullable(),
 });
 
@@ -194,8 +196,8 @@ function parseProductForm(formData: FormData): z.infer<typeof productSchema> | n
     slug: String(formData.get("slug") ?? "").trim(),
     description: String(formData.get("description") ?? ""),
     status: formData.get("status") === "off" ? "off" : "on",
-    imageUrl: imageRaw || undefined,
-    seoDescription: String(formData.get("seoDescription") ?? "").trim() || undefined,
+    imageUrl: imageRaw || null,
+    seoDescription: String(formData.get("seoDescription") ?? "").trim() || null,
     categoryId: catRaw === "" ? null : Number(catRaw),
   }).data ?? null;
 }
@@ -204,30 +206,20 @@ export async function createProductAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     const input = parseProductForm(formData);
     if (!input) return { ok: false, message: "请检查商品名称、URL 标识和图片链接" };
     try {
       const sku = parseSkuForm(formData);
       if (!sku) return { ok: false, message: "请检查首个规格的名称、编码、单价和交付设置" };
       await db.transaction(async (tx) => {
-        const [product] = await tx.insert(products).values({
-          name: input.name,
-          slug: input.slug,
-          description: input.description,
-          status: input.status,
-          imageUrl: input.imageUrl ?? null,
-          seoDescription: input.seoDescription ?? null,
-          categoryId: input.categoryId,
-        }).returning({ id: products.id });
+        const [product] = await tx.insert(products).values(input).returning({ id: products.id });
         await tx.insert(skus).values({ ...sku, productId: product!.id });
+        await audit("product.create", input.slug, session.username, tx);
       });
     } catch {
       return { ok: false, message: "商品创建失败，请检查商品 URL 标识、规格编码和分类" };
     }
-    await audit("product.create", input.slug, session.username);
     revalidateStorefront();
     return { ok: true, message: "商品已创建" };
   });
@@ -237,33 +229,26 @@ export async function updateProductAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     const id = Number(formData.get("id"));
     if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
     const input = parseProductForm(formData);
     if (!input) return { ok: false, message: "商品信息不合法，请检查各字段格式" };
     try {
-      const [updated] = await db
-        .update(products)
-        .set({
-          name: input.name,
-          slug: input.slug,
-          description: input.description,
-          status: input.status,
-          imageUrl: input.imageUrl ?? null,
-          seoDescription: input.seoDescription ?? null,
-          categoryId: input.categoryId,
-          updatedAt: new Date(),
-        })
-        .where(eq(products.id, id))
-        .returning({ id: products.id });
-      if (!updated) return { ok: false, message: "商品不存在" };
+      const error = await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(products)
+          .set({ ...input, updatedAt: new Date() })
+          .where(eq(products.id, id))
+          .returning({ id: products.id });
+        if (!updated) return { ok: false, message: "商品不存在" };
+        await audit("product.update", input.slug, session.username, tx);
+        return null;
+      });
+      if (error) return error;
     } catch {
       return { ok: false, message: "商品保存失败，该 URL 标识可能已被其他商品使用" };
     }
-    await audit("product.update", input.slug, session.username);
     revalidateStorefront();
     return { ok: true, message: "商品已保存" };
   });
@@ -273,9 +258,7 @@ export async function deleteProductAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     const id = Number(formData.get("id"));
     if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
     const result = await db.transaction(async (tx) => {
@@ -293,10 +276,10 @@ export async function deleteProductAction(
         .limit(1);
       if (openItem) return "该商品仍有关联的未完成订单，请先下架，待订单处理结束后再删除";
       await tx.delete(products).where(eq(products.id, id));
+      await audit("product.delete", String(id), session.username, tx);
       return null;
     });
     if (result) return { ok: false, message: result };
-    await audit("product.delete", String(id), session.username);
     revalidateStorefront();
     return { ok: true, message: "商品及关联卡密已删除" };
   });
@@ -319,9 +302,7 @@ function parseSkuForm(form: FormData) {
   const fulfillmentType = form.get("fulfillmentType");
   const fields = String(form.get("inputFields") ?? "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   if (fields.some((field) => field === "prototype" || field in Object.prototype) || new Set(fields).size !== fields.length) return null;
-  const usd = form.get("priceUsd");
-  // 升级前已打开的表单仍以 priceMinor 提交美分。
-  const priceCents = usd === null ? form.get("priceMinor") : skuPriceUsd.safeParse(usd).data;
+  const priceCents = skuPriceUsd.safeParse(form.get("priceUsd")).data;
   return skuSchema.safeParse({
     code: form.get("code"), name: form.get("skuName"), priceCents,
     status: form.get("skuStatus"), fulfillmentType,
@@ -331,32 +312,35 @@ function parseSkuForm(form: FormData) {
 }
 
 export async function saveSkuAction(_prev: AdminActionResult | null, form: FormData): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfError = await checkCsrf(form);
-    if (csrfError) return csrfError;
+  return withAdmin(form, async (session) => {
     const sku = parseSkuForm(form);
     const productId = Number(form.get("productId"));
     if (!sku || !Number.isInteger(productId) || productId < 1) return { ok: false, message: "请检查规格编码、单价、库存和交付字段" };
     const { manualStock, ...details } = sku;
     try {
-      if (form.has("skuId")) {
-        const id = Number(form.get("skuId"));
-        const delta = Number(form.get("stockDelta") || 0);
-        if (!Number.isInteger(id) || !Number.isInteger(delta) || Math.abs(delta) > 1_000_000) {
-          return { ok: false, message: "库存调整量须为整数，绝对值不超过 100 万" };
+      const error = await db.transaction(async (tx) => {
+        if (form.has("skuId")) {
+          const id = Number(form.get("skuId"));
+          const delta = Number(form.get("stockDelta") || 0);
+          if (!Number.isInteger(id) || !Number.isInteger(delta) || Math.abs(delta) > 1_000_000) {
+            return { ok: false, message: "库存调整量须为整数，绝对值不超过 100 万" };
+          }
+          const [updated] = await tx.update(skus).set({
+            ...details, ...(details.fulfillmentType === "manual" ? { manualStock: sql`${skus.manualStock} + ${delta}` } : {}),
+          }).where(and(eq(skus.id, id), eq(skus.productId, productId), eq(skus.fulfillmentType, sku.fulfillmentType),
+            sql`${skus.manualStock} + ${delta} >= 0`)).returning({id: skus.id});
+          if (!updated) return { ok: false, message: "规格不存在、交付方式已变更或可售库存不足" };
+        } else {
+          await tx.insert(skus).values({ ...details, manualStock, productId });
         }
-        const [updated] = await db.update(skus).set({
-          ...details, ...(details.fulfillmentType === "manual" ? { manualStock: sql`${skus.manualStock} + ${delta}` } : {}),
-        }).where(and(eq(skus.id, id), eq(skus.productId, productId), eq(skus.fulfillmentType, sku.fulfillmentType),
-          sql`${skus.manualStock} + ${delta} >= 0`)).returning({id: skus.id});
-        if (!updated) return { ok: false, message: "规格不存在、交付方式已变更或可售库存不足" };
-      } else {
-        await db.insert(skus).values({ ...details, manualStock, productId });
-      }
-    } catch {
-      return { ok: false, message: "规格保存失败，请检查编码是否已占用" };
+        await audit("sku.save", sku.code, session.username, tx);
+        return null;
+      });
+      if (error) return error;
+    } catch (error) {
+      if (isUniqueViolation(error, "skus_code_unique")) return { ok: false, message: "规格编码已被使用" };
+      throw error;
     }
-    await audit("sku.save", sku.code, session.username);
     revalidateStorefront();
     return { ok: true, message: "规格已保存" };
   });
@@ -368,9 +352,7 @@ export async function importCardsAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     const skuId = Number(formData.get("skuId"));
     const label = String(formData.get("label") ?? "").trim();
     const lines = String(formData.get("content") ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
@@ -385,15 +367,15 @@ export async function importCardsAction(
       const result = await tx.insert(cards).values(lines.map((content) => ({ skuId, batchId: batch!.id, content })))
         .onConflictDoNothing().returning({ id: cards.id });
       if (!result.length) await tx.delete(cardBatches).where(eq(cardBatches.id, batch!.id));
-      return result;
+      await audit("cards.import", `${skuId} x${result.length}`, session.username, tx);
+      return result.length;
     });
-    if (!inserted) return { ok: false, message: "请选择自动发卡规格" };
-    const skipped = lines.length - inserted.length;
-    await audit("cards.import", `${skuId} x${inserted.length}`, session.username);
+    if (inserted === null) return { ok: false, message: "请选择自动发卡规格" };
+    const skipped = lines.length - inserted;
     revalidateStorefront();
     return {
       ok: true,
-      message: skipped > 0 ? `已导入 ${inserted.length} 条，跳过重复 ${skipped} 条` : `已导入 ${inserted.length} 条`,
+      message: skipped > 0 ? `已导入 ${inserted} 条，跳过重复 ${skipped} 条` : `已导入 ${inserted} 条`,
     };
   });
 }
@@ -402,18 +384,20 @@ export async function deleteCardAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     const id = Number(formData.get("id"));
     if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
     // 只允许删除未售未锁的卡：reserved 属于待付订单，sold 是交付凭据
-    const deleted = await db
-      .delete(cards)
-      .where(and(eq(cards.id, id), eq(cards.status, "available")))
-      .returning({ id: cards.id });
-    if (!deleted[0]) return { ok: false, message: "仅可删除可售状态的卡密，已锁定或已售出的不可删除" };
-    await audit("cards.delete", String(id), session.username);
+    const error = await db.transaction(async (tx) => {
+      const deleted = await tx
+        .delete(cards)
+        .where(and(eq(cards.id, id), eq(cards.status, "available")))
+        .returning({ id: cards.id });
+      if (!deleted[0]) return { ok: false, message: "仅可删除可售状态的卡密，已锁定或已售出的不可删除" };
+      await audit("cards.delete", String(id), session.username, tx);
+      return null;
+    });
+    if (error) return error;
     revalidateStorefront();
     return { ok: true, message: "卡密已删除" };
   });
@@ -425,9 +409,7 @@ export async function closeOrderAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     return adminCloseOrder(String(formData.get("orderNo") ?? ""), session.username);
   });
 }
@@ -436,9 +418,7 @@ export async function resolveReconcilingAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     const orderNo = String(formData.get("orderNo") ?? "");
     const decision = formData.get("asPaid");
     if (decision !== "1" && decision !== "0") return { ok: false, message: "请选择核实结果" };
@@ -452,9 +432,7 @@ export async function retryDeliveryAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withAdmin(formData, async (session) => {
     return retryDelivery(String(formData.get("orderNo") ?? ""), session.username);
   });
 }
@@ -476,9 +454,7 @@ export async function saveLitepayAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOwner(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withOwner(formData, async (session) => {
 
     const enabled = String(formData.get("litepayEnabled") ?? "") === "on";
     const apiBaseRaw = String(formData.get("litepayApiBase") ?? "").trim();
@@ -503,8 +479,7 @@ export async function saveLitepayAction(
       litepayTimeoutSeconds: timeoutSeconds,
       litepayCurrencies: currencies,
       litepayReselect: reselect,
-    }));
-    await audit("settings.litepay", `enabled=${enabled}`, session.username);
+    }), (tx) => audit("settings.litepay", `enabled=${enabled}`, session.username, tx));
     revalidateStorefront();
     return {
       ok: true,
@@ -519,23 +494,21 @@ export async function saveSiteSettingsAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOwner(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withOwner(formData, async (session) => {
     const siteName = String(formData.get("siteName") ?? "").trim().slice(0, 50);
-    const siteUrl = String(formData.get("siteUrl") ?? "").trim().replace(/\/+$/, "");
+    const rawSiteUrl = String(formData.get("siteUrl") ?? "").trim();
+    const siteUrl = rawSiteUrl ? normalizeSiteOrigin(rawSiteUrl) : "";
     const supportUrl = String(formData.get("supportUrl") ?? "").trim();
     const threshold = Number(formData.get("threshold") ?? 5);
 
     // 先全部校验，再一次性写入：不会出现「站点名已改、地址校验失败」的半保存状态
-    if (siteUrl && !normalizeHttpUrl(siteUrl)) return { ok: false, message: "站点地址需为 http:// 或 https:// 开头的有效地址" };
+    if (siteUrl === null) return { ok: false, message: "请填写站点根地址，例如 https://shop.example.com" };
     if (supportUrl && !normalizeHttpUrl(supportUrl)) return { ok: false, message: "客服地址需为 http:// 或 https:// 链接" };
     if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100_000) {
       return { ok: false, message: "低库存提醒阈值需为非负整数" };
     }
 
-    await updateConfig({ siteName, siteUrl, supportUrl, lowStockThreshold: threshold });
-    await audit("settings.site", siteName || "site", session.username);
+    await updateConfig({ siteName, siteUrl, supportUrl, lowStockThreshold: threshold }, (tx) => audit("settings.site", siteName || "site", session.username, tx));
     revalidateStorefront();
     return { ok: true, message: "站点设置已保存" };
   });
@@ -547,9 +520,7 @@ export async function saveTurnstileAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOwner(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withOwner(formData, async (session) => {
     const enabled = String(formData.get("tsEnabled") ?? "") === "on";
     const siteKey = String(formData.get("tsSiteKey") ?? "").trim();
     const fallback = String(formData.get("tsFallback") ?? "") === "on";
@@ -564,8 +535,7 @@ export async function saveTurnstileAction(
       turnstileSiteKey: siteKey,
       turnstileSecretEnc: nextSecret(submitted, current.turnstileSecretEnc, enabled ? "启用人机验证需填写 Secret Key" : undefined),
       turnstileFallback: fallback,
-    }));
-    await audit("settings.turnstile", `enabled=${enabled} fallback=${fallback}`, session.username);
+    }), (tx) => audit("settings.turnstile", `enabled=${enabled} fallback=${fallback}`, session.username, tx));
     revalidateStorefront();
     return { ok: true, message: "人机验证设置已保存" };
   });
@@ -577,9 +547,7 @@ export async function saveSmtpAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOwner(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withOwner(formData, async (session) => {
     const enabled = String(formData.get("smtpEnabled") ?? "") === "on";
     const host = String(formData.get("smtpHost") ?? "").trim();
     const port = Number(formData.get("smtpPort") ?? 465);
@@ -601,8 +569,7 @@ export async function saveSmtpAction(
       smtpUser: user,
       smtpPassEnc: nextSecret(pass, current.smtpPassEnc),
       smtpFrom: from,
-    }));
-    await audit("settings.smtp", `enabled=${enabled}`, session.username);
+    }), (tx) => audit("settings.smtp", `enabled=${enabled}`, session.username, tx));
     return { ok: true, message: "邮件设置已保存" };
   });
 }
@@ -613,9 +580,7 @@ export async function saveTelegramAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOwner(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withOwner(formData, async (session) => {
     const enabled = String(formData.get("tgEnabled") ?? "") === "on";
     const chatId = String(formData.get("tgChatId") ?? "").trim();
     const submitted = String(formData.get("tgToken") ?? "").trim();
@@ -627,8 +592,7 @@ export async function saveTelegramAction(
       telegramEnabled: enabled,
       telegramBotTokenEnc: nextSecret(submitted, current.telegramBotTokenEnc, enabled ? "启用通知需填写 Bot Token" : undefined),
       telegramChatId: chatId,
-    }));
-    await audit("settings.telegram", `enabled=${enabled}`, session.username);
+    }), (tx) => audit("settings.telegram", `enabled=${enabled}`, session.username, tx));
     return { ok: true, message: enabled ? "通知设置已保存，可发送测试消息验证" : "通知设置已保存（当前停用）" };
   });
 }
@@ -637,9 +601,7 @@ export async function sendTestNotificationAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOwner(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withOwner(formData, async (session) => {
     const r = await sendTestNotification();
     await audit("settings.telegram_test", r.ok ? "ok" : (r.error ?? ""), session.username);
     return r.ok ? { ok: true, message: "测试消息已发送，请在 Telegram 查看" } : { ok: false, message: `发送失败：${r.error}` };
@@ -650,9 +612,7 @@ export async function sendTestEmailAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOwner(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withOwner(formData, async (session) => {
     const to = String(formData.get("testTo") ?? "").trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return { ok: false, message: "请输入有效的测试收件邮箱" };
     const result = await sendTestEmail(to);
@@ -669,21 +629,24 @@ export async function changeCredentialsAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOwner(async (session) => {
-    const csrfErr = await checkCsrf(formData);
-    if (csrfErr) return csrfErr;
+  return withOwner(formData, async (session) => {
     const currentPassword = String(formData.get("currentPassword") ?? "");
     const newUsername = String(formData.get("newUsername") ?? "").trim();
     const newPassword = String(formData.get("newPassword") ?? "");
     if (!currentPassword) return { ok: false, message: "请输入当前密码" };
     if (!newPassword && !newUsername) return { ok: false, message: "没有需要修改的内容" };
+    if (newUsername.length > 64) return { ok: false, message: "用户名最多 64 个字符" };
     if (newPassword && newPassword.length < 8) return { ok: false, message: "新密码至少 8 位" };
 
-    if (!await changeAdminCredentials(session.username, currentPassword, newUsername, newPassword)) {
-      return { ok: false, message: "当前密码不正确" };
+    try {
+      if (!await changeAdminCredentials(session.id, currentPassword, newUsername, newPassword)) {
+        return { ok: false, message: "当前密码不正确" };
+      }
+    } catch (error) {
+      if (isUniqueViolation(error, "admins_username_unique")) return { ok: false, message: "用户名已被使用" };
+      throw error;
     }
-    await clearSessionCookie();
-    await audit("admin.credentials", newUsername || session.username, session.username);
+    await endAdminSession();
     return { ok: true, message: "凭据已更新，请重新登录" };
   });
 }

@@ -1,6 +1,6 @@
 import { lt } from "drizzle-orm";
 import { db, pool } from "@/db";
-import { buyerChallenges, buyerSessions, notifications, notifyLogs } from "@/db/schema";
+import { adminSessions, buyerChallenges, buyerSessions, notifications, notifyLogs } from "@/db/schema";
 import { sweepExpired } from "./orders";
 import { flushDeliveryEmails } from "./mail";
 import { flushNotifications } from "./notify";
@@ -24,6 +24,7 @@ export async function runMaintenance() {
     await db.delete(notifyLogs).where(lt(notifyLogs.createdAt, cutoff));
     await db.delete(notifications).where(lt(notifications.createdAt, cutoff));
     await db.delete(buyerChallenges).where(lt(buyerChallenges.expiresAt, now));
+    await db.delete(adminSessions).where(lt(adminSessions.expiresAt, now));
     await db.delete(buyerSessions).where(lt(buyerSessions.expiresAt, now));
     return {
       ok: true, closedOrders: sweep.closedOrders, emailSent: mail.sent,

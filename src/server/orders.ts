@@ -23,22 +23,35 @@ export interface SweepResult {
 
 /** 关闭过期 pending 订单并释放卡密；同步作废过期支付记录并通知网关撤销 */
 export async function sweepExpired(limit = 200): Promise<SweepResult> {
-  await db.transaction(async (tx) => {
+  const closed = await db.transaction(async (tx) => {
+    const closedBeforePayment: string[] = [];
     const now = new Date();
     const stalledBefore = new Date(now.getTime() - 2 * 60_000);
     const candidates = await tx.select().from(orders).where(and(eq(orders.status, "pending"), or(
       lt(orders.expiresAt, now), and(isNull(orders.expiresAt), lt(orders.updatedAt, stalledBefore)),
     ))).orderBy(asc(orders.id)).limit(limit).for("update", { skipLocked: true });
     for (const order of candidates) {
-      if (!order.expiresAt) await markReconcilingInTx(tx, order, "支付建单中断，未能确认网关订单状态");
-      else await queueCancellation(tx, order.id);
+      if (order.expiresAt) {
+        await queueCancellation(tx, order.id);
+        continue;
+      }
+      // Attempts take this same order lock and commit a payment row before contacting the gateway.
+      const [attempt] = await tx.select({ id: payments.id }).from(payments).where(eq(payments.orderId, order.id)).limit(1);
+      if (attempt) {
+        await markReconcilingInTx(tx, order, "支付建单中断，未能确认网关订单状态");
+      } else {
+        await closePendingInTx(tx, order);
+        closedBeforePayment.push(order.orderNo);
+      }
     }
+    return closedBeforePayment;
   });
   const pending = await db.select({ orderNo: orders.orderNo }).from(orders)
     .where(and(eq(orders.status, "reconciling"), isNotNull(orders.cancelRequestedAt)))
-    .orderBy(asc(orders.updatedAt)).limit(limit);
-  const closed: string[] = [];
-  for (let offset = 0; offset < pending.length; offset += 4) {
+    .orderBy(asc(orders.updatedAt), asc(orders.id)).limit(limit);
+  // Leave time for email and notifications if every gateway call consumes its 15-second timeout.
+  const deadline = performance.now() + 15_000;
+  for (let offset = 0; offset < pending.length && performance.now() < deadline; offset += 4) {
     await Promise.all(pending.slice(offset, offset + 4).map(async ({ orderNo }) => {
       if (await syncCancellation(orderNo) === "closed") closed.push(orderNo);
     }));

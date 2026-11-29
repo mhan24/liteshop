@@ -15,7 +15,3 @@ export async function setup(): Promise<void> {
     await pool.end();
   }
 }
-
-export async function teardown(): Promise<void> {
-  void 0;
-}

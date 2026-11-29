@@ -1,18 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
+import { hashPassword, verifyPassword } from "@/lib/admin-password";
+import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
-import { createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
+import { changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
 import { getConfig, getSmtpConfig, updateConfig } from "@/server/settings";
-import { admins, cardBatches, cards, orderItems, orders, products, skus } from "@/db/schema";
+import { admins, adminSessions, cardBatches, cards, orderItems, orders, products, skus } from "@/db/schema";
 import {
   changeAdminCredentials,
-  createSessionCookie,
+  endAdminSession,
   getAdminSession,
-  hashPassword,
   loginAdmin,
-  verifyPassword,
-  csrfToken,
+  requireAdminSession,
   ensureAdminBootstrapped,
 } from "@/server/admin-auth";
 import { resetDb, seedAutoProduct } from "../helpers";
@@ -29,21 +29,21 @@ vi.mock("next/headers", () => ({
   }),
 }));
 
-/** 管理员鉴权：scrypt 密码、引导、限速、无状态 CSRF 令牌 */
+/** 管理员登录、权限与会话撤销。 */
 describe("管理员鉴权", () => {
   beforeEach(async () => {
     cookiesJar.clear();
     await resetDb();
-    await db.insert(admins).values({ username: "admin", role: "owner", passwordHash: hashPassword("super-secret-1") });
+    await db.insert(admins).values({ username: "admin", role: "owner", passwordHash: await hashPassword("super-secret-1") });
   });
 
-  it("scrypt 哈希可验证，错密码拒绝", () => {
-    const hash = hashPassword("super-secret-1");
-    expect(verifyPassword("super-secret-1", hash)).toBe(true);
-    expect(verifyPassword("wrong-password", hash)).toBe(false);
-    expect(verifyPassword("super-secret-1", "garbage")).toBe(false);
-    expect(verifyPassword("super-secret-1", hash.slice(0, -1))).toBe(false);
-    expect(verifyPassword("super-secret-1", hash.replace(/:[^:]+$/, ":"))).toBe(false);
+  it("scrypt 哈希可验证，错密码拒绝", async () => {
+    const hash = await hashPassword("super-secret-1");
+    expect(await verifyPassword("super-secret-1", hash)).toBe(true);
+    expect(await verifyPassword("wrong-password", hash)).toBe(false);
+    expect(await verifyPassword("super-secret-1", "garbage")).toBe(false);
+    expect(await verifyPassword("super-secret-1", hash.slice(0, -1))).toBe(false);
+    expect(await verifyPassword("super-secret-1", hash.replace(/:[^:]+$/, ":"))).toBe(false);
   });
 
   it("表为空且未配置 env 哈希时不引导", async () => {
@@ -55,7 +55,7 @@ describe("管理员鉴权", () => {
 
   it("错误密码连续失败触发限速（锁定中正确密码也拒绝）", async () => {
     const username = "ratelimit-admin";
-    await db.insert(admins).values({ username, passwordHash: hashPassword("right-password") });
+    await db.insert(admins).values({ username, passwordHash: await hashPassword("right-password") });
     for (let i = 0; i < 5; i++) {
       const r = await loginAdmin(username, "wrong-password");
       expect(r).toBeNull();
@@ -66,61 +66,97 @@ describe("管理员鉴权", () => {
 
   it("正确密码登录成功并返回会话", async () => {
     const session = await loginAdmin("admin", "super-secret-1");
-    expect(session).toMatchObject({ role: "owner", username: "admin", version: 1 });
+    expect(session).toMatchObject({ role: "owner", username: "admin" });
   });
 
   it("运营会话不能变更凭据，撤销运营账号即时终止会话", async () => {
-    await db.insert(admins).values({ username: "staff", passwordHash: hashPassword("staff-test-password") });
-    await createSessionCookie((await loginAdmin("staff", "staff-test-password"))!);
+    await db.insert(admins).values({ username: "staff", passwordHash: await hashPassword("staff-test-password") });
+    await loginAdmin("staff", "staff-test-password");
     const form = new FormData();
-    form.set("csrf", await csrfToken());
+    form.set("csrf", (await requireAdminSession()).csrf);
     expect(await saveSmtpAction(null, form)).toMatchObject({ ok: false });
     await db.delete(admins).where(eq(admins.username, "staff"));
     expect(await getAdminSession()).toBeNull();
   });
 
-  it("改密撤销已有会话，也撤销在改密之前完成密码校验的登录", async () => {
-    const previous = await loginAdmin("admin", "super-secret-1");
-    expect(previous).not.toBeNull();
-    await createSessionCookie(previous!);
-    expect(await getAdminSession()).toEqual(previous);
-    expect(await changeAdminCredentials("admin", "super-secret-1", "admin", "super-secret-2")).toBe(true);
-    expect(await getAdminSession()).toBeNull();
-    await createSessionCookie(previous!);
-    expect(await getAdminSession()).toBeNull();
-    expect(await changeAdminCredentials("admin", "super-secret-1", "admin", "other-password")).toBe(false);
-    const current = await loginAdmin("admin", "super-secret-2");
-    expect(current?.version).toBe(2);
-    await createSessionCookie(current!);
-    expect(await getAdminSession()).toEqual(current);
+  it("改密撤销现有会话，先完成密码验证的并发登录也无法签发新会话", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await db.insert(admins).values({ username: "operator", passwordHash: await hashPassword("operator-password") });
+    await loginAdmin("operator", "operator-password");
+    const checked = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const verify = adminPassword.verifyPassword;
+    vi.spyOn(adminPassword, "verifyPassword").mockImplementationOnce(async (...args) => {
+      const result = await verify(...args);
+      checked.resolve();
+      await resume.promise;
+      return result;
+    });
+    const inFlight = loginAdmin("admin", "super-secret-1");
+    try {
+      await checked.promise;
+      expect(await changeAdminCredentials(owner.id, "super-secret-1", "admin", "super-secret-2")).toBe(true);
+      expect(await getAdminSession()).toBeNull();
+    } finally {
+      resume.resolve();
+      vi.restoreAllMocks();
+    }
+    expect(await inFlight).toBeNull();
+    expect(await db.select().from(adminSessions)).toHaveLength(0);
+    expect(await loginAdmin("admin", "super-secret-2")).toMatchObject({ id: owner.id });
   });
 
-  it("会话版本写入失败时回滚密码修改", async () => {
-    await updateConfig({ adminSessionVersion: 1 });
-    await db.execute(sql`ALTER TABLE app_config ADD CONSTRAINT test_hold_version CHECK ((data->>'adminSessionVersion')::bigint = 1)`);
+  it("改密的审计写入失败时，密码和会话一起回滚", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await db.execute(sql`ALTER TABLE audit_logs ADD CONSTRAINT test_block_credential_log CHECK (action <> 'admin.credentials')`);
     try {
-      await expect(changeAdminCredentials("admin", "super-secret-1", "admin", "super-secret-2")).rejects.toThrow();
-      expect(await loginAdmin("admin", "super-secret-1")).toMatchObject({ role: "owner", username: "admin", version: 1 });
+      await expect(changeAdminCredentials(owner.id, "super-secret-1", "admin", "super-secret-2")).rejects.toThrow();
+      expect(await getAdminSession()).toEqual(owner);
+      expect(await loginAdmin("admin", "super-secret-1")).toMatchObject({ id: owner.id });
     } finally {
-      await db.execute(sql`ALTER TABLE app_config DROP CONSTRAINT test_hold_version`);
+      await db.execute(sql`ALTER TABLE audit_logs DROP CONSTRAINT test_block_credential_log`);
+    }
+  });
+
+  it("改名与现有账号重名时返回表单错误，保留原凭据与登录", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await db.insert(admins).values({ username: "operator", passwordHash: await hashPassword("operator-password") });
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("currentPassword", "super-secret-1");
+    form.set("newUsername", "operator");
+    expect(await changeCredentialsAction(null, form)).toEqual({ ok: false, message: "用户名已被使用" });
+    expect(await getAdminSession()).toEqual(owner);
+  });
+
+  it("配置审计写入失败时回滚凭据更新", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("smtpPass", "pending-password");
+    await db.execute(sql`ALTER TABLE audit_logs ADD CONSTRAINT test_block_smtp_log CHECK (action <> 'settings.smtp')`);
+    try {
+      expect((await saveSmtpAction(null, form)).ok).toBe(false);
+      expect((await getSmtpConfig()).pass).toBe("");
+    } finally {
+      await db.execute(sql`ALTER TABLE audit_logs DROP CONSTRAINT test_block_smtp_log`);
     }
   });
 
   it("保存 SMTP 时留空密码保留数据库中刚轮换的密文", async () => {
-    const session = await loginAdmin("admin", "super-secret-1");
-    await createSessionCookie(session!);
+    await loginAdmin("admin", "super-secret-1");
     await updateConfig({ smtpPassEnc: encryptSecret("previous-password") });
     await getConfig();
     await db.execute(sql`UPDATE app_config SET data = jsonb_set(data, '{smtpPassEnc}', to_jsonb(${encryptSecret("new-password")}::text)) WHERE id = 1`);
     const form = new FormData();
-    form.set("csrf", await csrfToken());
+    form.set("csrf", (await requireAdminSession()).csrf);
     expect((await saveSmtpAction(null, form)).ok).toBe(true);
     expect((await getSmtpConfig()).pass).toBe("new-password");
   });
 
   it("同一商品支持卡密批次去重与独立的人工规格库存", async () => {
-    await createSessionCookie((await loginAdmin("admin", "super-secret-1"))!);
-    const csrf = await csrfToken();
+    await loginAdmin("admin", "super-secret-1");
+    const csrf = (await requireAdminSession()).csrf;
     const form = new FormData();
     for (const [key, value] of Object.entries({
       csrf, name: "测试服务", slug: "service", skuName: "激活码", code: "CODE", priceUsd: "19.99", skuStatus: "on", fulfillmentType: "auto",
@@ -160,32 +196,54 @@ describe("管理员鉴权", () => {
     expect(await db.select().from(cardBatches)).toHaveLength(1);
   });
 
-  it("旧规格表单仍按美分保存，同时提交的旧值不能覆盖无效美元单价", async () => {
-    await createSessionCookie((await loginAdmin("admin", "super-secret-1"))!);
+  it("库存调整与审计同事务，重试仅扣减一次", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { productId } = await seedAutoProduct("product", 0);
+    const [sku] = await db.insert(skus).values({
+      productId, code: "manual", name: "服务", priceCents: 100, fulfillmentType: "manual", manualStock: 8,
+    }).returning();
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: owner.csrf, productId: String(productId), skuId: String(sku!.id), code: "manual",
+      skuName: "服务", skuStatus: "on", fulfillmentType: "manual", priceUsd: "1.00", stockDelta: "-2",
+    })) form.set(key, value);
+    await db.execute(sql`ALTER TABLE audit_logs ADD CONSTRAINT test_sku_audit CHECK (action <> 'sku.save')`);
+    try {
+      expect((await saveSkuAction(null, form)).ok).toBe(false);
+    } finally {
+      await db.execute(sql`ALTER TABLE audit_logs DROP CONSTRAINT test_sku_audit`);
+    }
+    expect((await saveSkuAction(null, form)).ok).toBe(true);
+    const [row] = await db.select().from(skus).where(eq(skus.id, sku!.id));
+    expect(row!.manualStock).toBe(6);
+  });
+
+  it("缺少美元单价或金额无效时拒绝保存规格", async () => {
+    await loginAdmin("admin", "super-secret-1");
     const { productId, skuId } = await seedAutoProduct("legacy-price", 0);
     const form = new FormData();
     for (const [key, value] of Object.entries({
-      csrf: await csrfToken(), productId: String(productId), skuId: String(skuId),
+      csrf: (await requireAdminSession()).csrf, productId: String(productId), skuId: String(skuId),
       code: "legacy-price", skuName: "标准", skuStatus: "on", fulfillmentType: "auto", priceMinor: "199",
     })) form.set(key, value);
     const savedPrice = () => db.select({ priceCents: skus.priceCents }).from(skus).where(eq(skus.id, skuId));
-    expect((await saveSkuAction(null, form)).ok).toBe(true);
-    expect(await savedPrice()).toEqual([{ priceCents: 199 }]);
+    expect((await saveSkuAction(null, form)).ok).toBe(false);
+    expect(await savedPrice()).toEqual([{ priceCents: 100 }]);
 
     form.set("priceMinor", "500");
     for (const price of ["0.001", "1000000", "0", ""]) {
       form.set("priceUsd", price);
       expect((await saveSkuAction(null, form)).ok).toBe(false);
-      expect(await savedPrice()).toEqual([{ priceCents: 199 }]);
+      expect(await savedPrice()).toEqual([{ priceCents: 100 }]);
     }
   });
 
   it("缺卡的未完成订单保留商品关联，订单关闭后允许删除", async () => {
-    await createSessionCookie((await loginAdmin("admin", "super-secret-1"))!);
+    await loginAdmin("admin", "super-secret-1");
     const [product] = await db.insert(products).values({ slug: "missing-stock", name: "待补货" }).returning();
     const [order] = await db.insert(orders).values({
       checkoutKeyHash: crypto.randomUUID(), checkoutFingerprint: "fixture", orderNo: "LS-RESTOCK", email: "buyer@example.test", queryPasswordHash: "fixture",
-      subtotalCents: 100, totalCents: 100,
+      totalCents: 100,
     }).returning();
     await db.insert(orderItems).values({
       skuName: "标准", skuCode: "fixture", fulfillmentType: "auto",
@@ -193,7 +251,7 @@ describe("管理员鉴权", () => {
       unitPriceCents: 100, quantity: 1, lineTotalCents: 100,
     });
     const form = new FormData();
-    form.set("csrf", await csrfToken());
+    form.set("csrf", (await requireAdminSession()).csrf);
     form.set("id", String(product!.id));
     for (const status of ["pending", "reconciling", "paid"] as const) {
       await db.update(orders).set({ status }).where(eq(orders.id, order!.id));
@@ -210,13 +268,21 @@ describe("管理员鉴权", () => {
     expect((await deleteCategoryAction(null, form)).ok).toBe(false);
   });
 
-  it("CSRF 令牌与会话版本绑定（同版本稳定、换版本失效）", async () => {
-    const t1 = await csrfToken();
-    const t2 = await csrfToken();
-    expect(t1).toBe(t2);
-    const { revokeAllSessions } = await import("@/server/admin-auth");
-    await revokeAllSessions();
-    const t3 = await csrfToken();
-    expect(t3).not.toBe(t1);
+  it("CSRF 绑定单次登录；退出撤销当前令牌，其他登录可继续使用至过期", async () => {
+    const first = (await loginAdmin("admin", "super-secret-1"))!;
+    const firstCookie = cookiesJar.get("ls_admin")!;
+    const second = (await loginAdmin("admin", "super-secret-1"))!;
+    const secondCookie = cookiesJar.get("ls_admin")!;
+    expect(first.csrf).not.toBe(second.csrf);
+    const form = new FormData();
+    form.set("csrf", first.csrf);
+    expect((await saveSmtpAction(null, form)).ok).toBe(false);
+    await endAdminSession();
+    cookiesJar.set("ls_admin", secondCookie);
+    expect(await getAdminSession()).toBeNull();
+    cookiesJar.set("ls_admin", firstCookie);
+    expect(await getAdminSession()).toEqual(first);
+    await db.update(adminSessions).set({ expiresAt: new Date(0) });
+    expect(await getAdminSession()).toBeNull();
   });
 });

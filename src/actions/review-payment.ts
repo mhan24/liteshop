@@ -4,11 +4,11 @@ import { and, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/db";
 import { auditLogs, payments } from "@/db/schema";
-import { assertCsrf, requireAdminSession } from "@/server/admin-auth";
+import { validCsrf, expiredAdminForm, requireAdminSession } from "@/server/admin-auth";
 
 export async function reviewLatePayment(_prev: { ok: boolean; message: string } | null, form: FormData) {
   const session = await requireAdminSession();
-  await assertCsrf(form.get("csrf"));
+  if (!await validCsrf(session, form.get("csrf"))) return expiredAdminForm;
   const id = Number(form.get("paymentId"));
   const resolution = String(form.get("resolution") ?? "").trim();
   if (!Number.isSafeInteger(id) || id < 1 || !resolution || resolution.length > 400) {

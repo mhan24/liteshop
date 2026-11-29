@@ -1,5 +1,6 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+import { env } from "@/lib/env";
 import * as schema from "./schema";
 
 /**
@@ -14,7 +15,7 @@ const globalForDb = globalThis as unknown as { __liteshopPool?: Pool };
 export const pool =
   globalForDb.__liteshopPool ??
   new Pool({
-    connectionString: process.env.DATABASE_URL ?? "postgres://liteshop:liteshop@localhost:54329/liteshop",
+    connectionString: env.DATABASE_URL,
     max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,

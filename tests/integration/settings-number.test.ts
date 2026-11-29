@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
+import { generateMetadata } from "@/app/layout";
 import { db } from "@/db";
 import { encryptSecret } from "@/lib/secret-box";
-import { getConfig, getSmtpConfig, invalidateConfig, isTurnstileEnforced, updateConfig } from "@/server/settings";
+import { getConfig, getSiteUrl, getSmtpConfig, invalidateConfig, isTurnstileEnforced, updateConfig } from "@/server/settings";
 import { resetDb } from "../helpers";
 
 /** 有类型的站点配置：默认值、逐字段容错、并发自增、缓存失效、凭据只认密文 */
@@ -14,7 +15,6 @@ describe("站点配置（app_config）", () => {
   it("空库返回全部默认值（回归：旧实现 Number(null) === 0 让默认值失效）", async () => {
     const c = await getConfig();
     expect(c.lowStockThreshold).toBe(5);
-    expect(c.adminSessionVersion).toBe(1);
     expect(c.litepayReselect).toBe(true);
     expect(c.smtpPort).toBe(465);
   });
@@ -29,6 +29,15 @@ describe("站点配置（app_config）", () => {
     expect(c.siteName).toBe("店铺");
   });
 
+  it("对外地址使用后台配置的源，无效地址回落运行环境", async () => {
+    await updateConfig({ siteUrl: "https://SHOP.example:8443/" });
+    expect(await getSiteUrl()).toBe("https://shop.example:8443");
+    expect(String((await generateMetadata()).metadataBase)).toBe("https://shop.example:8443/");
+    await db.execute(sql`UPDATE app_config SET data = '{"siteUrl":"https://shop.example/wrong"}'::jsonb WHERE id = 1`);
+    invalidateConfig();
+    expect(await getSiteUrl()).toBe("http://localhost:3000");
+  });
+
   it("显式设置 0 按设置值保存", async () => {
     await updateConfig({ lowStockThreshold: 0 });
     invalidateConfig();
@@ -37,10 +46,10 @@ describe("站点配置（app_config）", () => {
 
   it("并发自增不丢失（行锁）", async () => {
     await Promise.all(
-      Array.from({ length: 5 }, () => updateConfig((c) => ({ adminSessionVersion: c.adminSessionVersion + 1 })))
+      Array.from({ length: 5 }, () => updateConfig((c) => ({ lowStockThreshold: c.lowStockThreshold + 1 })))
     );
     invalidateConfig();
-    expect((await getConfig()).adminSessionVersion).toBe(6);
+    expect((await getConfig()).lowStockThreshold).toBe(10);
   });
 
   it("凭据字段只认 enc:v1 密文，明文视为未设置", async () => {

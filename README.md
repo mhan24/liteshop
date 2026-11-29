@@ -52,6 +52,8 @@ PAYMENT_DRIVER=auto npm run build
 
 GitHub CI 验证通过后，推送到 main 的提交会生成带完整提交号的 ARM64 镜像。Web 和 Worker 使用同一镜像，Worker 直接访问 PostgreSQL。Caddy 代理商店、LitePay、EFPay 和外部验证服务。每次生产切换均须获得当次明确部署指令，再运行 `./scripts/deploy.sh`。
 
+生产 Compose 要求在服务器的 `.env` 中设置 `POSTGRES_PASSWORD`。已有数据库填写当前口令，新库可用 `openssl rand -hex 32` 生成。Web、Worker 和备份服务各自通过环境变量连接数据库。
+
 3.0 使用独立的 `pgdata_v3` 卷及 `liteshop_v3` 数据库。迁移器会识别旧基线，拒绝将新版表结构写入旧订单库。首次启动后使用生产环境的 `ADMIN_USER` 和 `ADMIN_PASSWORD_HASH` 引导店主，重新填写和验证 LitePay、SMTP 等设置；开发种子仅用于本地演示。
 
 部署脚本校验服务器配置指纹、备份当前数据库并保留切换前编排。首次真实收单前可切回原镜像及其配套卷；收单后须保留新库的订单、支付与交付记录，回退应用时使用兼容该库的镜像。数据库备份每日执行，每周恢复到临时库，核对订单明细、支付、SKU、卡密、交付、会员和售后记录数。可通过 `.env.offsite` 启用加密异地备份。运行状态见 `/api/health`、`docker compose logs worker` 和 `backups/status.json`。

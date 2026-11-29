@@ -1,3 +1,4 @@
+import { errorCategory } from "@/lib/error-category";
 import { and, eq, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, payments, notifyLogs, auditLogs } from "@/db/schema";
@@ -98,7 +99,7 @@ export async function startPaymentAttempt(input: {
       redirectUrl: `${base}/pay/${input.orderNo}`,
     });
   } catch (err) {
-    outcome = { kind: "unknown", message: `网关调用异常: ${err instanceof Error ? err.message : String(err)}` };
+    outcome = { kind: "unknown", message: `网关调用异常: ${errorCategory(err)}` };
   }
 
   if (outcome.kind === "created") {
@@ -144,7 +145,7 @@ export async function startPaymentAttempt(input: {
         return { kind: "inactive", status: state.status, message: "订单状态已更新，请查看订单" };
       }
     } catch (err) {
-      console.error("[payment] 网关已建单但回填失败，转对账", err);
+      console.error("[payment] 网关已建单但回填失败，转对账", errorCategory(err));
       return finishUnsuccessfulAttempt(input.orderNo, attempt.paymentId, { kind: "unknown", message: "网关已建单但本地记录失败" });
     }
     return { kind: "created", payment: { paymentUrl: created.paymentUrl, expiresAt: created.expiresAt } };
@@ -201,8 +202,8 @@ export function cancelAtGateway(channel: GatewayType, providerRef: string, tag: 
   if (!adapter.cancelPayment) return;
   void getGatewayByType(channel)
     .then((gateway) => adapter.cancelPayment!(gateway, providerRef))
-    .then((r) => console.log(`[cancel:${tag}] ${channel} ${providerRef} ok=${r.ok} ${r.message}`))
-    .catch((err) => console.warn(`[cancel:${tag}] ${channel} ${providerRef} failed`, err));
+    .then((r) => console.log(`[cancel:${tag}] ${channel} ok=${r.ok}`))
+    .catch((err) => console.warn(`[cancel:${tag}] ${channel} failed`, errorCategory(err)));
 }
 
 // The caller holds the order lock and has confirmation from the gateway or an operator.

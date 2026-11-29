@@ -18,7 +18,7 @@ import type {
  * - 下单 POST {api_base}/api/v1/order/create-order，MD5 签名（见 lib/litepay-sign）
  * - 请求字段：order_id / notify_url / redirect_url / amount（JSON number）/ name /
  *   fiat（只接受 USD）/ timeout（0 或 120–86400 秒）/ reselect / currencies（可选）
- * - 业务失败同样是 HTTP 200 + status_code>=400，必须按 message 判为拒绝
+ * - 业务失败也可能是 HTTP 200，通过 status_code 区分明确拒绝与待核实结果。
  * - 响应 data：trade_id / payment_url / expiration_time（剩余秒）/ amount（法币）
  * - 回调 POST JSON：trade_id / order_id / amount / actual_amount / token /
  *   block_transaction_id / status / signature，只会有 status=2（成功）
@@ -120,9 +120,14 @@ interface CreateOrderResponse {
     order_id?: string;
     status?: number;
     payment_url?: string;
-    expiration_time?: number | string;
+    expiration_time?: number;
     amount?: string | number;
   };
+}
+
+function createErrorKind(status: number): "unknown" | "rejected" {
+  // Timeout, duplicate-order conflict, throttling and server failures cannot rule out a payable trade.
+  return status >= 400 && status < 500 && ![408, 409, 429].includes(status) ? "rejected" : "unknown";
 }
 
 export const litepayAdapter: PaymentAdapter = {
@@ -168,12 +173,10 @@ export const litepayAdapter: PaymentAdapter = {
       };
     }
 
-    // 5xx/408/429 无法证明未建单 → unknown；其它非 2xx 明确拒绝
     if (!res.ok) {
       const text = await res.text().catch(() => "");
-      const ambiguous = res.status >= 500 || res.status === 408 || res.status === 429;
       return {
-        kind: ambiguous ? "unknown" : "rejected",
+        kind: createErrorKind(res.status),
         message: `创建订单失败（HTTP ${res.status}）：${text.slice(0, 200)}`,
       };
     }
@@ -189,22 +192,24 @@ export const litepayAdapter: PaymentAdapter = {
     }
     const parsed = json as CreateOrderResponse;
     if (typeof parsed.status_code === "number" && parsed.status_code >= 400) {
-      return { kind: "rejected", message: parsed.message ?? `网关拒绝建单（${parsed.status_code}）` };
+      const message = typeof parsed.message === "string" ? parsed.message.trim() : "";
+      // LitePay wraps store failures and merchant-order conflicts in a business 400 as well.
+      const ambiguous = !message || message === "database temporarily unavailable" || message.startsWith("order create failed:");
+      return { kind: ambiguous ? "unknown" : createErrorKind(parsed.status_code), message: message || "网关未说明建单结果" };
     }
     if (parsed.status_code !== 200) return { kind: "unknown", message: "网关未确认建单结果" };
     const data = parsed.data;
-    if ((data?.order_id !== undefined && data.order_id !== input.orderNo) ||
-        (data?.amount !== undefined && toMinorUnitsOrNull(data.amount) !== input.amountCents)) {
+    if (data?.order_id !== input.orderNo || data.amount == null || toMinorUnitsOrNull(data.amount) !== input.amountCents) {
       return { kind: "unknown", message: "网关返回的商户订单号或金额不符，订单保留待核实" };
     }
-    const tradeId = typeof data?.trade_id === "string" ? data.trade_id.trim() : "";
-    if ((data?.status === 3 || data?.status === 4) && tradeId && data.order_id === input.orderNo && data.amount !== undefined) {
+    const tradeId = typeof data.trade_id === "string" ? data.trade_id.trim() : "";
+    if ((data.status === 3 || data.status === 4) && tradeId) {
       return { kind: "closed", providerRef: tradeId, message: data.status === 3 ? "网关订单已过期" : "网关订单已取消" };
     }
-    if (data?.status !== undefined && data.status !== 1) {
+    if (data.status !== 1) {
       return { kind: "unknown", message: "网关交易已结束付款，订单保留待核实" };
     }
-    const rawUrl = typeof data?.payment_url === "string" ? data.payment_url.trim() : "";
+    const rawUrl = typeof data.payment_url === "string" ? data.payment_url.trim() : "";
     if (!tradeId || !rawUrl) {
       return {
         kind: "unknown",
@@ -216,10 +221,8 @@ export const litepayAdapter: PaymentAdapter = {
       return { kind: "unknown", message: "收银台地址与网关交易不符，订单保留待核实" };
     }
     // expiration_time 是「剩余秒数」而非 Unix 时间戳
-    const expSeconds =
-      typeof data?.expiration_time === "string" ? Number(data.expiration_time) : data?.expiration_time;
-    const seconds = expSeconds ?? normalizeTimeout(gateway.timeoutSeconds);
-    if (!Number.isInteger(seconds) || seconds <= 0 || seconds > MAX_TIMEOUT_SECONDS) {
+    const seconds = data.expiration_time;
+    if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds <= 0 || seconds > MAX_TIMEOUT_SECONDS) {
       return { kind: "unknown", message: "网关交易已到期或有效期异常，订单保留待核实" };
     }
     return {
@@ -259,7 +262,7 @@ export const litepayAdapter: PaymentAdapter = {
     if (!providerRef) return { ok: false, error: "缺少 trade_id" };
     const amount = body["amount"] ?? null;
     const actual = body["actual_amount"] ?? null;
-    if ((amount !== null && ((typeof amount !== "string" && typeof amount !== "number") || toMinorUnitsOrNull(amount) === null)) ||
+    if ((amount !== null && toMinorUnitsOrNull(amount) === null) ||
         (status === 2 && amount === null)) {
       return { ok: false, error: "回调金额非法" };
     }
@@ -293,8 +296,16 @@ export const litepayAdapter: PaymentAdapter = {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         redirect: "error",
       });
-      const json = (await res.json().catch(() => null)) as { status_code?: number; message?: string } | null;
+      const json = (await res.json().catch(() => null)) as {
+        status_code?: number; message?: string; data?: { order_id?: string; trade_id?: string };
+      } | null;
       if (res.ok && json?.status_code === 200 && json.message === "success") {
+        const trade = json.data?.trade_id;
+        const order = json.data?.order_id;
+        if (typeof trade !== "string" || !trade.trim() || typeof order !== "string" || !order.trim() ||
+            (providerRef && trade !== providerRef) || (orderNo && order !== orderNo)) {
+          return { ok: false, message: "网关撤销回执与本单不符" };
+        }
         return { ok: true, message: "网关已受理撤销" };
       }
       return { ok: false, message: `网关未受理撤销：HTTP ${res.status} ${json?.message ?? ""}`.trim() };
@@ -308,7 +319,8 @@ export const litepayAdapter: PaymentAdapter = {
 };
 
 /** 金额可解析为美分则返回数值，否则 null（用于回调报文端口级校验） */
-function toMinorUnitsOrNull(v: string | number): number | null {
+function toMinorUnitsOrNull(v: unknown): number | null {
+  if (typeof v !== "string" && typeof v !== "number") return null;
   try {
     return toMinorUnits(v);
   } catch {

@@ -55,6 +55,15 @@ export const admins = pgTable("admins", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const adminSessions = pgTable(
+  "admin_sessions",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    adminId: integer("admin_id").notNull().references(() => admins.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  }
+);
+
 /* ================= 商品目录 ================= */
 
 
@@ -128,7 +137,6 @@ export const orders = pgTable(
       enum: ["pending", "paid", "completed", "closed", "reconciling"],
     }).notNull()
       .default("pending"),
-    subtotalCents: bigint("subtotal_cents", { mode: "number" }).notNull(),
     totalCents: bigint("total_cents", { mode: "number" }).notNull(),
     note: text("note"),
     /** 支付窗口截止；过期由惰性清扫 + cron 关单并释放卡密 */
