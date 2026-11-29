@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1795934318099,
+      "tag": "0000_liteshop_v3",
+      "breakpoints": true
+    }
+  ]
+}

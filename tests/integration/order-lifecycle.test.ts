@@ -1,0 +1,142 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { cards, deliveries, orders, payments } from "@/db/schema";
+import {
+  cancelPendingOrder,
+  createOrder,
+  resolveReconcilingAsNotCreated,
+  resolveReconcilingAsPaid,
+  retryDelivery,
+  sweepExpired,
+} from "@/server/orders";
+import { queryOrder } from "@/server/order-query";
+import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
+
+/** 查单密码验证、过期清扫、取消、对账与重试发卡 */
+describe("订单查询与生命周期", () => {
+  beforeEach(async () => {
+    await resetDb();
+  });
+
+  async function setupCompletedOrder(slug: string) {
+    const { skuId } = await seedAutoProduct(slug, 3, 100);
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    await payOrderWithMock(r.orderNo);
+    const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
+    return { r, order };
+  }
+
+  it("查询：三因子正确返回交付内容；任一因子错误返回 null", async () => {
+    const { r } = await setupCompletedOrder("q1");
+    const good = await queryOrder("buyer@test.dev", r.orderNo, r.queryPassword);
+    expect(good).not.toBeNull();
+    expect(good!.status).toBe("completed");
+    expect(good!.deliveryContent).toContain("CARD-");
+
+    expect(await queryOrder("wrong@test.dev", r.orderNo, r.queryPassword)).toBeNull();
+    expect(await queryOrder("buyer@test.dev", r.orderNo, "2AAAAAAA")).toBeNull();
+    expect(await queryOrder("buyer@test.dev", "LS00000000000000", r.queryPassword)).toBeNull();
+  });
+
+  it("邮箱无法单独获取订单（不允许仅凭邮箱访问）", async () => {
+    const { r } = await setupCompletedOrder("q2");
+    expect(await queryOrder("buyer@test.dev", "", r.queryPassword)).toBeNull();
+    expect(await queryOrder("buyer@test.dev", r.orderNo, "")).toBeNull();
+  });
+
+  it("过期清扫：关闭订单、释放卡密、支付记录作废", async () => {
+    const { skuId } = await seedAutoProduct("sw1", 2);
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
+    await db.update(orders).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(orders.id, order.id));
+
+    expect((await queryOrder("buyer@test.dev", r.orderNo, r.queryPassword))?.paymentUrl).toBeNull();
+    const result = await sweepExpired();
+    expect(result.closedOrders).toContain(r.orderNo);
+    expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("closed");
+    const cardRows = await db.select().from(cards).where(eq(cards.reservedOrderId, order.id));
+    expect(cardRows.every((c) => c.status === "available")).toBe(true);
+    const payRows = await db.select().from(payments).where(eq(payments.orderId, order.id));
+    expect(payRows[0]!.status).toBe("expired");
+  });
+
+  it("建单中断后无有效期的订单转入对账，保留卡密，刚创建的订单继续等待", async () => {
+    const { skuId } = await seedAutoProduct("stalled", 2);
+    const create = () => createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const stalled = await create();
+    const active = await create();
+    await db.update(orders).set({ expiresAt: null, updatedAt: new Date(Date.now() - 180_000) }).where(eq(orders.orderNo, stalled.orderNo));
+    await db.update(orders).set({ expiresAt: null, updatedAt: new Date() }).where(eq(orders.orderNo, active.orderNo));
+    expect((await sweepExpired()).closedOrders).toEqual([]);
+    const [held] = await db.select().from(orders).where(eq(orders.orderNo, stalled.orderNo));
+    expect(held!.status).toBe("reconciling");
+    expect((await db.select().from(cards).where(eq(cards.reservedOrderId, held!.id)))[0]!.status).toBe("reserved");
+    expect((await db.select().from(orders).where(eq(orders.orderNo, active.orderNo)))[0]!.status).toBe("pending");
+  });
+
+  it("买家取消：三因子校验 + 卡密退回库存", async () => {
+    const { skuId } = await seedAutoProduct("c1", 2);
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
+
+    expect((await cancelPendingOrder(r.orderNo, "wrong@test.dev", r.queryPassword)).ok).toBe(false);
+    // 回归：仅凭订单号 + 邮箱（没有查单密码）不能取消他人订单
+    expect((await cancelPendingOrder(r.orderNo, "buyer@test.dev", "")).ok).toBe(false);
+    expect((await cancelPendingOrder(r.orderNo, "buyer@test.dev", "2AAAAAAA")).ok).toBe(false);
+    expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("pending");
+
+    expect((await cancelPendingOrder(r.orderNo, "Buyer@Test.dev", r.queryPassword.toLowerCase())).ok).toBe(true);
+    expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("closed");
+    const cardRows = await db.select().from(cards).where(eq(cards.reservedOrderId, order.id));
+    expect(cardRows.every((c) => c.status === "available")).toBe(true);
+
+    // 二次取消：状态机拒绝
+    expect((await cancelPendingOrder(r.orderNo, "buyer@test.dev", r.queryPassword)).ok).toBe(false);
+  });
+
+  it("reconciling 订单：确认未建单 → 关闭并释放卡密", async () => {
+    const { skuId } = await seedAutoProduct("rc1", 2);
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
+    await db.update(orders).set({ status: "reconciling", expiresAt: null }).where(eq(orders.id, order.id));
+
+    const closed = await resolveReconcilingAsNotCreated(r.orderNo, "admin");
+    expect(closed.ok).toBe(true);
+    expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("closed");
+    const cardRows = await db.select().from(cards).where(eq(cards.reservedOrderId, order.id));
+    expect(cardRows.every((c) => c.status === "available")).toBe(true);
+  });
+
+  it("reconciling 订单：人工确认到账 → paid → 发卡完成", async () => {
+    const { skuId } = await seedAutoProduct("rc2", 2);
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
+    await db.update(orders).set({ status: "reconciling", expiresAt: null }).where(eq(orders.id, order.id));
+
+    const paid = await resolveReconcilingAsPaid(r.orderNo, "admin");
+    expect(paid.ok).toBe(true);
+    expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("completed");
+    expect(await db.select().from(deliveries).where(eq(deliveries.orderId, order.id))).toHaveLength(1);
+  });
+
+  it("paid 订单重试发卡：卡密齐备时补发并完成", async () => {
+    const { skuId } = await seedAutoProduct("rd1", 2);
+    const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, quantity: 1 }] });
+    const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
+    const payment = (await db.select().from(payments).where(eq(payments.orderId, order.id)))[0]!;
+    // 只推进到 paid（模拟确认时发卡中断）
+    await db.transaction(async (tx) => {
+      await tx.update(orders).set({ status: "paid", paidAt: new Date() }).where(eq(orders.id, order.id));
+      await tx
+        .update(payments)
+        .set({ status: "confirmed", confirmedAt: new Date() })
+        .where(eq(payments.id, payment.id));
+    });
+
+    const retry = await retryDelivery(r.orderNo, "admin");
+    expect(retry.ok).toBe(true);
+    expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("completed");
+    expect(await db.select().from(deliveries).where(eq(deliveries.orderId, order.id))).toHaveLength(1);
+  });
+});

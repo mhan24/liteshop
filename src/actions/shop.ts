@@ -1,0 +1,203 @@
+"use server";
+
+import { headers } from "next/headers";
+import { redirect } from "next/navigation";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "@/db";
+import { orders } from "@/db/schema";
+import { rateLimit, clientIpFromHeaders } from "@/lib/rate-limit";
+import { formatMoney } from "@/lib/money";
+import { env } from "@/lib/env";
+import {
+  createOrder,
+  cancelPendingOrder,
+  resumePayment,
+  handlePaymentWebhook,
+  OrderError,
+} from "@/server/orders";
+import { queryOrder, type OrderQueryView } from "@/server/order-query";
+import { currentBuyer } from "@/server/buyers";
+import { getCheckoutSkus } from "@/server/catalog";
+import { humanVerificationError } from "@/server/human-verify";
+import { buildMockNotifyBody } from "@/server/payments/mock";
+
+/**
+ * 买家侧 Server Actions。
+ * 限流语义：限流命中返回错误让买家重试；绝不用于支付确认决策。
+ */
+
+export interface ActionResult<T = undefined> {
+  ok: boolean;
+  message: string;
+  data?: T;
+}
+
+const checkoutSchema = z.object({
+  email: z.string().email().max(200),
+  note: z.string().max(500).optional(),
+  checkoutKey: z.string().uuid(),
+  items: z
+    .array(z.object({ skuId: z.number().int().positive(), quantity: z.number().int().min(1).max(99),
+      inputValues: z.record(z.string().min(1).max(50), z.string().trim().min(1).max(500)).optional(),
+    }))
+    .min(1)
+    .max(20),
+});
+
+export interface CheckoutSuccess {
+  purchasedItems: { skuId: number; quantity: number }[];
+  orderNo: string;
+  queryPassword: string;
+  totalDisplay: string;
+  paymentUrl: string | null;
+  reconciling: boolean;
+}
+
+async function clientIp(): Promise<string> {
+  return clientIpFromHeaders(await headers());
+}
+
+export async function quoteCartAction(ids: number[]) {
+  const parsed = z.array(z.number().int().min(1).max(2147483647)).min(1).max(20).safeParse(ids);
+  return parsed.success ? getCheckoutSkus(parsed.data) : [];
+}
+
+export async function checkoutAction(
+  _prev: ActionResult<CheckoutSuccess> | null,
+  formData: FormData
+): Promise<ActionResult<CheckoutSuccess>> {
+  const limited = rateLimit(`checkout:${await clientIp()}`, 10, 10 * 60_000);
+  if (!limited.ok) {
+    return { ok: false, message: `操作过于频繁，请 ${limited.retryAfterSeconds} 秒后重试` };
+  }
+
+  const buyer = await currentBuyer();
+  let parsed: z.infer<typeof checkoutSchema>;
+  try {
+    parsed = checkoutSchema.parse({
+      email: buyer?.email ?? formData.get("email"),
+      checkoutKey: formData.get("checkoutKey"),
+      note: formData.get("note") || undefined,
+      items: JSON.parse(String(formData.get("items") ?? "[]")),
+    });
+  } catch {
+    return { ok: false, message: "请检查邮箱、商品数量与交付所需信息" };
+  }
+
+  // 人机验证（后台开启后生效；token 一次性，只在此校验一次）
+  const humanError = await humanVerificationError(formData);
+  if (humanError) return { ok: false, message: humanError };
+
+  try {
+    const result = await createOrder({
+      email: parsed.email,
+      items: parsed.items,
+      note: parsed.note,
+      checkoutKey: parsed.checkoutKey,
+    }, buyer?.id);
+    const closed = result.status === "closed";
+    let message = "订单已创建，请先保存查单密码";
+    if (closed) message = "订单已关闭，请保存查单密码以便核对";
+    else if (result.reconciling) message = "订单已保留，等待核实";
+    return {
+      ok: true,
+      message,
+      data: {
+        purchasedItems: closed ? [] : parsed.items.map(({skuId, quantity}) => ({skuId, quantity})),
+        orderNo: result.orderNo,
+        queryPassword: result.queryPassword,
+        totalDisplay: formatMoney(result.totalCents),
+        paymentUrl: result.paymentUrl,
+        reconciling: result.reconciling,
+      },
+    };
+  } catch (err) {
+    if (err instanceof OrderError) return { ok: false, message: err.message };
+    console.error("[checkout]", err);
+    return { ok: false, message: "下单失败，请稍后重试" };
+  }
+}
+
+export interface QuerySuccess {
+  order: OrderQueryView;
+  totalDisplay: string;
+}
+
+export async function queryOrderAction(
+  _prev: ActionResult<QuerySuccess> | null,
+  formData: FormData
+): Promise<ActionResult<QuerySuccess>> {
+  const ip = await clientIp();
+  const ipLimit = rateLimit(`query-ip:${ip}`, 60, 10 * 60_000);
+  if (!ipLimit.ok) return { ok: false, message: `查询过于频繁，请 ${ipLimit.retryAfterSeconds} 秒后重试` };
+  const email = String(formData.get("email") ?? "").trim().toLowerCase();
+  if (!email || email.length > 200) return { ok: false, message: "请填写下单时使用的邮箱" };
+  const limited = rateLimit(`query:${ip}:${email}`, 10, 10 * 60_000);
+  if (!limited.ok) {
+    return { ok: false, message: `查询过于频繁，请 ${limited.retryAfterSeconds} 秒后重试` };
+  }
+  const orderNo = String(formData.get("orderNo") ?? "");
+  const password = String(formData.get("password") ?? "");
+  if (!orderNo.trim() || !password.trim()) {
+    return { ok: false, message: "请完整填写订单号、下单邮箱和查单密码" };
+  }
+
+  // 人机验证（后台开启后生效）：查询入口可被撞库枚举，与下单同样设防
+  const humanError = await humanVerificationError(formData);
+  if (humanError) return { ok: false, message: humanError };
+
+  const view = await queryOrder(email, orderNo, password);
+  if (!view) return { ok: false, message: "订单不存在，或下单邮箱与查单密码不匹配" };
+  return {
+    ok: true,
+    message: "查询成功",
+    data: { order: view, totalDisplay: formatMoney(view.totalCents) },
+  };
+}
+
+export async function cancelOrderAction(
+  _prev: ActionResult | null,
+  formData: FormData
+): Promise<ActionResult> {
+  const limited = rateLimit(`cancel:${await clientIp()}`, 10, 10 * 60_000);
+  if (!limited.ok) return { ok: false, message: "操作过于频繁，请稍后重试" };
+  return cancelPendingOrder(...buyerCredentials(formData));
+}
+
+export async function resumePaymentAction(
+  _prev: ActionResult<{ paymentUrl: string | null }> | null,
+  formData: FormData
+): Promise<ActionResult<{ paymentUrl: string | null }>> {
+  const limited = rateLimit(`resume:${await clientIp()}`, 6, 10 * 60_000);
+  if (!limited.ok) return { ok: false, message: "操作过于频繁，请稍后重试" };
+  return resumePayment(...buyerCredentials(formData));
+}
+
+/** 订单号 + 邮箱 + 查单密码（取消 / 重新支付与查询同为三因子） */
+function buyerCredentials(formData: FormData): [string, string, string] {
+  return [
+    String(formData.get("orderNo") ?? ""),
+    String(formData.get("email") ?? ""),
+    String(formData.get("password") ?? ""),
+  ];
+}
+
+/** mock 收银台确认支付（仅 PAYMENT_DRIVER=mock；生产环境直接返回） */
+export async function mockPayAction(formData: FormData): Promise<void> {
+  if (env.PAYMENT_DRIVER !== "mock") return;
+  const orderNo = String(formData.get("orderNo") ?? "");
+  const ref = String(formData.get("ref") ?? "");
+  const status = Number(formData.get("status") ?? 2) as 1 | 2 | 3;
+  const rows = await db.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1);
+  const order = rows[0];
+  if (!order) return;
+  const body = buildMockNotifyBody({
+    orderNo,
+    providerRef: ref,
+    amountCents: order.totalCents,
+    status,
+  });
+  const result = await handlePaymentWebhook("mock", body);
+  if (result.respond === "success") redirect(`/pay/${encodeURIComponent(order.orderNo)}`);
+}

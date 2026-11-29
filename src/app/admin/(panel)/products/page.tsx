@@ -1,0 +1,75 @@
+import { listAllProducts, listCategories, type ProductView } from "@/server/catalog";
+import { requireAdminPageSession } from "@/server/admin-auth";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Label, Select, Textarea } from "@/components/ui/input";
+import { AdminForm } from "@/components/admin/admin-form";
+import { SkuFields } from "@/components/admin/sku-fields";
+import { saveCategoryAction, createProductAction, deleteCategoryAction, deleteProductAction, updateProductAction, saveSkuAction } from "@/actions/admin";
+
+export const dynamic = "force-dynamic";
+type Category = Awaited<ReturnType<typeof listCategories>>[number];
+
+function CategoryFields({ category }: { category?: Category }) {
+  const id = `category-${category?.id ?? "new"}`;
+  return <>
+    {category && <input type="hidden" name="id" value={category.id} />}
+    <div><Label htmlFor={id+"-name"}>分类名称</Label><Input id={id+"-name"} name="name" required maxLength={50} defaultValue={category?.name} /></div>
+    <div><Label htmlFor={id+"-slug"}>URL 标识</Label><Input id={id+"-slug"} name="slug" maxLength={64} placeholder="留空自动生成" defaultValue={category?.slug} /></div>
+    <div><Label htmlFor={id+"-sort"}>排序</Label><Input id={id+"-sort"} name="sortOrder" type="number" min={0} max={9999} defaultValue={category?.sortOrder ?? 0} /></div>
+    <div><Label htmlFor={id+"-description"}>分类说明</Label><Input id={id+"-description"} name="description" maxLength={500} defaultValue={category?.description} /></div>
+  </>;
+}
+
+function ProductFields({ product, categories }: { product?: ProductView; categories: Category[] }) {
+  const id = `product-${product?.id ?? "new"}`;
+  return <>
+    {product && <input type="hidden" name="id" value={product.id} />}
+    <div><Label htmlFor={id+"-name"}>名称</Label><Input id={id+"-name"} name="name" required maxLength={200} defaultValue={product?.name} /></div>
+    <div><Label htmlFor={id+"-slug"}>URL 标识（小写字母、数字和短横线）</Label><Input id={id+"-slug"} name="slug" required minLength={2} maxLength={128} defaultValue={product?.slug} /></div>
+    <div><Label htmlFor={id+"-status"}>商品状态</Label><Select id={id+"-status"} name="status" defaultValue={product?.status ?? "on"}><option value="on">上架</option><option value="off">下架</option></Select></div>
+    <div><Label htmlFor={id+"-category"}>分类</Label><Select id={id+"-category"} name="categoryId" defaultValue={product?.categoryId ?? ""}>
+      <option value="">无分类</option>{categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+    </Select></div>
+    <div><Label htmlFor={id+"-image"}>商品图片链接</Label><Input id={id+"-image"} name="imageUrl" type="url" defaultValue={product?.imageUrl ?? ""} /></div>
+    <div><Label htmlFor={id+"-seo"}>搜索引擎简介</Label><Input id={id+"-seo"} name="seoDescription" maxLength={300} defaultValue={product?.seoDescription ?? ""} /></div>
+    <div className="sm:col-span-2"><Label htmlFor={id+"-description"}>商品介绍</Label><Textarea id={id+"-description"} name="description" rows={3} defaultValue={product?.description} /></div>
+    {!product && <SkuFields />}
+  </>;
+}
+
+export default async function AdminProductsPage() {
+  const { csrf } = await requireAdminPageSession();
+  const [items, categories] = await Promise.all([listAllProducts(), listCategories()]);
+  return <div className="space-y-6">
+    <h1 className="text-xl font-semibold">商品与分类</h1>
+    <Card><CardHeader><CardTitle>分类</CardTitle></CardHeader><CardContent className="space-y-3">
+      <details><summary>新建分类</summary>
+        <AdminForm action={saveCategoryAction} csrf={csrf} submitLabel="创建分类" variant="outline" className="grid gap-3 pt-3 sm:grid-cols-2"><CategoryFields /></AdminForm>
+      </details>
+      {categories.map((category) => <details className="border-t border-line pt-3" key={category.id}>
+        <summary>{category.name}</summary>
+        <AdminForm action={saveCategoryAction} csrf={csrf} submitLabel="保存分类" variant="outline" className="grid gap-3 py-3 sm:grid-cols-2"><CategoryFields category={category} /></AdminForm>
+        <AdminForm action={deleteCategoryAction} csrf={csrf} submitLabel="删除分类" variant="danger" inline confirmText="删除后，该分类下的商品会变为无分类。确认删除？"><input type="hidden" name="id" value={category.id} /></AdminForm>
+      </details>)}
+    </CardContent></Card>
+    <Card><CardHeader><CardTitle>新建商品</CardTitle></CardHeader><CardContent>
+      <AdminForm action={createProductAction} csrf={csrf} submitLabel="创建商品" className="grid gap-3 sm:grid-cols-2"><ProductFields categories={categories} /></AdminForm>
+    </CardContent></Card>
+    <section className="space-y-3"><h2 className="text-lg font-semibold">全部商品</h2>
+      {!items.length && <p className="text-sm text-muted">暂无商品</p>}
+      {items.map((product) => <details key={product.id} className="space-y-4 rounded-md border border-line bg-surface p-5">
+        <summary className="cursor-pointer">{product.name} · {product.skus.length} 种规格 · {product.status === "on" ? "上架" : "下架"}</summary>
+        <AdminForm csrf={csrf} action={updateProductAction} submitLabel="保存商品" variant="outline" className="grid gap-3 sm:grid-cols-2">
+          <ProductFields product={product} categories={categories} />
+        </AdminForm>
+        {product.skus.map((sku) => <AdminForm key={sku.id} csrf={csrf} action={saveSkuAction} submitLabel="保存规格" variant="outline">
+          <input type="hidden" name="productId" value={product.id} /><SkuFields sku={sku} />
+        </AdminForm>)}
+        <details><summary>添加规格</summary><AdminForm csrf={csrf} action={saveSkuAction} submitLabel="添加规格" variant="outline">
+          <input type="hidden" name="productId" value={product.id} /><SkuFields />
+        </AdminForm></details>
+        <AdminForm action={deleteProductAction} csrf={csrf} submitLabel="删除商品" variant="danger" inline confirmText="删除后会永久移除商品、规格和关联卡密。确认删除？"><input type="hidden" name="id" value={product.id} /></AdminForm>
+      </details>)}
+    </section>
+  </div>;
+}

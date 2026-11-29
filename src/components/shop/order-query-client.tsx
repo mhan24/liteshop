@@ -1,0 +1,256 @@
+"use client";
+
+import { useActionState, useState } from "react";
+import { queryOrderAction, type QuerySuccess } from "@/actions/shop";
+import { TurnstileWidget } from "./turnstile-widget";
+import { BuyerForm } from "./buyer-form";
+import { requestSupportAction } from "@/actions/buyer";
+import { Button } from "@/components/ui/button";
+import { CopyButton } from "@/components/ui/copy-button";
+import { Badge, Input, Label } from "@/components/ui/input";
+import { formatMoney } from "@/lib/money";
+import type { TurnstileClientConfig } from "@/server/settings";
+
+const STATUS_META: Record<string, { label: string; tone: "neutral" | "green" | "yellow" | "blue" }> = {
+  pending: { label: "待支付", tone: "neutral" },
+  paid: { label: "已付款，交付中", tone: "blue" },
+  completed: { label: "已完成", tone: "green" },
+  closed: { label: "已关闭", tone: "neutral" },
+  reconciling: { label: "待核实", tone: "yellow" },
+};
+
+export function statusMeta(status: string) {
+  return STATUS_META[status] ?? { label: status, tone: "neutral" as const };
+}
+
+/** 订单查询表单 + 结果（订单号 + 邮箱 + 查单密码三因子） */
+export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
+  const [email, setEmail] = useState("");
+  const [state, formAction, pending] = useActionState(
+    async (prev: Awaited<ReturnType<typeof queryOrderAction>> | null, form: FormData) => {
+      const result = await queryOrderAction(prev, form);
+      setEmail(result.ok ? String(form.get("email") ?? "") : "");
+      return result;
+    },
+    null
+  );
+  const [cfToken, setCfToken] = useState("");
+  const [verifyKey, setVerifyKey] = useState(0);
+
+  // 查询失败后 token 已被消费：清空并重挂 widget（渲染期调整模式）
+  const [lastState, setLastState] = useState(state);
+  if (state !== lastState) {
+    setLastState(state);
+    if (state && !state.ok) {
+      setCfToken("");
+      setVerifyKey((k) => k + 1);
+    }
+  }
+
+  return (
+    <div className="space-y-8">
+      <form action={formAction} className="space-y-5 rounded-md border border-line bg-surface p-6 sm:p-8">
+        <div className="space-y-1.5">
+          <Label htmlFor="q-orderNo">订单号</Label>
+          <Input id="q-orderNo" name="orderNo" required placeholder="LS 开头的订单号" className="font-mono" />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="q-email">下单邮箱</Label>
+          <Input id="q-email" name="email" type="email" required placeholder="you@example.com" />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="q-password">查单密码</Label>
+          <Input
+            id="q-password"
+            name="password"
+            type="password"
+            autoComplete="off"
+            required
+            maxLength={8}
+            placeholder="下单后显示的 8 位密码"
+            className="font-mono uppercase tracking-[0.2em] placeholder:font-sans placeholder:normal-case placeholder:tracking-normal"
+          />
+        </div>
+
+        {state && !state.ok ? (
+          <p
+            role="alert"
+            className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2 text-sm text-tint-red-fg"
+          >
+            {state.message}
+          </p>
+        ) : null}
+
+        {human.enabled ? (
+          <div className="space-y-1.5">
+            <Label>人机验证</Label>
+            <TurnstileWidget key={verifyKey} siteKey={human.siteKey} onToken={setCfToken} />
+            <input type="hidden" name="cfToken" value={cfToken} />
+            {human.fallback ? (
+              <p className="text-xs text-muted">如验证组件加载失败，仍可直接查询（查询频率限制保持生效）。</p>
+            ) : null}
+          </div>
+        ) : null}
+
+        <Button type="submit" disabled={pending} className="w-full">
+          {pending ? "查询中…" : "查询"}
+        </Button>
+      </form>
+
+      {state?.ok && state.data ? <QueryResult data={state.data} guestEmail={email} /> : null}
+    </div>
+  );
+}
+
+export function QueryResult({
+  data,
+  member = false,
+  guestEmail,
+}: {
+  data: QuerySuccess;
+  member?: boolean;
+  guestEmail?: string;
+}) {
+  const { order, totalDisplay } = data;
+  const status = statusMeta(order.status);
+
+  return (
+    <section className="space-y-6 rounded-md border border-line bg-surface p-6 sm:p-8">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+        <span className="font-mono text-sm">{order.orderNo}</span>
+        <Badge tone={status.tone} live={order.status === "pending" || order.status === "paid"}>
+          {status.label}
+        </Badge>
+      </header>
+
+      <dl className="space-y-2 text-sm">
+        <div className="flex justify-between gap-4">
+          <dt className="text-muted">金额</dt>
+          <dd className="data font-semibold">{totalDisplay}</dd>
+        </div>
+        <div className="flex justify-between gap-4">
+          <dt className="text-muted">下单时间</dt>
+          <dd>{order.createdAt.toLocaleString("zh-CN")}</dd>
+        </div>
+        {order.completedAt ? (
+          <div className="flex justify-between gap-4">
+            <dt className="text-muted">完成时间</dt>
+            <dd>{order.completedAt.toLocaleString("zh-CN")}</dd>
+          </div>
+        ) : null}
+      </dl>
+
+      <ul className="divide-y divide-line rounded-sm border border-line">
+        {order.items.map((item) => (
+          <li key={item.id} className="space-y-3 px-4 py-4 text-sm">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <strong>{item.productName}</strong>
+                <p className="text-muted">
+                  {item.skuName} × <span className="data">{item.quantity}</span>
+                </p>
+              </div>
+              <span className="data">{formatMoney(item.lineTotalCents)}</span>
+            </div>
+            <p className="text-muted">
+              {item.fulfillmentType === "auto" ? "自动发卡" : "人工交付"} ·{" "}
+              {item.fulfillmentStatus === "delivered" ? "已交付" : "待交付"}
+            </p>
+            {Object.entries(item.inputValues).map(([k, v]) => (
+              <p key={k} className="break-all">
+                {k} · {v}
+              </p>
+            ))}
+            {item.deliveryContent && (
+              <div className="space-y-2">
+                <pre className="data whitespace-pre-wrap break-all rounded-sm border border-line bg-sunken p-3">
+                  {item.deliveryContent}
+                </pre>
+                <CopyButton text={item.deliveryContent} label="复制交付内容" />
+              </div>
+            )}
+            {item.cases.map((c) => (
+              <section key={c.id} className="space-y-2 rounded-sm border border-line p-3">
+                <h3 className="font-medium">
+                  售后 <span className="data">#{c.id}</span> · {c.status === "open" ? "处理中" : "已关闭"}
+                </h3>
+                <p className="whitespace-pre-wrap break-all">{c.reason}</p>
+                {c.events.map((e) => (
+                  <div key={e.id} className="space-y-1 border-t border-line pt-2">
+                    <p className="text-xs text-muted">
+                      {
+                        {
+                          reply: "客服回复",
+                          supplement: "补发内容",
+                          refund: "已登记线下退款",
+                          close: "关闭说明",
+                        }[e.action]
+                      }{" "}
+                      {e.refundCents !== null && <span className="data">{formatMoney(e.refundCents)}</span>} ·{" "}
+                      {e.createdAt.toLocaleString("zh-CN")}
+                    </p>
+                    <p
+                      className={
+                        e.action === "supplement"
+                          ? "data whitespace-pre-wrap break-all"
+                          : "whitespace-pre-wrap break-all"
+                      }
+                    >
+                      {e.message}
+                    </p>
+                    {e.action === "supplement" && <CopyButton text={e.message} label="复制补发内容" />}
+                  </div>
+                ))}
+              </section>
+            ))}
+            {(order.status === "paid" || order.status === "completed") &&
+              !item.cases.some((c) => c.status === "open") && (
+                <details>
+                  <summary className="cursor-pointer text-muted">申请售后</summary>
+                  <div className="mt-3">
+                    <BuyerForm action={requestSupportAction} label="提交售后申请" secondary>
+                      <input type="hidden" name="orderNo" value={order.orderNo} />
+                      <input type="hidden" name="itemId" value={item.id} />
+                      {!member && (
+                        <div>
+                          <input type="hidden" name="email" value={guestEmail ?? ""} />
+                          <Label htmlFor={`support-pwd-${item.id}`}>请再次输入查单密码</Label>
+                          <Input
+                            id={`support-pwd-${item.id}`}
+                            name="password"
+                            type="password"
+                            autoComplete="off"
+                            required
+                            maxLength={8}
+                            className="data"
+                          />
+                        </div>
+                      )}
+                      <div>
+                        <Label htmlFor={`reason-${item.id}`}>问题说明</Label>
+                        <Input id={`reason-${item.id}`} name="reason" required maxLength={1000} />
+                      </div>
+                    </BuyerForm>
+                  </div>
+                </details>
+              )}
+          </li>
+        ))}
+      </ul>
+      {order.status === "pending" && order.paymentUrl ? (
+        <a
+          href={order.paymentUrl}
+          className="inline-flex h-10 w-full items-center justify-center rounded-sm bg-accent text-sm font-medium text-accent-fg transition-colors hover:bg-accent-hover active:scale-[0.98]"
+        >
+          继续付款
+        </a>
+      ) : null}
+
+      {order.status === "closed" ? (
+        <p className="rounded-sm border border-line bg-surface-2 px-4 py-3 text-xs leading-5 text-muted">
+          订单已关闭，已释放预留库存。如需购买，请重新下单。
+        </p>
+      ) : null}
+    </section>
+  );
+}
