@@ -91,7 +91,10 @@ STAGE="$(run_remote "mktemp -d /tmp/liteshop-deploy-$SHA.XXXXXX")"
 trap 'run_remote "rm -rf $STAGE" >/dev/null || true' EXIT
 git archive "$SHA" docker-compose.yml Caddyfile ops | run_remote "tar -x -C $STAGE"
 remote_script "$REMOTE_DIR" "$STAGE" <<'REMOTE'
+set -eu
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" config -q
+docker compose --project-directory "$1" -f "$2/docker-compose.yml" run --rm --no-deps -T caddy \
+  caddy adapt --config - --adapter caddyfile < "$2/Caddyfile" > /dev/null
 REMOTE
 
 echo "▶ 服务器拉取镜像"
@@ -140,6 +143,7 @@ mkdir -p ops
 cp -R "$stage/ops/." ops/
 cp "$stage/docker-compose.yml" "$stage/Caddyfile" .
 docker compose up -d --no-build --remove-orphans --wait --wait-timeout 180
+docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
 # Compose 看不到绑定目录中文件的变化。仅重启仍为旧实例的脚本服务。
 for service in backup offsite; do
   if [ -s "$stage/$service.old" ] && [ "$(cat "$stage/$service.old")" = "$(docker compose ps -q "$service")" ]; then

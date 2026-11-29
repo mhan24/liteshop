@@ -50,7 +50,7 @@ PAYMENT_DRIVER=auto npm run build
 
 ## 发布、切换与恢复
 
-GitHub CI 验证通过后，推送到 main 的提交会生成带完整提交号的 ARM64 镜像。Web 和 Worker 使用同一镜像，Worker 直接访问 PostgreSQL；Caddy 继续代理商店、独立 LitePay 域名与外部验证服务。每次生产切换均须获得当次明确部署指令，再运行 `./scripts/deploy.sh`。
+GitHub CI 验证通过后，推送到 main 的提交会生成带完整提交号的 ARM64 镜像。Web 和 Worker 使用同一镜像，Worker 直接访问 PostgreSQL。Caddy 代理商店、LitePay、EFPay 和外部验证服务。每次生产切换均须获得当次明确部署指令，再运行 `./scripts/deploy.sh`。
 
 3.0 使用独立的 `pgdata_v3` 卷及 `liteshop_v3` 数据库。迁移器会识别旧基线，拒绝将新版表结构写入旧订单库。首次启动后使用生产环境的 `ADMIN_USER` 和 `ADMIN_PASSWORD_HASH` 引导店主，重新填写和验证 LitePay、SMTP 等设置；开发种子仅用于本地演示。
 
