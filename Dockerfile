@@ -11,9 +11,9 @@ COPY . .
 # 构建期注入站点地址（metadataBase 等），运行时可被 settings.site_url 覆盖
 ARG SITE_URL=http://localhost:3000
 ENV SITE_URL=$SITE_URL
-ENV AUTH_SECRET=build-placeholder-secret-0123456789abcdef
-ENV DATABASE_URL=postgres://build:build@localhost:5432/build
-RUN npm run build
+# 构建时只用占位配置，运行时由 Compose 提供。
+RUN AUTH_SECRET=build-placeholder-secret-0123456789abcdef \
+    DATABASE_URL=postgres://build@127.0.0.1:1/build npm run build
 
 FROM node:24-bookworm-slim AS runner
 WORKDIR /app
