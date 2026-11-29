@@ -288,15 +288,17 @@ export async function saveSkuAction(_prev: AdminActionResult | null, form: FormD
       const error = await db.transaction(async (tx) => {
         if (form.has("skuId")) {
           const id = Number(form.get("skuId"));
+          const version = Number(form.get("editVersion"));
+          if (!Number.isSafeInteger(version) || version < 1) return { ok: false, message: "请刷新商品页后重新编辑规格" };
           const delta = Number(form.get("stockDelta") || 0);
           if (!Number.isInteger(id) || !Number.isInteger(delta) || Math.abs(delta) > 1_000_000) {
             return { ok: false, message: "库存调整量须为整数，绝对值不超过 100 万" };
           }
           const [updated] = await tx.update(skus).set({
-            ...details, ...(details.fulfillmentType === "manual" ? { manualStock: sql`${skus.manualStock} + ${delta}` } : {}),
-          }).where(and(eq(skus.id, id), eq(skus.productId, productId), eq(skus.fulfillmentType, sku.fulfillmentType),
-            sql`${skus.manualStock} + ${delta} >= 0`)).returning({id: skus.id});
-          if (!updated) return { ok: false, message: "规格不存在、交付方式已变更或可售库存不足" };
+            ...details, editVersion: sql`${skus.editVersion} + 1`, ...(details.fulfillmentType === "manual" ? { manualStock: sql`${skus.manualStock} + ${delta}` } : {}),
+          }).where(and(eq(skus.id, id), eq(skus.productId, productId), eq(skus.editVersion, version),
+            eq(skus.fulfillmentType, sku.fulfillmentType), sql`${skus.manualStock} + ${delta} >= 0`)).returning({id: skus.id});
+          if (!updated) return { ok: false, message: "规格已变更或可售库存不足，请刷新后核对" };
         } else {
           await tx.insert(skus).values({ ...details, manualStock, productId });
         }
@@ -372,26 +374,32 @@ export async function deleteCardAction(
 
 /* ===== 订单操作 ===== */
 
+function withOrderUpdate(form: FormData, update: (orderNo: string, actor: string) => Promise<AdminActionResult>) {
+  return withAdmin(form, async (session) => {
+    const result = await update(String(form.get("orderNo") ?? ""), session.username);
+    // 核实或重试可能只完成部分明细，也要同步当前待办。
+    revalidatePath("/admin", "layout");
+    return result;
+  });
+}
+
 export async function closeOrderAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(formData, async (session) => {
-    return adminCloseOrder(String(formData.get("orderNo") ?? ""), session.username);
-  });
+  return withOrderUpdate(formData, adminCloseOrder);
 }
 
 export async function resolveReconcilingAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(formData, async (session) => {
-    const orderNo = String(formData.get("orderNo") ?? "");
+  return withOrderUpdate(formData, async (orderNo, actor) => {
     const decision = formData.get("asPaid");
     if (decision !== "1" && decision !== "0") return { ok: false, message: "请选择核实结果" };
     return decision === "1"
-      ? resolveReconcilingAsPaid(orderNo, session.username)
-      : resolveReconcilingAsNotCreated(orderNo, session.username);
+      ? resolveReconcilingAsPaid(orderNo, actor)
+      : resolveReconcilingAsNotCreated(orderNo, actor);
   });
 }
 
@@ -399,9 +407,7 @@ export async function retryDeliveryAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withAdmin(formData, async (session) => {
-    return retryDelivery(String(formData.get("orderNo") ?? ""), session.username);
-  });
+  return withOrderUpdate(formData, retryDelivery);
 }
 
 /* ===== 支付网关（LitePay，单实例） ===== */
@@ -537,6 +543,7 @@ export async function saveSmtpAction(
       smtpPassEnc: nextSecret(pass, current.smtpPassEnc),
       smtpFrom: from,
     }), (tx) => audit("settings.smtp", `enabled=${enabled}`, session.username, tx));
+    revalidatePath("/admin/settings");
     return { ok: true, message: "邮件设置已保存" };
   });
 }
@@ -560,6 +567,7 @@ export async function saveTelegramAction(
       telegramBotTokenEnc: nextSecret(submitted, current.telegramBotTokenEnc, enabled ? "启用通知需填写 Bot Token" : undefined),
       telegramChatId: chatId,
     }), (tx) => audit("settings.telegram", `enabled=${enabled}`, session.username, tx));
+    revalidatePath("/admin/settings");
     return { ok: true, message: enabled ? "通知设置已保存，可发送测试消息验证" : "通知设置已保存（当前停用）" };
   });
 }

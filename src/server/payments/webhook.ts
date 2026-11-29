@@ -1,14 +1,16 @@
 import { errorCategory } from "@/lib/error-category";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, payments, notifyLogs } from "@/db/schema";
-import { sha256Hex } from "@/lib/litepay-sign";
+import { revealSecret } from "@/lib/secret-box";
+import { parseJsonObject, sha256Hex } from "@/lib/litepay-sign";
 import { toMinorUnits } from "@/lib/money";
 import type { Tx } from "../db-tx";
 import { deliverPaidLines } from "../fulfillment";
 import { assertTransition } from "../order-state";
 import { notifyLatePayment, notifyPaidUndelivered } from "../notify";
-import { getAdapter, getGatewayByType } from "./index";
+import { getAdapter } from "./index";
+import { MOCK_TOKEN } from "./mock";
 import { lockOrderByNo } from "./attempt";
 import type { GatewayType, NotifyPayload } from "./types";
 
@@ -19,15 +21,36 @@ export interface WebhookResult {
 }
 
 export async function handlePaymentWebhook(channel: GatewayType, rawBody: string): Promise<WebhookResult> {
-  const gateway = await getGatewayByType(channel);
-  const adapter = getAdapter(channel);
-  const verification = adapter.verifyNotify(gateway, rawBody);
+  const rejected = (message: string): WebhookResult => ({
+    respond: channel === "litepay" ? "fail" : "success", handled: false, message,
+  });
+  const parsed = parseJsonObject(rawBody);
+  if (!parsed.ok) return rejected(parsed.error);
 
-  if (!verification.ok || !verification.payload) {
-    // 未认证请求不落库（防写满磁盘），只留一行日志
-    console.warn(`[webhook] ${channel} 拒绝: ${verification.error ?? "验签失败"}`);
-    return { respond: channel === "litepay" ? "fail" : "success", handled: false, message: verification.error ?? "验签失败" };
+  let token = MOCK_TOKEN;
+  let verifiedPaymentId: number | undefined;
+  if (channel === "litepay") {
+    // Unsigned references only select a candidate key. Limit them before the indexed lookup.
+    const { order_id, trade_id, signature } = parsed.value;
+    if (typeof order_id !== "string" || !order_id.trim() || order_id.length > 128 ||
+        typeof trade_id !== "string" || !trade_id.trim() || trade_id.length > 128 ||
+        typeof signature !== "string" || !/^[a-f0-9]{32}$/i.test(signature.trim())) return rejected("回调字段无效");
+    try {
+      const [attempt] = await db.select({ id: payments.id, key: payments.callbackTokenEnc }).from(orders)
+        .innerJoin(payments, eq(payments.orderId, orders.id))
+        .where(and(eq(orders.orderNo, order_id.trim()), eq(payments.channel, channel),
+          or(eq(payments.providerRef, trade_id.trim()), and(eq(payments.isCurrent, true), isNull(payments.providerRef)))))
+        .orderBy(isNull(payments.providerRef)).limit(1);
+      token = revealSecret(attempt?.key);
+      if (!attempt || !token) return rejected("无法验证该交易");
+      verifiedPaymentId = attempt.id;
+    } catch (error) {
+      console.error("[webhook] 读取验签凭据失败", errorCategory(error));
+      return { respond: "fail", handled: false, message: "internal" };
+    }
   }
+  const verification = getAdapter(channel).verifyNotify(token, parsed.value);
+  if (!verification.ok || !verification.payload) return rejected(verification.error ?? "验签失败");
   const payload = verification.payload;
   let logId: number;
 
@@ -47,7 +70,7 @@ export async function handlePaymentWebhook(channel: GatewayType, rawBody: string
   }
 
   try {
-    return await db.transaction((tx) => processWebhook(tx, channel, payload, logId));
+    return await db.transaction((tx) => processWebhook(tx, channel, payload, logId, verifiedPaymentId));
   } catch (err) {
     console.error("[webhook] 处理异常", errorCategory(err));
     return { respond: "fail", handled: false, message: "internal" };
@@ -58,7 +81,8 @@ async function processWebhook(
   tx: Tx,
   channel: GatewayType,
   payload: NotifyPayload,
-  logId: number
+  logId: number,
+  verifiedPaymentId: number | undefined
 ): Promise<WebhookResult> {
   const unaccepted = channel === "litepay" ? "fail" : "success";
   const markHandled = () => tx.update(notifyLogs).set({ handled: true }).where(eq(notifyLogs.id, logId));
@@ -92,7 +116,7 @@ async function processWebhook(
     payment = current;
   }
 
-  if (!payment || payment.orderId !== order.id) {
+  if (!payment || payment.orderId !== order.id || (verifiedPaymentId !== undefined && payment.id !== verifiedPaymentId)) {
     return { respond: unaccepted, handled: false, message: "交易不属于当前订单" };
   }
 

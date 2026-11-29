@@ -72,6 +72,25 @@ function write(next: CartItem[]): void {
   for (const listener of listeners) listener();
 }
 
+async function updateCart(change: (items: CartItem[]) => CartItem[]) {
+  const update = () => write(change(read()));
+  // 同一来源的所有页面在拿到锁后才读购物车，避免同时加购覆盖彼此。
+  if (!memoryOnly) {
+    try {
+      const locks = window.navigator?.locks;
+      if (locks) {
+        await locks.request(STORAGE_KEY, update);
+        return;
+      }
+    } catch (error) {
+      // 存储分区被禁用时，仅为当前页面提供内存购物车。
+      if (!(error instanceof DOMException && error.name === "SecurityError")) throw error;
+      memoryOnly = true;
+    }
+  }
+  update();
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {
@@ -90,11 +109,11 @@ function getServerSnapshot(): CartItem[] {
 
 interface CartContextValue {
   items: CartItem[];
-  add: (item: Omit<CartItem, "quantity">, quantity: number) => void;
-  setQuantity: (skuId: number, quantity: number) => void;
-  remove: (skuId: number) => void;
-  clear: () => void;
-  removePurchased: (lines: { skuId: number; quantity: number }[]) => void;
+  add: (item: Omit<CartItem, "quantity">, quantity: number) => Promise<void>;
+  setQuantity: (skuId: number, quantity: number) => Promise<void>;
+  remove: (skuId: number) => Promise<void>;
+  clear: () => Promise<void>;
+  removePurchased: (lines: { skuId: number; quantity: number }[]) => Promise<void>;
   count: number;
 }
 
@@ -105,34 +124,23 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const add = useCallback((item: Omit<CartItem, "quantity">, quantity: number) => {
     quantity = Math.min(99, Math.max(1, Math.trunc(quantity) || 1));
-    const prev = read();
-    const existing = prev.find((i) => i.skuId === item.skuId);
-    const next = existing
-      ? prev.map((i) =>
-          i.skuId === item.skuId ? { ...item, quantity: Math.min(99, i.quantity + quantity) } : i
-        )
-      : [...prev, { ...item, quantity }];
-    write(next);
+    return updateCart((items) => items.some((i) => i.skuId === item.skuId)
+      ? items.map((i) => i.skuId === item.skuId ? { ...item, quantity: Math.min(99, i.quantity + quantity) } : i)
+      : [...items, { ...item, quantity }]);
   }, []);
 
-  const setQuantity = useCallback((skuId: number, quantity: number) => {
-    const prev = read();
-    write(
-      quantity <= 0
-        ? prev.filter((i) => i.skuId !== skuId)
-        : prev.map((i) => (i.skuId === skuId ? { ...i, quantity: Math.min(99, Math.max(1, Math.trunc(quantity) || 1)) } : i))
-    );
-  }, []);
+  const setQuantity = useCallback((skuId: number, quantity: number) =>
+    updateCart((items) => quantity <= 0
+      ? items.filter((i) => i.skuId !== skuId)
+      : items.map((i) => i.skuId === skuId ? { ...i, quantity: Math.min(99, Math.max(1, Math.trunc(quantity) || 1)) } : i)),
+  []);
 
-  const remove = useCallback((skuId: number) => {
-    write(read().filter((i) => i.skuId !== skuId));
-  }, []);
-
-  const clear = useCallback(() => write([]), []);
+  const remove = useCallback((skuId: number) => updateCart((items) => items.filter((i) => i.skuId !== skuId)), []);
+  const clear = useCallback(() => updateCart(() => []), []);
 
   const removePurchased = useCallback((lines: { skuId: number; quantity: number }[]) => {
     const purchased = new Map(lines.map((line) => [line.skuId, line.quantity]));
-    write(read().flatMap((item) => {
+    return updateCart((items) => items.flatMap((item) => {
       const remaining = item.quantity - (purchased.get(item.skuId) ?? 0);
       return remaining > 0 ? [{ ...item, quantity: remaining }] : [];
     }));

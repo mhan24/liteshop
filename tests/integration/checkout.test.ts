@@ -8,8 +8,8 @@ import { createOrder, OrderError } from "@/server/orders";
 import * as orderNumbers from "@/lib/order-no";
 import { checkoutAction } from "@/actions/shop";
 import { mockAdapter } from "@/server/payments/mock";
-import { hashQueryPassword, verifyQueryPassword } from "@/lib/query-password";
-import { resetDb, seedAutoProduct } from "../helpers";
+import { verifyQueryPassword } from "@/lib/query-password";
+import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => new Map() }));
 
@@ -30,7 +30,7 @@ describe("游客下单（createOrder）", () => {
     expect(result.orderNo).toMatch(/^LS\d{14}[A-F0-9]{6}$/);
     expect(result.totalCents).toBe(1980); // 990 × 2（服务端计算，与买家输入无关）
     expect(result.paymentUrl).toContain("/pay/mock?");
-    expect(result.reconciling).toBe(false);
+    expect(result.status).toBe("pending");
 
     const reserved = await db.select().from(cards).where(eq(cards.skuId, skuId));
     expect(reserved.filter((c) => c.status === "reserved")).toHaveLength(2);
@@ -96,6 +96,54 @@ describe("游客下单（createOrder）", () => {
       expect(await db.select().from(orders)).toHaveLength(1);
     } finally {
       payment.mockRestore();
+      gateway.mockRestore();
+    }
+  });
+
+  it("建单在途时重放回执提示等待付款链接，到账后重放显示已付款", async () => {
+    const { skuId } = await seedAutoProduct("pending-receipt", 1);
+    const input = { checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] };
+    const form = new FormData();
+    form.set("buyerId", "");
+    form.set("email", input.email);
+    form.set("checkoutKey", input.checkoutKey);
+    form.set("items", JSON.stringify(input.items));
+    const started = Promise.withResolvers<string>();
+    const finish = Promise.withResolvers<void>();
+    const create = mockAdapter.createPayment.bind(mockAdapter);
+    const gateway = vi.spyOn(mockAdapter, "createPayment").mockImplementationOnce(async (runtime, attempt) => {
+      started.resolve(attempt.orderNo);
+      await finish.promise;
+      return create(runtime, attempt);
+    });
+    const placing = createOrder(input);
+    try {
+      const orderNo = await started.promise;
+      const pending = await checkoutAction(null, form);
+      expect(pending).toMatchObject({ ok: true, message: expect.stringContaining("待付款"), data: { orderNo, paymentUrl: null } });
+      finish.resolve();
+      const original = await placing;
+      expect(original.paymentUrl).toEqual(expect.any(String));
+
+      // Payment commits just after the replay transaction reads this pending receipt.
+      const transaction = db.transaction.bind(db);
+      const hook = vi.spyOn(db, "transaction").mockImplementationOnce(async (...args) => {
+        const value = await transaction(...args);
+        await payOrderWithMock(orderNo);
+        return value;
+      });
+      try {
+        expect(await createOrder(input)).toMatchObject({ orderNo, status: "pending", paymentUrl: original.paymentUrl });
+      } finally {
+        hook.mockRestore();
+      }
+      expect(await checkoutAction(null, form)).toMatchObject({ ok: true, message: expect.stringContaining("已付款"),
+        data: { orderNo, queryPassword: pending.data!.queryPassword, paymentUrl: null } });
+      expect(gateway).toHaveBeenCalledTimes(1);
+    } finally {
+      finish.resolve();
+      await placing;
       gateway.mockRestore();
     }
   });
@@ -195,6 +243,5 @@ describe("游客下单（createOrder）", () => {
     const orderRows = await db.select().from(orders).where(eq(orders.orderNo, r.orderNo));
     expect(orderRows[0]!.queryPasswordHash.startsWith("$argon2id$")).toBe(true);
     expect(r.queryPassword).toMatch(/^[2-9A-Z]{8}$/);
-    void hashQueryPassword;
   });
 });

@@ -35,7 +35,7 @@ async function prepareLitepayOrder(slug: string, quantity = 1, cardCount = 3) {
   const providerRef = `LP${Date.now().toString(36)}`;
   await db
     .update(payments)
-    .set({ channel: "litepay", providerRef, paymentUrl: `https://pay.test.local/pay/${providerRef}`, expectedAmount: null })
+    .set({ channel: "litepay", callbackTokenEnc: encryptSecret(LITEPAY_TEST_TOKEN), providerRef, paymentUrl: `https://pay.test.local/pay/${providerRef}`, expectedAmount: null })
     .where(eq(payments.orderId, order.id));
   const payRows = await db.select().from(payments).where(eq(payments.orderId, order.id));
   return { r, order, payment: payRows[0]! };
@@ -46,7 +46,7 @@ function signedNotify(input: {
   providerRef: string;
   amountCents: number;
   status: number;
-}): string {
+}, signingKey = LITEPAY_TEST_TOKEN): string {
   const body: Record<string, unknown> = {
     trade_id: input.providerRef,
     order_id: input.orderNo,
@@ -56,7 +56,7 @@ function signedNotify(input: {
     block_transaction_id: "1234567890",
     status: input.status,
   };
-  return JSON.stringify({ ...body, signature: litepaySign(body, LITEPAY_TEST_TOKEN) });
+  return JSON.stringify({ ...body, signature: litepaySign(body, signingKey) });
 }
 
 export const lipayTestHelpers = {

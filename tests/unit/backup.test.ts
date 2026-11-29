@@ -53,19 +53,33 @@ it("未配置异地备份时单次同步立即报告失败", () => {
   expect(result.stdout).toContain("未配置异地备份");
 });
 
-it.each(["upload", "empty"])("异地备份 %s 时保留旧文件", mode => {
-  stub("rclone", `echo "$1" >> "$BACKUP_DIR/calls"
+it.each(["upload", "empty", "corrupt", "missing", "ok"])("异地轮转前核对本地最新备份：%s", mode => {
+  const newest = "liteshop-20261128.dump";
+  writeFileSync(join(dir, newest), "verified archive");
+  stub("rclone", `echo "$*" >> "$BACKUP_DIR/calls"
     case "$1" in
+      lsf)
+        if [ "$2" = offsite: ]; then echo liteshop-unrelated.dump
+        elif [ "$MODE" != empty ]; then echo "$LATEST"; echo liteshop-20261101.dump
+        fi;;
       copy) [ "$MODE" != upload ];;
-      lsf) exit 0;;
+      hashsum)
+        [ "$2" = SHA256 ] && [ "$3" = "offsite:$LATEST" ] && [ "$4" = --download ] || exit 2
+        case "$MODE" in
+          missing) exit 3;;
+          corrupt) echo "0000  $LATEST";;
+          *) sha256sum "$LATEST";;
+        esac;;
+      delete) touch "$BACKUP_DIR/pruned";;
       *) exit 1;;
     esac`);
-  stub("sleep", '[ "$1" = 600 ]'); // 运行一轮守护进程，然后退出。
-  const result = run("offsite", [], { MODE: mode, RCLONE_CONFIG_OFFSITE_TYPE: "local" });
-  expect(result.status).toBe(1);
-  expect(result.stdout).toContain("同步失败");
-  const calls = readFileSync(join(dir, "calls"), "utf8").trim().split("\n");
-  expect(calls).toEqual(mode === "upload" ? ["copy"] : ["copy", "lsf"]);
+  const result = run("offsite", ["--once"], { MODE: mode, LATEST: newest, RCLONE_CONFIG_OFFSITE_TYPE: "local" });
+  expect(result.status).toBe(mode === "ok" ? 0 : 1);
+  expect(readdirSync(dir).includes("pruned")).toBe(mode === "ok");
+  if (mode === "ok") {
+    const calls = readFileSync(join(dir, "calls"), "utf8");
+    expect(calls).toContain(`delete offsite: --filter - /${newest} --filter + /liteshop-*.dump`);
+  }
 });
 
 it("同一秒的并行备份分别发布，旧备份按份数清理", async () => {

@@ -1,5 +1,5 @@
 import { normalizeHttpUrl } from "@/lib/http-url";
-import { litepaySign, parseJsonObject, safeEqualHex } from "@/lib/litepay-sign";
+import { litepaySign, safeEqualHex } from "@/lib/litepay-sign";
 import { minorToNumber, SITE_CURRENCY, toMinorUnits } from "@/lib/money";
 import { revealSecret } from "@/lib/secret-box";
 import { getConfig } from "@/server/settings";
@@ -239,17 +239,14 @@ export const litepayAdapter: PaymentAdapter = {
     };
   },
 
-  verifyNotify(gateway, rawBody): NotifyVerification {
-    if (!gateway.token?.trim()) return { ok: false, error: "接口令牌未配置" };
-    const parsed = parseJsonObject(rawBody);
-    if (!parsed.ok) return { ok: false, error: parsed.error };
-    const body = parsed.value;
+  verifyNotify(token, body): NotifyVerification {
+    if (!token.trim()) return { ok: false, error: "缺少交易验签密钥" };
     if (Object.values(body).some((v) => typeof v === "number" && !Number.isFinite(v))) {
       return { ok: false, error: "回调报文含无效数值" };
     }
     const given = body["signature"];
     if (typeof given !== "string" || given === "") return { ok: false, error: "缺少签名" };
-    if (!safeEqualHex(litepaySign(body, gateway.token), given.trim())) {
+    if (!safeEqualHex(litepaySign(body, token), given.trim())) {
       return { ok: false, error: "签名校验失败" };
     }
     const statusValue = body["status"];
@@ -306,7 +303,7 @@ export const litepayAdapter: PaymentAdapter = {
             (providerRef && trade !== providerRef) || (orderNo && order !== orderNo)) {
           return { ok: false, message: "网关撤销回执与本单不符" };
         }
-        return { ok: true, message: "网关已受理撤销" };
+        return { ok: true, providerRef: trade, message: "网关已受理撤销" };
       }
       return { ok: false, message: `网关未受理撤销：HTTP ${res.status} ${json?.message ?? ""}`.trim() };
     } catch (err) {

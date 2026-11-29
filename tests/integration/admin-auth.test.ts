@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { revalidatePath } from "next/cache";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
-import { changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
+import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
 import { createOperator, revokeOperator } from "@/actions/operators";
 import { processWorkbenchAction } from "@/actions/workbench";
 import { reviewLatePayment } from "@/actions/review-payment";
@@ -102,6 +103,18 @@ describe("管理员鉴权", () => {
     for (const action of [processWorkbenchAction, reviewLatePayment]) {
       expect(await action(null, form)).toEqual({ ok: false, message: "会话已过期，请刷新页面后重试" });
     }
+  });
+
+  it("关单成功后刷新后台待办和订单列表", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await db.insert(orders).values({ orderNo: "LS-CLOSE", checkoutKeyHash: "close", checkoutFingerprint: "fixture",
+      email: "buyer@example.test", queryPasswordHash: "fixture", totalCents: 100 });
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("orderNo", "LS-CLOSE");
+    vi.mocked(revalidatePath).mockClear();
+    expect((await closeOrderAction(null, form)).ok).toBe(true);
+    expect(revalidatePath).toHaveBeenCalledWith("/admin", "layout");
   });
 
   it("核款审计失败会回滚核款标记，日志只记录 SQLSTATE", async () => {
@@ -227,6 +240,7 @@ describe("管理员鉴权", () => {
     const [manual] = await db.select().from(skus).where(eq(skus.code, "SERVICE"));
     expect(manual).toMatchObject({manualStock: 3, priceCents: 1, inputFields: ["服务账号"]});
     form.set("skuId", String(manual!.id));
+    form.set("editVersion", String(manual!.editVersion));
     form.set("stockDelta", "-4");
     expect(await saveSkuAction(null, form)).toMatchObject({ok: false});
     form.set("stockDelta", "-2");
@@ -256,7 +270,7 @@ describe("管理员鉴权", () => {
     }).returning();
     const form = new FormData();
     for (const [key, value] of Object.entries({
-      csrf: owner.csrf, productId: String(productId), skuId: String(sku!.id), code: "manual",
+      csrf: owner.csrf, productId: String(productId), skuId: String(sku!.id), code: "manual", editVersion: String(sku!.editVersion),
       skuName: "服务", skuStatus: "on", fulfillmentType: "manual", priceUsd: "1.00", stockDelta: "-2",
     })) form.set(key, value);
     await db.execute(sql`ALTER TABLE audit_logs ADD CONSTRAINT test_sku_audit CHECK (action <> 'sku.save')`);
@@ -270,13 +284,33 @@ describe("管理员鉴权", () => {
     expect(row!.manualStock).toBe(6);
   });
 
+  it("两个编辑页提交同一库存调整时只生效一次，实际售出数量仍按增量计算", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { productId } = await seedAutoProduct("stock-version", 0);
+    const [sku] = await db.insert(skus).values({
+      productId, code: "manual", name: "服务", priceCents: 100, fulfillmentType: "manual", manualStock: 8,
+    }).returning();
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: owner.csrf, productId: String(productId), skuId: String(sku!.id), editVersion: String(sku!.editVersion),
+      code: "manual", skuName: "服务", skuStatus: "on", fulfillmentType: "manual", priceUsd: "2.00", stockDelta: "-2",
+    })) form.set(key, value);
+    await db.update(skus).set({ manualStock: 7 }).where(eq(skus.id, sku!.id));
+    const results = await Promise.all([saveSkuAction(null, form), saveSkuAction(null, form)]);
+    expect(results.filter((result) => result.ok)).toHaveLength(1);
+    form.set("priceUsd", "1.00");
+    expect((await saveSkuAction(null, form)).ok).toBe(false);
+    expect(await db.select().from(skus).where(eq(skus.id, sku!.id)))
+      .toMatchObject([{ editVersion: 2, manualStock: 5, priceCents: 200 }]);
+  });
+
   it("缺少美元单价或金额无效时拒绝保存规格", async () => {
     await loginAdmin("admin", "super-secret-1");
     const { productId, skuId } = await seedAutoProduct("legacy-price", 0);
     const form = new FormData();
     for (const [key, value] of Object.entries({
       csrf: (await getAdminSession())!.csrf, productId: String(productId), skuId: String(skuId),
-      code: "legacy-price", skuName: "标准", skuStatus: "on", fulfillmentType: "auto", priceMinor: "199",
+      code: "legacy-price", editVersion: "1", skuName: "标准", skuStatus: "on", fulfillmentType: "auto", priceMinor: "199",
     })) form.set(key, value);
     const savedPrice = () => db.select({ priceCents: skus.priceCents }).from(skus).where(eq(skus.id, skuId));
     expect((await saveSkuAction(null, form)).ok).toBe(false);

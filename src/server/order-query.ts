@@ -15,6 +15,11 @@ import { supportHistory } from "./support";
 
 export type OrderQueryView = NonNullable<Awaited<ReturnType<typeof readOrderView>>>;
 
+export const paymentLinkFields = {
+  status: payments.status, expiresAt: payments.expiresAt, paymentUrl: payments.paymentUrl,
+  isCurrent: payments.isCurrent, channel: payments.channel, providerRef: payments.providerRef,
+};
+
 export async function activePaymentUrl(
   order: Pick<typeof orders.$inferSelect, "status" | "expiresAt">,
   payment:
@@ -69,10 +74,7 @@ export async function readOrderView(orderId: string) {
     const items = lines.map((line) => ({
       ...line, deliveryContent: paid ? line.deliveryContent : null, cases: cases.filter((c) => c.itemId === line.id),
     }));
-    const [payment] = await tx.select({
-      status: payments.status, expiresAt: payments.expiresAt, paymentUrl: payments.paymentUrl,
-      isCurrent: payments.isCurrent, channel: payments.channel, providerRef: payments.providerRef,
-    }).from(payments).where(and(eq(payments.orderId, orderId), eq(payments.isCurrent, true)));
+    const [payment] = await tx.select(paymentLinkFields).from(payments).where(and(eq(payments.orderId, orderId), eq(payments.isCurrent, true)));
     return { order, items, payment };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 

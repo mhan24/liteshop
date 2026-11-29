@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, orderItems, orders, payments } from "@/db/schema";
+import { paymentLinkFields } from "./order-query";
 import { guestOrder } from "./buyers";
 import { deliverPaidLines } from "./fulfillment";
 import { assertTransition } from "./order-state";
@@ -180,7 +181,7 @@ export async function retryDelivery(orderNo: string, actor: string): Promise<{ o
 export async function getOrderWithItems(orderNo: string) {
   const [row] = await db.select({
     order: { id: orders.id, orderNo: orders.orderNo, status: orders.status, totalCents: orders.totalCents, expiresAt: orders.expiresAt },
-    payment: { status: payments.status, expiresAt: payments.expiresAt, paymentUrl: payments.paymentUrl, isCurrent: payments.isCurrent, channel: payments.channel, providerRef: payments.providerRef },
+    payment: paymentLinkFields,
   }).from(orders)
     .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true)))
     .where(eq(orders.orderNo, orderNo)).orderBy(desc(payments.id)).limit(1);

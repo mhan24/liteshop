@@ -10,8 +10,8 @@ vi.mock("react", async (original) => ({
 
 const item = { skuId: 1, skuName: "月付", fulfillmentType: "auto" as const, inputFields: [], slug: "basic", name: "基础版", inStock: true, priceCents: 100 };
 
-async function cartFrom(storage: Pick<Storage, "setItem" | "getItem">) {
-  vi.stubGlobal("window", { localStorage: storage });
+async function cartFrom(storage: Pick<Storage, "setItem" | "getItem">, locks?: Pick<LockManager, "request">) {
+  vi.stubGlobal("window", { localStorage: storage, navigator: { locks } });
   const cart = await import("@/components/shop/cart");
   let snapshot: ReturnType<typeof useCart>;
   function Observe() {
@@ -37,8 +37,26 @@ describe("购物车", () => {
     const checkout = getCart();
     const other = { ...item, skuId: 2, skuName: "年付", quantity: 1 };
     raw = JSON.stringify([{ ...item, quantity: 3 }, other]);
-    checkout.removePurchased([{ skuId: item.skuId, quantity: 2 }]);
+    await checkout.removePurchased([{ skuId: item.skuId, quantity: 2 }]);
     expect(JSON.parse(raw)).toEqual([{ ...item, quantity: 1 }, other]);
+  });
+
+  it("跨标签页加购和订单扣减均在获得同一把锁后读取最新数量", async () => {
+    const release = Promise.withResolvers<void>();
+    let tail = release.promise;
+    const request = vi.fn((_key: string, change: () => void) => (tail = tail.then(change)));
+    let raw = JSON.stringify([{ ...item, quantity: 1 }]);
+    const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } },
+      { request: request as LockManager["request"] });
+    const cart = getCart();
+    const add = cart.add(item, 2);
+    const removePurchased = cart.removePurchased([{ skuId: item.skuId, quantity: 1 }]);
+    // 持锁的另一页先提交 4 件，本页两个操作随后依次执行。
+    raw = JSON.stringify([{ ...item, quantity: 4 }]);
+    release.resolve();
+    await Promise.all([add, removePurchased]);
+    expect(request.mock.calls.map(([key]) => key)).toEqual(["liteshop_cart_v3", "liteshop_cart_v3"]);
+    expect(getCart().count).toBe(5);
   });
 
   it("浏览器拒绝写入存储后，本页后续加购与移除继续使用内存", async () => {
@@ -46,10 +64,10 @@ describe("购物车", () => {
       getItem: () => null,
       setItem: () => { throw new Error("storage unavailable"); },
     });
-    getCart().add(item, 1);
-    getCart().add(item, 2);
+    await getCart().add(item, 1);
+    await getCart().add(item, 2);
     expect(getCart().count).toBe(3);
-    getCart().remove(item.skuId);
+    await getCart().remove(item.skuId);
     expect(getCart().items).toEqual([]);
   });
 });

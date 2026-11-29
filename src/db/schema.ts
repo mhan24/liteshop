@@ -105,6 +105,7 @@ export const skus = pgTable("skus", {
   priceCents: bigint("price_cents", { mode: "number" }).notNull(),
   status: text("status", { enum: ["on", "off"] }).notNull().default("on"),
   fulfillmentType: text("fulfillment_type", { enum: ["auto", "manual"] }).notNull(),
+  editVersion: integer("edit_version").notNull().default(1),
   manualStock: integer("manual_stock").notNull().default(0),
   inputFields: jsonb("input_fields").notNull().$type<string[]>().default([]),
 }, (t) => [
@@ -218,6 +219,8 @@ export const payments = pgTable(
       .references(() => orders.id, { onDelete: "cascade" }),
     /** 网关标识：litepay | mock */
     channel: text("channel", { enum: ["litepay", "mock"] }).notNull(),
+    /** LitePay 按建单时的密钥签回调；主动撤销仍使用网关当前凭据。 */
+    callbackTokenEnc: text("callback_token_enc"),
     /** 网关交易号（trade_id）；创建响应丢失时为 null */
     providerRef: text("provider_ref"),
     status: text("status", {

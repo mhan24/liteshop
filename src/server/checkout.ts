@@ -10,7 +10,7 @@ import { hashQueryPassword, queryPasswordFromBytes } from "@/lib/query-password"
 import { assignOrderOwner } from "./buyers";
 import { reserveStock } from "./inventory";
 import { notifyLowStockCrossings } from "./notify";
-import { activePaymentUrl } from "./order-query";
+import { activePaymentUrl, paymentLinkFields } from "./order-query";
 import { OrderError } from "./order-state";
 import { getActiveGateway } from "./payments";
 import { startPaymentAttempt } from "./payments/attempt";
@@ -37,7 +37,6 @@ export interface CreateOrderResult {
   totalCents: number;
   status: string;
   paymentUrl: string | null;
-  reconciling: boolean;
 }
 
 function normalizeItems(items: CheckoutItemInput[]) {
@@ -115,10 +114,12 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
 
   const place = () => db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${checkoutKeyHash}, 0))`);
-    const [existing] = await tx.select().from(orders).where(eq(orders.checkoutKeyHash, checkoutKeyHash));
+    const [existing] = await tx.select({ order: orders, payment: paymentLinkFields }).from(orders)
+      .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true)))
+      .where(eq(orders.checkoutKeyHash, checkoutKeyHash));
     if (existing) {
-      if (existing.checkoutFingerprint !== fingerprint) throw new OrderError("CHECKOUT_CONFLICT", "此结算凭据已用于另一笔请求");
-      return { order: existing, replay: true, subject: "" };
+      if (existing.order.checkoutFingerprint !== fingerprint) throw new OrderError("CHECKOUT_CONFLICT", "此结算凭据已用于另一笔请求");
+      return { ...existing, replay: true as const };
     }
     if (!gateway) throw new OrderError("NO_PAYMENT_CHANNEL", "收款通道暂不可用，请稍后再试或联系客服");
     const lines = await readLines(tx, items);
@@ -132,7 +133,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
     if (memberId !== undefined) await assignOrderOwner(tx, order!.id, memberId);
     await reserveStock(tx, order!.id, lines);
     await notifyLowStockCrossings(tx, lines, config.lowStockThreshold);
-    return { order: order!, replay: false, subject: lines.map((line) => line.productName).join(" + ") };
+    return { order: order!, replay: false as const, subject: lines.map((line) => line.productName).join(" + ") };
   });
   let result: Awaited<ReturnType<typeof place>> | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -150,8 +151,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
   let status: string = order.status;
   let paymentUrl: string | null = null;
   if (result.replay) {
-    const [current] = await db.select().from(payments).where(and(eq(payments.orderId, order.id), eq(payments.isCurrent, true)));
-    paymentUrl = await activePaymentUrl(order, current);
+    paymentUrl = await activePaymentUrl(order, result.payment);
   } else {
     const outcome = await startPaymentAttempt({
       gateway, siteUrl, orderId: order.id, orderNo: order.orderNo, amountCents: order.totalCents, subject: result.subject,
@@ -164,5 +164,5 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
       paymentUrl = outcome.payment.paymentUrl;
     }
   }
-  return { orderNo: order.orderNo, queryPassword, totalCents: order.totalCents, status, paymentUrl, reconciling: status === "reconciling" };
+  return { orderNo: order.orderNo, queryPassword, totalCents: order.totalCents, status, paymentUrl };
 }

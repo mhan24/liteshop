@@ -1,0 +1,53 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { chromium } from "playwright-core";
+import { checkBuyerFlows } from "./buyer.mjs";
+
+const base = `http://127.0.0.1:${process.env.PORT}`;
+const admin = `${base}${process.env.ADMIN_PATH}`;
+const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || undefined });
+try {
+  const page = await browser.newPage();
+  await page.goto(`${admin}/login`);
+  await page.locator('[name="username"]').fill(process.env.ADMIN_USER);
+  await page.locator('[name="password"]').fill(process.env.ADMIN_PASSWORD);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.waitForURL(admin);
+
+  await page.goto(`${admin}/cards`);
+  const batch = page.locator('form').filter({ has: page.locator('[name="content"]') });
+  const content = batch.locator('[name="content"]');
+  const lines = `${randomUUID()}\n${randomUUID()}`;
+  await batch.locator('[name="label"]').fill("  ");
+  await content.fill(lines);
+  await batch.getByRole("button").click();
+  await batch.getByText("请选择规格、填写批次名称，并粘贴卡密（每行一条）").waitFor();
+  assert.equal(await content.inputValue(), lines, "失败后保留整批卡密");
+  await batch.locator('[name="label"]').fill("回归批次");
+  await batch.getByRole("button").click();
+  await batch.getByText(/已导入 2 条/).waitFor();
+  assert.equal(await content.inputValue(), "", "成功后清空已导入的卡密");
+
+  await page.goto(`${admin}/settings`);
+  const smtp = page.locator("form").filter({ has: page.locator('[name="smtpHost"]') });
+  const host = smtp.locator('[name="smtpHost"]');
+  await host.fill("mail.example.test");
+  await smtp.locator('[name="smtpPass"]').fill("test-mail-password");
+  await smtp.getByRole("button").click();
+  await smtp.getByText("邮件设置已保存").waitFor();
+  assert.equal(await host.inputValue(), "mail.example.test");
+  assert.equal(await smtp.locator('[name="smtpPass"]').inputValue(), "");
+  assert.match(await smtp.locator('[name="smtpPass"]').getAttribute("placeholder"), /已保存/);
+
+  await page.goto(`${base}/account`);
+  const login = page.locator('form').filter({ has: page.locator('[name="password"]') });
+  await login.locator('[name="email"]').fill("absent@example.test");
+  await login.locator('[name="password"]').fill("test-password");
+  await login.getByRole("button").click();
+  await login.getByText("邮箱或密码有误。").waitFor();
+  assert.equal(await login.locator('[name="email"]').inputValue(), "absent@example.test");
+  await page.close();
+  await checkBuyerFlows(browser, base);
+} finally {
+  await browser.close();
+}

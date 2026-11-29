@@ -81,6 +81,8 @@ services:
   worker:
     image: liteshop:latest
     restart: unless-stopped
+    # 让当前轮的网关撤销和通知完成并写回，再结束进程。
+    stop_grace_period: 90s
     env_file: .env
     environment:
       DATABASE_URL: postgres://liteshop@db:5432/liteshop_v3

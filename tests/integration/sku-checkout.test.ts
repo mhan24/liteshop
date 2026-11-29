@@ -73,9 +73,9 @@ describe("SKU 结算与分行履约", () => {
   it("关单外部请求期间先确认的付款优先，随后返回的取消响应不会退回已售库存", async () => {
     const { skuId } = await seedAutoProduct("close-race", 1);
     const { orderNo } = await createOrder({ checkoutKey: crypto.randomUUID(), email: "race@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
-    vi.spyOn(mockAdapter, "cancelPayment").mockImplementationOnce(async () => {
+    vi.spyOn(mockAdapter, "cancelPayment").mockImplementationOnce(async (_gateway, providerRef) => {
       await payOrderWithMock(orderNo);
-      return { ok: true, message: "success" };
+      return { ok: true, providerRef, message: "success" };
     });
     await adminCloseOrder(orderNo, "staff");
     expect((await db.select().from(orders))[0]).toMatchObject({ status: "completed", cancelRequestedAt: null });
@@ -95,9 +95,9 @@ describe("SKU 结算与分行履约", () => {
     }
     let elapsed = 0;
     vi.spyOn(performance, "now").mockImplementation(() => elapsed);
-    const cancel = vi.spyOn(mockAdapter, "cancelPayment").mockImplementation(async (_gateway, _tradeId, orderNo) => {
+    const cancel = vi.spyOn(mockAdapter, "cancelPayment").mockImplementation(async (_gateway, providerRef, orderNo) => {
       elapsed += 15_000;
-      return { ok: orderNo === numbers[4], message: "test" };
+      return orderNo === numbers[4] ? { ok: true, providerRef, message: "success" } : { ok: false, message: "timeout" };
     });
     expect((await sweepExpired()).closedOrders).toEqual([]);
     expect(cancel).toHaveBeenCalledTimes(4);
@@ -105,10 +105,26 @@ describe("SKU 结算与分行履约", () => {
     expect(cancel).toHaveBeenCalledTimes(5);
   });
 
+  it("建单响应丢失时，以 LitePay 撤销回执补全交易号并关单", async () => {
+    const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("cancel-by-number", 1, 1);
+    await db.update(payments).set({ providerRef: null }).where(eq(payments.id, payment.id));
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+      status_code: 200, message: "success", data: { order_id: order.orderNo, trade_id: payment.providerRef },
+    }));
+    try {
+      expect((await adminCloseOrder(order.orderNo, "staff")).ok).toBe(true);
+      expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({ order_id: order.orderNo });
+      expect((await db.select().from(payments))[0]).toMatchObject({ providerRef: payment.providerRef, status: "expired" });
+      expect((await db.select().from(cards))[0]?.status).toBe("available");
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   it("网关撤销结果不明时继续占卡，worker 恢复后只在网关确认时释放", async () => {
-    const { order } = await lipayTestHelpers.prepareLitepayOrder("cancel-retry", 1, 1);
+    const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("cancel-retry", 1, 1);
     const cancel = vi.spyOn(litepayAdapter, "cancelPayment").mockRejectedValueOnce(new Error("timeout"))
-      .mockResolvedValueOnce({ ok: true, message: "success" });
+      .mockResolvedValueOnce({ ok: true, providerRef: payment.providerRef, message: "success" });
     await adminCloseOrder(order.orderNo, "staff");
     expect((await db.select().from(orders))[0]).toMatchObject({ status: "reconciling", cancelRequestedAt: expect.any(Date) });
     expect((await db.select().from(cards))[0]!.status).toBe("reserved");

@@ -45,6 +45,7 @@ export function AdminForm<S extends { ok: boolean; message: string }>({
   return (
     <form
       action={formAction}
+      onReset={(event) => { if (state && !state.ok) event.preventDefault(); }}
       onSubmit={(e) => {
         if (confirmText && !window.confirm(confirmText)) e.preventDefault();
       }}

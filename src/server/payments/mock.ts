@@ -1,4 +1,4 @@
-import { hmacHex, parseJsonObject, safeEqualHex, sha256Hex } from "@/lib/litepay-sign";
+import { hmacHex, safeEqualHex, sha256Hex } from "@/lib/litepay-sign";
 import { minorToNumber } from "@/lib/money";
 import type {
   CreateOutcome,
@@ -54,16 +54,13 @@ export const mockAdapter: PaymentAdapter = {
     };
   },
 
-  async cancelPayment() {
-    return { ok: true, message: "模拟交易已关闭" };
+  async cancelPayment(_gateway, providerRef) {
+    return { ok: true, providerRef, message: "模拟交易已关闭" };
   },
 
-  verifyNotify(_gateway: GatewayRuntime, rawBody: string): NotifyVerification {
-    const parsed = parseJsonObject(rawBody);
-    if (!parsed.ok) return { ok: false, error: parsed.error };
-    const body = parsed.value;
+  verifyNotify(token, body): NotifyVerification {
     const { signature, ...rest } = body as Record<string, unknown> & { signature?: unknown };
-    const expected = hmacHex(MOCK_TOKEN, sha256Hex(JSON.stringify(rest)));
+    const expected = hmacHex(token, sha256Hex(JSON.stringify(rest)));
     if (typeof signature !== "string" || !safeEqualHex(expected, signature)) {
       return { ok: false, error: "签名校验失败" };
     }

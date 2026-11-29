@@ -51,7 +51,7 @@ export default async function AdminProductsPage() {
           <ProductFields product={product} categories={categories} />
         </AdminForm>
         {product.skus.map((sku) => <AdminForm key={sku.id} csrf={csrf} action={saveSkuAction} submitLabel="保存规格" variant="outline">
-          <input type="hidden" name="productId" value={product.id} /><SkuFields sku={sku} />
+          <input type="hidden" name="productId" value={product.id} /><SkuFields key={sku.editVersion} sku={sku} />
         </AdminForm>)}
         <details className="desk-disclosure"><summary>添加规格</summary><AdminForm csrf={csrf} action={saveSkuAction} submitLabel="添加规格" variant="outline">
           <input type="hidden" name="productId" value={product.id} /><SkuFields />

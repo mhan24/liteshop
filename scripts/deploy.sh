@@ -107,55 +107,7 @@ run_remote "docker pull -q $IMAGE"
 
 # ---- 4. 备份与切换 ----
 echo "▶ 部署前备份并等待新版本健康"
-remote_script "$REMOTE_DIR" "$STAGE" "$REPO" "$SHA" "$ENV_BEFORE" <<'REMOTE'
-set -eu
-cd "$1"
-stage=$2 repo=$3 sha=$4 env_before=$5
-exec 9>.deploy.lock
-flock -n 9 || { echo "另一项部署正在切换，请稍后重试" >&2; exit 1; }
-test "$env_before" = "$(sha256sum .env | cut -d' ' -f1)"
-
-# 在发布新 revision 之前始终保留上次验证通过的版本，失败后重试也能回滚。
-if [ -s DEPLOYED_REVISION ]; then
-  good=$(cat DEPLOYED_REVISION)
-  if [ "$good" != "$sha" ]; then docker tag "$repo:$good" liteshop:previous; fi
-elif ! docker image inspect liteshop:previous >/dev/null 2>&1; then
-  current=$(docker compose ps -q app)
-  if [ -n "$current" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$current")" = healthy ]; then
-    docker tag "$(docker inspect -f '{{.Image}}' "$current")" liteshop:previous
-  fi
-fi
-
-mkdir -p backups
-tmp=$(mktemp "backups/pre-deploy-$(date +%Y%m%d-%H%M%S).XXXXXX")
-trap 'rm -f "$tmp"' EXIT
-docker compose exec -T db sh -ec 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F c' > "$tmp"
-docker compose exec -T db pg_restore --file=/dev/null < "$tmp"
-ln "$tmp" "$tmp.dump"
-echo "  $tmp.dump"
-suffix=${tmp#backups/pre-deploy-}
-cp docker-compose.yml "backups/docker-compose.yml.pre-$suffix"
-cp Caddyfile "backups/Caddyfile.pre-$suffix"
-
-for service in backup offsite; do
-  if [ -f "ops/$service.sh" ] && [ -f "$stage/ops/$service.sh" ] && ! cmp -s "ops/$service.sh" "$stage/ops/$service.sh"; then
-    docker compose ps -q "$service" > "$stage/$service.old"
-  fi
-done
-echo "$stage" > .deploy-attempt
-docker tag "$repo:$sha" liteshop:latest
-mkdir -p ops
-cp -R "$stage/ops/." ops/
-cp "$stage/docker-compose.yml" "$stage/Caddyfile" .
-docker compose up -d --no-build --remove-orphans --wait --wait-timeout 180
-docker compose exec -T caddy caddy reload --config - --adapter caddyfile < Caddyfile
-# Compose 看不到绑定目录中文件的变化。仅重启仍为旧实例的脚本服务。
-for service in backup offsite; do
-  if [ -s "$stage/$service.old" ] && [ "$(cat "$stage/$service.old")" = "$(docker compose ps -q "$service")" ]; then
-    docker compose restart "$service"
-  fi
-done
-REMOTE
+remote_script "$REMOTE_DIR" "$STAGE" "$REPO" "$SHA" "$ENV_BEFORE" < scripts/switch-release.sh
 
 # ---- 5. 外部验收和确认 ----
 echo "▶ 从部署端验证 $SITE_URL"

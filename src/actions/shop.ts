@@ -52,7 +52,6 @@ export interface CheckoutSuccess {
   queryPassword: string;
   totalDisplay: string;
   paymentUrl: string | null;
-  reconciling: boolean;
 }
 
 export type CheckoutResult = ActionResult<CheckoutSuccess> & { refreshQuote?: boolean };
@@ -104,7 +103,9 @@ export async function checkoutAction(
     const closed = result.status === "closed";
     let message = "订单已创建，请先保存查单密码";
     if (closed) message = "订单已关闭，请保存查单密码以便核对";
-    else if (result.reconciling) message = "订单已保留，等待核实";
+    else if (result.status === "reconciling") message = "订单正在核实，请勿重复付款";
+    else if (result.status === "pending" && !result.paymentUrl) message = "订单待付款，请查看订单状态以获取付款链接";
+    else if (result.status === "paid" || result.status === "completed") message = "订单已付款，请保存查单密码";
     return {
       ok: true,
       message,
@@ -114,7 +115,6 @@ export async function checkoutAction(
         queryPassword: result.queryPassword,
         totalDisplay: formatMoney(result.totalCents),
         paymentUrl: result.paymentUrl,
-        reconciling: result.reconciling,
       },
     };
   } catch (err) {
@@ -130,10 +130,7 @@ export interface QuerySuccess {
   totalDisplay: string;
 }
 
-export async function queryOrderAction(
-  _prev: ActionResult<QuerySuccess> | null,
-  formData: FormData
-): Promise<ActionResult<QuerySuccess>> {
+export async function queryOrderAction(formData: FormData): Promise<ActionResult<QuerySuccess>> {
   const ip = await clientIp();
   const ipLimit = rateLimit(`query-ip:${ip}`, 60, 10 * 60_000);
   if (!ipLimit.ok) return { ok: false, message: `查询过于频繁，请 ${ipLimit.retryAfterSeconds} 秒后重试` };

@@ -2,8 +2,9 @@ import { errorCategory } from "@/lib/error-category";
 import { and, eq, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, payments, notifyLogs, auditLogs } from "@/db/schema";
+import { encryptSecret } from "@/lib/secret-box";
 import { sha256Hex } from "@/lib/litepay-sign";
-import type { Tx } from "../db-tx";
+import { isUniqueViolation, type Tx } from "../db-tx";
 import { releaseStock } from "../inventory";
 import { assertTransition } from "../order-state";
 import { notifyReconciling } from "../notify";
@@ -63,7 +64,8 @@ export async function startPaymentAttempt(input: {
       return { kind: "inactive" as const, status: order.status, message: "付款链接暂不可用，请查看订单状态" };
     }
     const gateway = input.gateway;
-    if (!gateway) return { kind: "inactive" as const, status: order.status, message: "支付网关未配置或已停用" };
+    if (!gateway || !gateway.runtime.token?.trim())
+      return { kind: "inactive" as const, status: order.status, message: "支付网关未配置或已停用" };
     const superseded = await tx
       .update(payments)
       .set({ isCurrent: false, status: "expired", updatedAt: new Date() })
@@ -74,6 +76,7 @@ export async function startPaymentAttempt(input: {
       .values({
         orderId: input.orderId,
         channel: gateway.type,
+        callbackTokenEnc: gateway.type === "litepay" ? encryptSecret(gateway.runtime.token) : null,
         status: "pending",
         isCurrent: true,
         amountCents: input.amountCents,
@@ -86,7 +89,7 @@ export async function startPaymentAttempt(input: {
   const adapter = getAdapter(gateway.type);
   // 旧交易通知网关撤销（best-effort）；若买家仍向旧交易付款，回调会记为 late 人工核对
   for (const o of attempt.superseded) {
-    if (o.providerRef) cancelAtGateway(o.channel, o.providerRef, "supersede");
+    if (o.providerRef) cancelAtGateway(o.channel, o.providerRef, input.orderNo, "supersede");
   }
 
   let outcome: CreateOutcome;
@@ -140,7 +143,7 @@ export async function startPaymentAttempt(input: {
       });
       if (state.status !== "pending" || !state.current) {
         if (created.providerRef && (state.status === "closed" || !state.current)) {
-          cancelAtGateway(gateway.type, created.providerRef, "closed-during-create");
+          cancelAtGateway(gateway.type, created.providerRef, input.orderNo, "closed-during-create");
         }
         return { kind: "inactive", status: state.status, message: "订单状态已更新，请查看订单" };
       }
@@ -155,16 +158,14 @@ export async function startPaymentAttempt(input: {
     const status = await db.transaction(async (tx) => {
       const order = await lockOrderByNo(tx, input.orderNo);
       if (!order || (order.status !== "pending" && order.status !== "reconciling")) return order?.status ?? "closed";
-      const recorded = await tx.update(payments)
-        .set({ providerRef: outcome.providerRef, updatedAt: new Date() })
-        .where(and(eq(payments.id, attempt.paymentId), eq(payments.isCurrent, true), eq(payments.status, "pending"),
-          or(isNull(payments.providerRef), eq(payments.providerRef, outcome.providerRef))))
-        .returning({ id: payments.id });
-      if (!recorded.length) return order.status;
+      if (!await bindClosingTrade(tx, attempt.paymentId, outcome.providerRef)) {
+        if (order.status === "pending") await markReconcilingInTx(tx, order, "网关关单交易号与支付记录不符");
+        return "reconciling";
+      }
       await closePendingInTx(tx, order);
       return "closed";
     });
-    return { kind: "inactive", status, message: outcome.message };
+    return { kind: "inactive", status, message: status === "reconciling" ? "收银台结果待核实，请勿重复付款" : outcome.message };
   }
 
   return finishUnsuccessfulAttempt(input.orderNo, attempt.paymentId, outcome);
@@ -197,13 +198,28 @@ async function finishUnsuccessfulAttempt(orderNo: string, paymentId: number,
 }
 
 /** 通知网关撤销未到账交易（best-effort，不阻塞调用方） */
-export function cancelAtGateway(channel: GatewayType, providerRef: string, tag: string): void {
+function cancelAtGateway(channel: GatewayType, providerRef: string, orderNo: string, tag: string): void {
   const adapter = getAdapter(channel);
-  if (!adapter.cancelPayment) return;
   void getGatewayByType(channel)
-    .then((gateway) => adapter.cancelPayment!(gateway, providerRef))
+    .then((gateway) => adapter.cancelPayment(gateway, providerRef, orderNo))
     .then((r) => console.log(`[cancel:${tag}] ${channel} ok=${r.ok}`))
     .catch((err) => console.warn(`[cancel:${tag}] ${channel} failed`, errorCategory(err)));
+}
+
+// A different order may have claimed the same trade while the gateway request was in flight.
+async function bindClosingTrade(tx: Tx, paymentId: number, providerRef: string): Promise<boolean> {
+  try {
+    return await tx.transaction(async (savepoint) => {
+      const [record] = await savepoint.update(payments).set({ providerRef, updatedAt: new Date() })
+        .where(and(eq(payments.id, paymentId), eq(payments.isCurrent, true), eq(payments.status, "pending"),
+          or(isNull(payments.providerRef), eq(payments.providerRef, providerRef))))
+        .returning({ id: payments.id });
+      return Boolean(record);
+    });
+  } catch (error) {
+    if (isUniqueViolation(error, "payments_channel_ref_uq")) return false;
+    throw error;
+  }
 }
 
 // The caller holds the order lock and has confirmation from the gateway or an operator.
@@ -224,18 +240,24 @@ export async function queueCancellation(tx: Tx, orderId: string) {
 
 // A process exit on either side of the external call leaves a durable, idempotent request for the worker.
 export async function syncCancellation(orderNo: string) {
-  const [pending] = await db.select({ order: orders, payment: payments }).from(orders)
+  const [pending] = await db.select({
+    order: { status: orders.status, cancelRequestedAt: orders.cancelRequestedAt },
+    payment: { id: payments.id, channel: payments.channel, status: payments.status, providerRef: payments.providerRef },
+  }).from(orders)
     .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true)))
     .where(eq(orders.orderNo, orderNo));
   if (!pending || !pending.order.cancelRequestedAt || pending.order.status !== "reconciling") return pending?.order.status;
   // No attempt means no process obtained permission to contact the gateway before cancellation took the order lock.
   const payment = pending.payment;
   let confirmed = true;
+  let closedTrade: string | null = null;
   if (payment && payment.status !== "failed") {
     const adapter = getAdapter(payment.channel);
     try {
       const gateway = await getGatewayByType(payment.channel);
-      confirmed = Boolean((await adapter.cancelPayment?.(gateway, payment.providerRef, orderNo))?.ok);
+      const receipt = await adapter.cancelPayment(gateway, payment.providerRef, orderNo);
+      confirmed = receipt.ok;
+      if (receipt.ok) closedTrade = receipt.providerRef;
     } catch {
       confirmed = false;
     }
@@ -243,6 +265,9 @@ export async function syncCancellation(orderNo: string) {
   return db.transaction(async (tx) => {
     const order = await lockOrderByNo(tx, orderNo);
     if (!order?.cancelRequestedAt || order.status !== "reconciling") return order?.status;
+    if (confirmed && closedTrade && payment && payment.providerRef !== closedTrade) {
+      confirmed = await bindClosingTrade(tx, payment.id, closedTrade);
+    }
     if (confirmed) {
       await closePendingInTx(tx, order);
       return "closed" as const;

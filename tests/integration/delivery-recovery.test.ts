@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { cards, deliveries, orders, payments } from "@/db/schema";
-import { adminCloseOrder, createOrder, handlePaymentWebhook, resumePayment, retryDelivery } from "@/server/orders";
+import { adminCloseOrder, createOrder, handlePaymentWebhook, resumePayment, retryDelivery, sweepExpired } from "@/server/orders";
 import { buildMockNotifyBody, mockAdapter } from "@/server/payments/mock";
 import { orderWithPayment, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
@@ -66,7 +66,7 @@ describe("发卡恢复与支付尝试", () => {
     const { skuId } = await seedAutoProduct("ex1", 1);
     vi.spyOn(mockAdapter, "createPayment").mockRejectedValueOnce(new Error("boom"));
     const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
-    expect(r.reconciling).toBe(true);
+    expect(r.status).toBe("reconciling");
     const order = await orderRow(r.orderNo);
     expect(order.status).toBe("reconciling");
     // 卡密保留（网关可能已建单）
@@ -116,7 +116,7 @@ describe("发卡恢复与支付尝试", () => {
       } };
     });
     const result = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
-    expect(result).toMatchObject({ status: "completed", reconciling: false, paymentUrl: null });
+    expect(result).toMatchObject({ status: "completed", paymentUrl: null });
     expect(result.queryPassword).toBeTruthy();
     const { payment, order } = await orderWithPayment(result.orderNo);
     expect(payment).toMatchObject({ status: "confirmed", providerRef: "early-ref" });
@@ -133,6 +133,60 @@ describe("发卡恢复与支付尝试", () => {
     const { payment } = await orderWithPayment(result.orderNo);
     expect(payment).toMatchObject({ status: "expired", providerRef: "closed-ref" });
     expect((await db.select().from(cards))[0]!.status).toBe("available");
+  });
+
+  it("建单和撤销回执的交易号冲突时保留库存，随后按已知交易号重新撤销", async () => {
+    const { skuId } = await seedAutoProduct("cancel-ref-race", 1);
+    const creating = Promise.withResolvers<string>();
+    const cancelled = Promise.withResolvers<void>();
+    const finishCreate = Promise.withResolvers<void>();
+    const finishCancel = Promise.withResolvers<void>();
+    const create = mockAdapter.createPayment.bind(mockAdapter);
+    vi.spyOn(mockAdapter, "createPayment").mockImplementationOnce(async (gateway, input) => {
+      creating.resolve(input.orderNo);
+      await finishCreate.promise;
+      return create(gateway, input);
+    });
+    const cancel = vi.spyOn(mockAdapter, "cancelPayment").mockImplementationOnce(async () => {
+      cancelled.resolve();
+      await finishCancel.promise;
+      return { ok: true, providerRef: "another-trade", message: "success" };
+    });
+    const placing = createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    const orderNo = await creating.promise;
+    const closing = adminCloseOrder(orderNo, "staff");
+    try {
+      await cancelled.promise;
+      finishCreate.resolve();
+      expect(await placing).toMatchObject({ status: "reconciling", paymentUrl: null });
+    } finally {
+      finishCreate.resolve();
+      finishCancel.resolve();
+      await closing;
+    }
+    const { order, payment } = await orderWithPayment(orderNo);
+    expect(order.status).toBe("reconciling");
+    expect(payment.providerRef).toMatch(/^mock_/);
+    expect((await db.select().from(cards))[0]?.status).toBe("reserved");
+    expect((await sweepExpired()).closedOrders).toEqual([orderNo]);
+    expect(cancel.mock.calls.map((args) => args[1])).toEqual([null, payment.providerRef]);
+  });
+
+  it("交易号已属于另一订单时，已关闭回执转入对账并保留库存", async () => {
+    const { skuId } = await seedAutoProduct("closed-trade-collision", 2);
+    const place = () => createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    const first = await place();
+    const previous = await orderWithPayment(first.orderNo);
+    vi.spyOn(mockAdapter, "createPayment").mockResolvedValueOnce({
+      kind: "closed", providerRef: previous.payment.providerRef!, message: "网关报告原交易已关闭",
+    });
+    const result = await place();
+    expect(result).toMatchObject({ status: "reconciling", paymentUrl: null });
+    expect((await orderWithPayment(result.orderNo)).payment).toMatchObject({ status: "pending", providerRef: null });
+    expect((await orderWithPayment(first.orderNo)).order.status).toBe("pending");
+    expect((await db.select().from(cards)).map((card) => card.status)).toEqual(["reserved", "reserved"]);
   });
 
   it("建单响应丢失（providerRef 为空）时验签回调可认领当前尝试并发卡", async () => {

@@ -27,27 +27,23 @@ export function statusMeta(status: string) {
 
 /** 订单查询表单 + 结果（订单号 + 邮箱 + 查单密码三因子） */
 export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
-  const [email, setEmail] = useState("");
+  const [cfToken, setCfToken] = useState("");
+  const [verifyKey, setVerifyKey] = useState(0);
   const [state, formAction, pending] = useActionState(
-    async (prev: Awaited<ReturnType<typeof queryOrderAction>> | null, form: FormData) => {
-      const result = await queryOrderAction(prev, form);
-      setEmail(result.ok ? String(form.get("email") ?? "") : "");
-      return result;
+    async (_previous: (Awaited<ReturnType<typeof queryOrderAction>> & { email: string }) | null, form: FormData) => {
+      const email = String(form.get("email") ?? "");
+      try {
+        return { ...await queryOrderAction(form), email };
+      } catch {
+        return { ok: false, message: "未收到查单结果，请重新查询。", email };
+      } finally {
+        // 每次请求都可能已消费 token，包括成功查单和回执丢失。
+        setCfToken("");
+        setVerifyKey((key) => key + 1);
+      }
     },
     null
   );
-  const [cfToken, setCfToken] = useState("");
-  const [verifyKey, setVerifyKey] = useState(0);
-
-  // 查询失败后 token 已被消费：清空并重挂 widget（渲染期调整模式）
-  const [lastState, setLastState] = useState(state);
-  if (state !== lastState) {
-    setLastState(state);
-    if (state && !state.ok) {
-      setCfToken("");
-      setVerifyKey((k) => k + 1);
-    }
-  }
 
   return (
     <div className="space-y-8">
@@ -60,7 +56,8 @@ export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
             </Link>
           </nav>
         </CounterHeader>
-        <form action={formAction} className="counter-stub counter-form-fields">
+        <form action={formAction} className="counter-stub counter-form-fields"
+          onReset={(event) => { if (state && !state.ok) event.preventDefault(); }}>
           <div className="space-y-1.5">
             <Label htmlFor="q-orderNo">订单号</Label>
             <Input
@@ -122,7 +119,7 @@ export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
         </form>
       </div>
 
-      {state?.ok && state.data ? <QueryResult data={state.data} guestEmail={email} /> : null}
+      {state?.ok && state.data ? <QueryResult data={state.data} guestEmail={state.email} /> : null}
     </div>
   );
 }

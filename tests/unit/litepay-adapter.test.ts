@@ -154,7 +154,7 @@ describe("LitePay 建单", () => {
 
 describe("LitePay 回调验签", () => {
   function signed(payload: Record<string, unknown>) {
-    return JSON.stringify({ ...payload, signature: litepaySign(payload, "tok_123") });
+    return { ...payload, signature: litepaySign(payload, "tok_123") };
   }
 
   it("签名正确时解出订单号、交易号与金额", () => {
@@ -167,7 +167,7 @@ describe("LitePay 回调验签", () => {
       block_transaction_id: "999",
       status: 2,
     });
-    const result = litepayAdapter.verifyNotify(gateway, body);
+    const result = litepayAdapter.verifyNotify("tok_123", body);
     expect(result.ok).toBe(true);
     expect(result.payload).toMatchObject({
       providerRef: "T1",
@@ -179,27 +179,27 @@ describe("LitePay 回调验签", () => {
 
   it("签名不符或缺签一律拒绝", () => {
     const body = signed({ trade_id: "T1", order_id: "LS1", amount: 1, status: 2 });
-    const tampered = JSON.stringify({ ...JSON.parse(body), amount: 100 });
-    expect(litepayAdapter.verifyNotify(gateway, tampered).ok).toBe(false);
+    const tampered = { ...body, amount: 100 };
+    expect(litepayAdapter.verifyNotify("tok_123", tampered).ok).toBe(false);
     expect(
-      litepayAdapter.verifyNotify(gateway, JSON.stringify({ trade_id: "T1", order_id: "LS1" })).ok
+      litepayAdapter.verifyNotify("tok_123", { trade_id: "T1", order_id: "LS1" }).ok
     ).toBe(false);
   });
 
   it("忽略未知结构化扩展，不接受非标量业务字段或空白令牌", () => {
     const valid = { trade_id: "T1", order_id: "LS1", amount: 12.34, actual_amount: 12.34, status: 2 };
-    const body = JSON.stringify({ ...JSON.parse(signed(valid)), extension: { note: "extra" } });
-    expect(litepayAdapter.verifyNotify(gateway, body).ok).toBe(true);
+    const body = { ...signed(valid), extension: { note: "extra" } };
+    expect(litepayAdapter.verifyNotify("tok_123", body).ok).toBe(true);
     for (const key of ["trade_id", "order_id", "amount", "actual_amount", "status"]) {
-      expect(litepayAdapter.verifyNotify(gateway, signed({ ...valid, [key]: ["2"] })).ok).toBe(false);
+      expect(litepayAdapter.verifyNotify("tok_123", signed({ ...valid, [key]: ["2"] })).ok).toBe(false);
     }
     const whitespace = { ...valid, signature: litepaySign(valid, "  ") };
-    expect(litepayAdapter.verifyNotify({ ...gateway, token: "  " }, JSON.stringify(whitespace)).ok).toBe(false);
+    expect(litepayAdapter.verifyNotify("  ", whitespace).ok).toBe(false);
   });
 
   it("令牌缺失时无法验签", () => {
     const body = signed({ trade_id: "T1", order_id: "LS1", amount: 1, status: 2 });
-    expect(litepayAdapter.verifyNotify({ ...gateway, token: null }, body).ok).toBe(false);
+    expect(litepayAdapter.verifyNotify("", body).ok).toBe(false);
   });
 });
 

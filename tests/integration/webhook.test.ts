@@ -1,9 +1,14 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { cards, deliveries, notifyLogs, orders, payments } from "@/db/schema";
-import { createOrder, getOrderWithItems, handlePaymentWebhook, resumePayment } from "@/server/orders";
+import { adminCloseOrder, createOrder, getOrderWithItems, handlePaymentWebhook, resumePayment } from "@/server/orders";
 import { activePaymentUrl } from "@/server/order-query";
+import { litepaySign } from "@/lib/litepay-sign";
+import { encryptSecret, revealSecret } from "@/lib/secret-box";
+import * as gateways from "@/server/payments";
+import { getLitepayConfig, toGatewayRuntime } from "@/server/payments/litepay";
+import { updateConfig } from "@/server/settings";
 import { buildMockNotifyBody } from "@/server/payments/mock";
 import { lipayTestHelpers } from "./litepay-fixture";
 import { resetDb, seedAutoProduct } from "../helpers";
@@ -177,6 +182,55 @@ describe("LitePay 渠道回调", () => {
     expect(result.handled).toBe(true);
     expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("completed");
     expect(await db.select().from(deliveries).where(eq(deliveries.orderId, order.id))).toHaveLength(1);
+  });
+
+  it("轮换令牌后按每笔交易的建单密钥验签，两代订单和未知交易互不借用密钥", async () => {
+    await lipayTestHelpers.configureGateway();
+    const { skuId } = await seedAutoProduct("token-rotation", 3);
+    const nextKey = "test-rotated-gateway-token";
+    const active = vi.spyOn(gateways, "getActiveGateway").mockImplementation(async () => ({
+      type: "litepay", runtime: toGatewayRuntime(await getLitepayConfig()),
+    }));
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const body = JSON.parse(String(init!.body));
+      const { order_id, amount } = body;
+      const trade = "T-" + order_id;
+      if (String(url).endsWith("/cancel-transaction")) {
+        expect(body.signature).toBe(litepaySign(body, nextKey));
+        return Response.json({ status_code: 200, message: "success", data: { order_id, trade_id: trade } });
+      }
+      return Response.json({ status_code: 200, data: { order_id, trade_id: trade, status: 1, amount,
+        payment_url: `https://pay.test.local/pay/${trade}`, expiration_time: 180 } });
+    });
+    const place = () => createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    try {
+      const first = await place();
+      const expired = await place();
+      await updateConfig({ litepayTokenEnc: encryptSecret(nextKey) });
+      const second = await place();
+      const saved = await db.select().from(payments).orderBy(payments.id);
+      expect(saved.map((p) => revealSecret(p.callbackTokenEnc))).toEqual([lipayTestHelpers.token, lipayTestHelpers.token, nextKey]);
+      expect(saved.every((p) => p.callbackTokenEnc?.startsWith("enc:"))).toBe(true);
+      const notify = (orderNo: string, key: string) => handlePaymentWebhook("litepay", lipayTestHelpers.signedNotify({
+        orderNo, providerRef: "T-" + orderNo, amountCents: 100, status: 2,
+      }, key));
+      expect((await notify(first.orderNo, nextKey)).respond).toBe("fail");
+      expect((await notify(second.orderNo, lipayTestHelpers.token)).respond).toBe("fail");
+      expect((await notify("LS20260101000000AAAAAA", nextKey)).respond).toBe("fail");
+      expect(await db.select().from(notifyLogs)).toHaveLength(0);
+      expect(await db.select().from(deliveries)).toHaveLength(0);
+      // The callback may arrive before the trade reference is recorded, even after a key rotation.
+      await db.update(payments).set({ providerRef: null }).where(eq(payments.id, saved[0]!.id));
+      expect((await notify(first.orderNo, lipayTestHelpers.token)).handled).toBe(true);
+      expect((await notify(second.orderNo, nextKey)).handled).toBe(true);
+      expect(await db.select().from(deliveries)).toHaveLength(2);
+      // LitePay authenticates a new cancellation request with its current API token.
+      expect(await adminCloseOrder(expired.orderNo, "staff")).toMatchObject({ ok: true, message: expect.stringContaining("已关闭") });
+    } finally {
+      active.mockRestore();
+      request.mockRestore();
+    }
   });
 
   it("继续付款沿用网关交易和付款期限，过期后不再展示链接", async () => {

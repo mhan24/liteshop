@@ -109,26 +109,30 @@ export function CheckoutClient({
         return { ok: false, message: "未收到结算回执，请保留当前下单信息，再次提交以查询结果。" };
       }
       if (result.refreshQuote) setAttempt((n) => n + 1);
-      if (result.ok) {
-        try {
-          sessionStorage.removeItem(storageKey);
-        } catch {
-          /* 本页仍可完成结算。 */
-        }
-        pendingKey.current = { signature: "", key: "" };
-      }
       return result;
     },
     null
   );
 
   const receipt = state?.ok ? state.data : undefined;
-  const lastRemoved = useRef<string | null>(null);
+  const handledReceipt = useRef<string | null>(null);
   useEffect(() => {
-    if (receipt?.purchasedItems.length && lastRemoved.current !== receipt.orderNo) {
-      lastRemoved.current = receipt.orderNo;
-      removePurchased(receipt.purchasedItems);
+    if (!receipt || handledReceipt.current === receipt.orderNo) return;
+    handledReceipt.current = receipt.orderNo;
+    // 买家可能在响应返回前离开页面。仅在收据已展示并完成扣车后释放重试凭据。
+    const { signature, key } = pendingKey.current;
+    const purchasedItems = receipt.purchasedItems;
+    async function finish() {
+      if (purchasedItems.length) await removePurchased(purchasedItems);
+      const storageKey = `liteshop_checkout_${signature}`;
+      try {
+        if (sessionStorage.getItem(storageKey) === key) sessionStorage.removeItem(storageKey);
+      } catch {
+        /* 私密浏览只保留本组件中的凭据。 */
+      }
+      pendingKey.current = { signature: "", key: "" };
     }
+    void finish();
   }, [receipt, removePurchased]);
   const [cfToken, setCfToken] = useState("");
   const [verifyKey, setVerifyKey] = useState(0);
@@ -185,7 +189,6 @@ export function CheckoutClient({
             </a>
           ) : (
             <p className="text-sm text-muted">
-              {d.reconciling ? "订单正在核实，请勿重复付款。" : "当前无需继续付款。"}
               <Link className="underline" href={`/pay/${d.orderNo}`}>
                 查看订单状态
               </Link>

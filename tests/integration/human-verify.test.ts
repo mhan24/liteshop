@@ -119,7 +119,7 @@ describe("查单人机验证（queryOrderAction）", () => {
     fd.set("email", "buyer@test.dev");
     fd.set("password", "AAAAAAAA");
     const fetchMock = stubSiteverify(true);
-    const result = await queryOrderAction(null, fd);
+    const result = await queryOrderAction(fd);
     expect(result.ok).toBe(false);
     expect(result.message).toContain("人机验证");
     expect(fetchMock).not.toHaveBeenCalled();
@@ -133,7 +133,7 @@ describe("查单人机验证（queryOrderAction）", () => {
     fd.set("email", "buyer@test.dev");
     fd.set("password", "AAAAAAAA");
     fd.set("cfToken", "good-token");
-    const result = await queryOrderAction(null, fd);
+    const result = await queryOrderAction(fd);
     expect(result.ok).toBe(false);
     expect(result.message).toContain("订单不存在");
     expect(fetchMock).toHaveBeenCalledTimes(1);

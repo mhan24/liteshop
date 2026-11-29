@@ -64,10 +64,14 @@ export interface NotifyVerification {
   error?: string;
 }
 
+export type CancellationReceipt =
+  | { ok: true; providerRef: string | null; message: string }
+  | { ok: false; message: string };
+
 export interface PaymentAdapter {
   readonly type: GatewayType;
   createPayment(gateway: GatewayRuntime, input: CreatePaymentInput): Promise<CreateOutcome>;
-  verifyNotify(gateway: GatewayRuntime, rawBody: string): NotifyVerification;
+  verifyNotify(token: string, body: Record<string, unknown>): NotifyVerification;
   /** 网关确认交易已关闭才允许释放库存 */
-  cancelPayment?(gateway: GatewayRuntime, providerRef: string | null, orderNo?: string): Promise<{ ok: boolean; message: string }>;
+  cancelPayment(gateway: GatewayRuntime, providerRef: string | null, orderNo?: string): Promise<CancellationReceipt>;
 }

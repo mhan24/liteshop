@@ -87,8 +87,8 @@ export function AddToCart({ slug, name, skus }: { slug: string; name: string; sk
           type="button"
           disabled={!max}
           className="flex-1"
-          onClick={() => {
-            add(
+          onClick={async () => {
+            await add(
               {
                 skuId: sku.id,
                 skuName: sku.name,

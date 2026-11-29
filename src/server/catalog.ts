@@ -2,7 +2,7 @@ import { and, asc, eq, exists, inArray, ilike, or, sql, type SQL } from "drizzle
 import { db } from "@/db";
 import { cards, categories, products, skus } from "@/db/schema";
 
-export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "priceCents" | "status" | "fulfillmentType" | "inputFields"> & { stock: number };
+export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "priceCents" | "status" | "fulfillmentType" | "inputFields"> & { stock: number; editVersion?: number };
 
 export interface ProductView {
   id: number;
@@ -47,7 +47,7 @@ async function selectProducts(conditions: SQL[], includeUnlisted = false): Promi
     if (!sku) continue;
     const stock = sku.fulfillmentType === "manual" ? sku.manualStock : Number(cardCount ?? 0);
     view.skus.push({ id: sku.id, code: sku.code, name: sku.name, priceCents: sku.priceCents,
-      status: sku.status, fulfillmentType: sku.fulfillmentType, inputFields: sku.inputFields, stock });
+      status: sku.status, fulfillmentType: sku.fulfillmentType, inputFields: sku.inputFields, stock, ...(includeUnlisted && { editVersion: sku.editVersion }) });
     view.stock += stock;
     view.inStock ||= stock > 0;
     view.priceCents = view.skus.length === 1 ? sku.priceCents : Math.min(view.priceCents, sku.priceCents);

@@ -19,18 +19,25 @@ fi
 case "$KEEP_DAYS" in ''|*[!0-9]*) echo "OFFSITE_KEEP_DAYS 必须为正整数" >&2; exit 1;; esac
 [ "$KEEP_DAYS" -gt 0 ] || { echo "OFFSITE_KEEP_DAYS 必须为正整数" >&2; exit 1; }
 
-sync_once() {
-  # 只传完整的 .dump（.tmp 是正在写的文件）
-  rclone copy /backups offsite: --include "liteshop-*.dump" --max-age "${KEEP_DAYS}d" --immutable --stats-one-line -v || return 1
-  recent=$(rclone lsf offsite: --files-only --include "liteshop-*.dump" --max-age "${KEEP_DAYS}d") || return 1
-  if [ -z "$recent" ]; then
-    log "远端没有保留期内的备份，保留现有文件"
+sync_once() (
+  cd "${BACKUP_DIR:-/backups}" || return 1
+  recent=$(rclone lsf . --files-only --include "/liteshop-*.dump" --max-age "${KEEP_DAYS}d") || return 1
+  newest=$(printf '%s\n' "$recent" | LC_ALL=C sort | tail -n 1)
+  if [ -z "$newest" ] || [ ! -s "$newest" ]; then
+    log "本地没有保留期内的有效备份，保留远端现有文件"
     return 1
   fi
-  rclone delete offsite: --include "liteshop-*.dump" --min-age "${KEEP_DAYS}d" || return 1
-  newest=$(printf '%s\n' "$recent" | sort | tail -n 1)
-  log "同步完成，远端最新：$newest"
-}
+  expected=$(sha256sum "$newest") || return 1
+  rclone copy . offsite: --include "/liteshop-*.dump" --max-age "${KEEP_DAYS}d" --immutable --stats-one-line -v || return 1
+  actual=$(rclone hashsum SHA256 "offsite:$newest" --download) || return 1
+  if [ "$actual" != "$expected" ]; then
+    log "远端备份 $newest 校验失败，保留现有文件"
+    return 1
+  fi
+  # 传输跨过保留期限时，也保留刚核验的这一份。
+  rclone delete offsite: --filter "- /$newest" --filter "+ /liteshop-*.dump" --filter "- **" --min-age "${KEEP_DAYS}d" || return 1
+  log "同步完成，已核验：$newest"
+)
 
 if [ "${1:-}" = "--once" ]; then
   sync_once
