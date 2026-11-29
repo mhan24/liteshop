@@ -4,6 +4,8 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getProductBySlug } from "@/server/catalog";
 import { getSiteUrl } from "@/server/settings";
+import { CounterPage } from "@/components/shop/counter";
+import { BrandMark } from "@/components/ui/brand-mark";
 import { AddToCart } from "@/components/shop/add-to-cart";
 
 export const revalidate = 60;
@@ -53,70 +55,69 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   };
 
   return (
-    <article className="space-y-14">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonForScriptTag(jsonLd) }} />
-
-      <nav className="text-xs text-muted" aria-label="面包屑">
-        <Link href="/" className="hover:text-fg">
-          商品
-        </Link>
-        {product.categorySlug ? (
-          <>
-            <span className="px-1.5">/</span>
-            <Link href={`/?category=${product.categorySlug}`} className="hover:text-fg">
-              {product.categoryName}
-            </Link>
-          </>
-        ) : null}
-        <span className="px-1.5">/</span>
-        <span className="text-fg">{product.name}</span>
-      </nav>
-
-      <div className="grid gap-12 lg:grid-cols-[1.25fr_1fr]">
-        <section className="space-y-7">
-          <header className="space-y-4">
-            <h1 className="text-3xl font-semibold leading-[1.12] tracking-[-0.025em] sm:text-4xl">
-              {product.name}
-            </h1>
-            <p className="eyebrow">
-              {product.skus.length} 种规格 · {product.inStock ? "可订购" : "暂时缺货"}
-            </p>
-          </header>
-
-          {product.imageUrl ? (
-            <div className="overflow-hidden rounded-md border border-line bg-surface-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={product.imageUrl} alt={product.name} className="w-full object-cover" />
-            </div>
-          ) : null}
-
-          {product.description ? (
-            <div className="whitespace-pre-wrap text-sm leading-7 text-muted">{product.description}</div>
-          ) : (
-            <p className="text-sm leading-7 text-muted">该商品暂无详细介绍。</p>
+    <CounterPage>
+      <article>
+        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonForScriptTag(jsonLd) }} />
+        <nav className="counter-back" aria-label="面包屑">
+          <Link href="/">商品</Link>
+          {product.categorySlug && (
+            <>
+              <span aria-hidden>/</span>
+              <Link href={`/category/${product.categorySlug}`}>{product.categoryName}</Link>
+            </>
           )}
+          <span aria-hidden>/</span>
+          <span aria-current="page">{product.name}</span>
+        </nav>
 
-          <section className="space-y-4 border-t border-line pt-7">
-            <h2 className="text-lg font-semibold tracking-[-0.01em]">交付方式</h2>
-            <ul className="space-y-2.5 text-sm leading-6 text-muted">
-              <li>所选规格标明交付方式。自动发卡规格在收款确认后发放，人工服务由商家处理。</li>
-              <li>会员可在账户中查看交付内容。游客凭订单号、下单邮箱和查单密码查询。</li>
-              <li>如需商家协助，请在订单详情中为相应商品提交售后申请。</li>
-            </ul>
-          </section>
-        </section>
-
-        <aside className="lg:sticky lg:top-24 lg:self-start">
-          <div className="space-y-6 rounded-md border border-line bg-surface p-7">
-            <AddToCart slug={product.slug} name={product.name} skus={product.skus} />
-
-            <div className="space-y-3 border-t border-line pt-5 text-xs leading-5 text-muted">
-              <p>通过 LitePay 收银台支持 USDT / USDC 付款，订单以美元（USD）计价。</p>
-              <p>游客请保存订单号和查单密码，以便查看交付和申请售后。</p>
+        <div className="counter-ticket">
+          <header className="counter-product-face">
+            <div>
+              <p className="data text-xs">{product.categoryName || "数字商品"}</p>
+              <h1>{product.name}</h1>
+              {product.description && <p className="whitespace-pre-wrap leading-7">{product.description}</p>}
             </div>
-          </div>
-        </aside>
-      </div>
-    </article>
+            {!product.imageUrl && (
+              <div className="counter-emblem" aria-hidden="true">
+                <BrandMark className="counter-emblem-mark" />
+              </div>
+            )}
+            {product.imageUrl && (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img className="counter-product-photo" src={product.imageUrl} alt={product.name} />
+            )}
+            <div className="counter-product-meta">
+              <span>
+                <span className="data">{product.skus.length}</span> 种规格
+              </span>
+              <span className="data text-xs">{product.slug}</span>
+            </div>
+          </header>
+          <aside className="counter-stub">
+            <AddToCart slug={product.slug} name={product.name} skus={product.skus} />
+          </aside>
+        </div>
+
+        <section className="counter-supplement">
+          <h2 className="counter-heading">购买与交付</h2>
+          <dl className="space-y-4 text-sm">
+            <div>
+              <dt className="font-semibold">付款</dt>
+              <dd className="mt-1 text-muted">订单以美元计价，LitePay 收银台支持 USDT / USDC。</dd>
+            </div>
+            <div>
+              <dt className="font-semibold">领取</dt>
+              <dd className="mt-1 text-muted">
+                自动发卡规格在收款确认后发放，人工服务由商家交付。会员在账户中查看，游客凭订单号、下单邮箱和查单密码查询。
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">售后</dt>
+              <dd className="mt-1 text-muted">打开订单详情，选择对应商品即可提交申请。</dd>
+            </div>
+          </dl>
+        </section>
+      </article>
+    </CounterPage>
   );
 }

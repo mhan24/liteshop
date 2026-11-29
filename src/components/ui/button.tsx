@@ -2,11 +2,11 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/cn";
 
 /*
- * 按钮（DESIGN.md §4）：高 40px、6px 圆角、无阴影，按下轻微收缩。
+ * 按钮（DESIGN.md §4）：44px 触控目标、小圆角、无阴影，按下轻微收缩。
  * default = 信号青主操作（每个视图区最多一个）；danger 用红色淡底而非实底。
  */
 const buttonVariants = cva(
-  "inline-flex h-10 items-center justify-center gap-2 rounded-sm px-4 text-sm font-medium transition-[background-color,border-color,color,transform,opacity] duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4",
+  "inline-flex h-11 items-center justify-center gap-2 rounded-sm px-4 text-sm font-medium transition-[background-color,border-color,color,transform,opacity] duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4",
   {
     variants: {
       variant: {

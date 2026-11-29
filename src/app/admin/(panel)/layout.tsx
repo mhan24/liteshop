@@ -1,55 +1,73 @@
+import { BrandMark } from "@/components/ui/brand-mark";
+import Link from "next/link";
 import { requireAdminPageSession } from "@/server/admin-auth";
 import { env } from "@/lib/env";
 import { logoutAction } from "@/actions/admin";
 import { AdminNav } from "@/components/admin/admin-nav";
 import { ThemeSelect } from "@/components/ui/theme-select";
 
-/** 后台布局守卫：未登录一律跳登录页（/admin/login，经 ADMIN_PATH 伪装） */
 export default async function AdminPanelLayout({ children }: { children: React.ReactNode }) {
   const session = await requireAdminPageSession();
+  const base = env.ADMIN_PATH;
+  const groups: { name: string; items: [string, string][] }[] = [
+    {
+      name: "运营",
+      items: [
+        [base, "概览"],
+        [`${base}/orders`, "订单"],
+        [`${base}/workbench`, "履约与售后"],
+      ],
+    },
+    {
+      name: "商品目录",
+      items: [
+        [`${base}/products`, "商品"],
+        [`${base}/cards`, "卡密库存"],
+      ],
+    },
+  ];
+  if (session.role === "owner") groups.push({ name: "管理", items: [[`${base}/settings`, "系统设置"]] });
 
   async function logout() {
     "use server";
     await logoutAction();
   }
 
-  const base = env.ADMIN_PATH;
-  const nav: [string, string][] = [
-    [base, "概览"],
-    [`${base}/orders`, "订单"],
-    [`${base}/workbench`, "履约与售后"],
-    [`${base}/products`, "商品"],
-    [`${base}/cards`, "卡密"],
-  ];
-  if (session.role === "owner") nav.push([`${base}/settings`, "设置"]);
-
   return (
-    <div className="min-h-screen bg-bg">
-      <header className="sticky top-0 z-20 border-b border-line bg-bg/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-4 px-4 sm:flex-nowrap sm:px-6">
-          <div className="contents sm:flex sm:min-w-0 sm:items-center sm:gap-5">
-            <span className="flex shrink-0 items-center gap-2 py-3 text-sm font-semibold">
-              <span aria-hidden className="data grid size-6 place-items-center rounded-sm border border-accent/40 bg-accent/10 text-[11px] text-accent">
-                A
-              </span>
-              管理后台
-            </span>
-            <div className="order-last w-full min-w-0 sm:order-none sm:w-auto">
-              <AdminNav items={nav} />
-            </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-4 text-xs text-faint">
-            <span className="data hidden sm:inline">{session.username}</span>
+    <div className="desk-shell">
+      <a href="#desk-content" className="desk-skip">
+        跳至主要内容
+      </a>
+      <aside className="desk-rail">
+        <Link className="desk-brand" href={base} aria-label="LiteShop 管理后台首页">
+          <span className="desk-brand-name">
+            <BrandMark />
+            LiteShop
+          </span>
+          <span>管理后台</span>
+        </Link>
+        <AdminNav base={base} groups={groups} />
+        <Link className="desk-store" href="/">
+          查看商城 <span aria-hidden="true">↗</span>
+        </Link>
+      </aside>
+      <div className="desk-workspace">
+        <header className="desk-toolbar">
+          <span className="desk-operator">
+            <strong>{session.role === "owner" ? "店主" : "运营"}</strong>
+            <span className="data">{session.username}</span>
+          </span>
+          <div>
             <ThemeSelect />
             <form action={logout}>
-              <button type="submit" className="text-sm text-muted transition-colors hover:text-tint-red-fg">
-                退出登录
-              </button>
+              <button type="submit">退出登录</button>
             </form>
           </div>
-        </div>
-      </header>
-      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">{children}</main>
+        </header>
+        <main className="desk-content" id="desk-content" tabIndex={-1}>
+          {children}
+        </main>
+      </div>
     </div>
   );
 }

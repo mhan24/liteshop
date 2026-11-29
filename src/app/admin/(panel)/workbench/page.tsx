@@ -1,3 +1,4 @@
+import { DeskHeading } from "@/components/admin/desk-heading";
 import Link from "next/link";
 import { AdminForm } from "@/components/admin/admin-form";
 import { Input, Label, Textarea } from "@/components/ui/input";
@@ -30,7 +31,7 @@ function Operation({
   const danger = action !== "reply";
   const input = `${action}-${id}`;
   return (
-    <details>
+    <details className="desk-disclosure">
       <summary className="cursor-pointer py-2 text-sm font-medium">{labels[action]}</summary>
       <AdminForm
         csrf={csrf}
@@ -83,81 +84,87 @@ export default async function WorkbenchPage({
   const { manual, cases, events } = await workbenchData(closed, (page - 1) * 20);
   const path = `${env.ADMIN_PATH}/workbench`;
   return (
-    <div className="space-y-8">
-      <h1 className="text-3xl font-semibold">交付与售后</h1>
-      <section id="manual" className="space-y-3 scroll-mt-20">
-        <h2 className="text-lg font-semibold">待人工交付</h2>
-        {!manual.length && <p className="text-sm text-muted">所有已付款的人工明细都已交付。</p>}
-        {manual.map(({ orderNo, item }) => (
-          <Card key={item.id} className="space-y-2 p-5">
-            <p className="data text-sm text-muted">{orderNo}</p>
-            <h3 className="font-semibold">
-              {item.productName} · {item.skuName} × <span className="data">{item.quantity}</span>
-            </h3>
-            {Object.entries(item.inputValues).map(([k, v]) => (
-              <p key={k} className="break-all text-sm">
-                {k} · {v}
-              </p>
-            ))}
-            <Operation action="fulfill" id={item.id} orderNo={orderNo} csrf={session.csrf} />
-          </Card>
-        ))}
-      </section>
-      <section id="support" className="space-y-3 scroll-mt-20">
-        <h2 className="text-lg font-semibold">售后工单</h2>
-        <nav className="flex gap-4 text-sm">
-          <Link href={path} aria-current={!closed ? "page" : undefined}>
-            待处理
-          </Link>
-          <Link href={path + "?tab=closed"} aria-current={closed ? "page" : undefined}>
-            已关闭
-          </Link>
-        </nav>
-        {!cases.length && <p className="text-sm text-muted">暂无{closed ? "已关闭" : "待处理"}工单。</p>}
-        {cases.slice(0, 20).map(({ support: c, name, sku, orderNo }) => (
-          <Card key={c.id} className="space-y-2 p-5">
-            <p className="data text-sm text-muted">
-              #{c.id} · {orderNo}
-            </p>
-            <h3 className="font-semibold">
-              {name} · {sku}
-            </h3>
-            <p className="whitespace-pre-wrap break-all text-sm">{c.reason}</p>
-            {events
-              .filter((e) => e.caseId === c.id)
-              .map((e) => (
-                <div className="space-y-1 border-t border-line pt-2 text-sm" key={e.id}>
-                  <p className="text-muted">
-                    {supportActionLabels[e.action]} · {e.actor} ·{" "}
-                    <span className="data">{e.createdAt.toLocaleString("zh-CN")}</span>
-                  </p>
-                  {e.refundCents !== null && (
-                    <p className="data break-all">
-                      {formatMoney(e.refundCents)} · {e.refundRef}
-                    </p>
-                  )}
-                  <p className="whitespace-pre-wrap break-all">{e.message}</p>
-                </div>
+    <div className="desk-page">
+      <DeskHeading title="交付与售后" />
+      <nav className="desk-index" aria-label="本页任务">
+        <a href="#manual">待人工交付</a>
+        <a href="#support">售后工单</a>
+      </nav>
+      <div className="desk-queues">
+        <section id="manual" className="desk-queue">
+          <h2 className="text-lg font-semibold">待人工交付</h2>
+          {!manual.length && <p className="desk-empty">所有已付款的人工明细都已交付。</p>}
+          {manual.map(({ orderNo, item }) => (
+            <Card key={item.id} className="desk-case space-y-2">
+              <p className="data text-sm text-muted">{orderNo}</p>
+              <h3 className="font-semibold">
+                {item.productName} · {item.skuName} × <span className="data">{item.quantity}</span>
+              </h3>
+              {Object.entries(item.inputValues).map(([k, v]) => (
+                <p key={k} className="break-all text-sm">
+                  {k} · {v}
+                </p>
               ))}
-            {!closed && (
-              <div className="divide-y divide-line border-t border-line">
-                <Operation action="reply" id={c.id} csrf={session.csrf} />
-                <Operation action="supplement" id={c.id} csrf={session.csrf} />
-                {session.role === "owner" && <Operation action="refund" id={c.id} csrf={session.csrf} />}
-                <Operation action="close" id={c.id} csrf={session.csrf} />
-              </div>
+              <Operation action="fulfill" id={item.id} orderNo={orderNo} csrf={session.csrf} />
+            </Card>
+          ))}
+        </section>
+        <section id="support" className="desk-queue">
+          <h2 className="text-lg font-semibold">售后工单</h2>
+          <nav className="desk-tabs" aria-label="售后状态">
+            <Link href={path} aria-current={!closed ? "page" : undefined}>
+              待处理
+            </Link>
+            <Link href={path + "?tab=closed"} aria-current={closed ? "page" : undefined}>
+              已关闭
+            </Link>
+          </nav>
+          {!cases.length && <p className="desk-empty">暂无{closed ? "已关闭" : "待处理"}工单。</p>}
+          {cases.slice(0, 20).map(({ support: c, name, sku, orderNo }) => (
+            <Card key={c.id} className="desk-case space-y-2">
+              <p className="data text-sm text-muted">
+                #{c.id} · {orderNo}
+              </p>
+              <h3 className="font-semibold">
+                {name} · {sku}
+              </h3>
+              <p className="whitespace-pre-wrap break-all text-sm">{c.reason}</p>
+              {events
+                .filter((e) => e.caseId === c.id)
+                .map((e) => (
+                  <div className="space-y-1 border-t border-line pt-2 text-sm" key={e.id}>
+                    <p className="text-muted">
+                      {supportActionLabels[e.action]} · {e.actor} ·{" "}
+                      <span className="data">{e.createdAt.toLocaleString("zh-CN")}</span>
+                    </p>
+                    {e.refundCents !== null && (
+                      <p className="data break-all">
+                        {formatMoney(e.refundCents)} · {e.refundRef}
+                      </p>
+                    )}
+                    <p className="whitespace-pre-wrap break-all">{e.message}</p>
+                  </div>
+                ))}
+              {!closed && (
+                <div className="divide-y divide-line border-t border-line">
+                  <Operation action="reply" id={c.id} csrf={session.csrf} />
+                  <Operation action="supplement" id={c.id} csrf={session.csrf} />
+                  {session.role === "owner" && <Operation action="refund" id={c.id} csrf={session.csrf} />}
+                  <Operation action="close" id={c.id} csrf={session.csrf} />
+                </div>
+              )}
+            </Card>
+          ))}
+          <nav className="desk-pager" aria-label="工单分页">
+            {page > 1 && (
+              <Link href={`${path}?tab=${closed ? "closed" : "open"}&page=${page - 1}`}>上一页</Link>
             )}
-          </Card>
-        ))}
-        <nav className="flex gap-4 text-sm">
-          {page > 1 && (
-            <Link href={`${path}?tab=${closed ? "closed" : "open"}&page=${page - 1}`}>上一页</Link>
-          )}
-          {cases.length > 20 && (
-            <Link href={`${path}?tab=${closed ? "closed" : "open"}&page=${page + 1}`}>下一页</Link>
-          )}
-        </nav>
-      </section>
+            {cases.length > 20 && (
+              <Link href={`${path}?tab=${closed ? "closed" : "open"}&page=${page + 1}`}>下一页</Link>
+            )}
+          </nav>
+        </section>
+      </div>
     </div>
   );
 }

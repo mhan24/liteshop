@@ -1,8 +1,8 @@
 import { cn } from "@/lib/cn";
 
-/* 输入框（DESIGN.md §4）：surface-2 底、line-strong 边；focus 信号青边 + 3px 外环 */
+/* 输入框（DESIGN.md §4）：纸面底、line-strong 边；focus 信号青边 + 3px 外环 */
 const fieldClasses =
-  "flex h-10 w-full rounded-sm border border-line-strong bg-surface-2 px-3 text-sm text-fg outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-faint focus:border-accent focus:ring-[3px] focus:ring-accent/20 aria-[invalid=true]:border-tint-red-fg disabled:opacity-50";
+  "flex h-11 w-full rounded-sm border border-line-strong bg-surface px-3 text-base sm:text-sm text-fg outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-faint focus:border-accent focus:ring-[3px] focus:ring-accent/20 aria-[invalid=true]:border-tint-red-fg disabled:opacity-50";
 
 export function Input({ className, ...props }: React.ComponentProps<"input">) {
   return <input className={cn(fieldClasses, className)} {...props} />;

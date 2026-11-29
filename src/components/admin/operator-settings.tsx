@@ -10,7 +10,7 @@ export async function OperatorSettings({ csrf }: { csrf: string }) {
   const staff = await db.select({ id: admins.id, username: admins.username }).from(admins)
     .where(eq(admins.role, "operator")).orderBy(admins.username);
   return (
-    <Card>
+    <Card className="desk-panel desk-setting" id="operators">
       <CardHeader><CardTitle>运营账号</CardTitle></CardHeader>
       <CardContent className="space-y-5">
         <p className="text-sm text-muted">运营可管理商品和库存、处理订单与售后。登记退款和更改系统设置需要店主权限。</p>

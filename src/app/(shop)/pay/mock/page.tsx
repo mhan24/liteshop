@@ -1,3 +1,4 @@
+import { CounterHeader, CounterPage } from "@/components/shop/counter";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { env } from "@/lib/env";
@@ -17,23 +18,24 @@ export default async function MockPayPage({
   if (!orderNo || !ref) notFound();
 
   return (
-    <div className="mx-auto max-w-md space-y-5 rounded-md border border-line bg-surface p-8">
-      <p className="eyebrow">开发环境</p>
-      <h1 className="text-xl font-semibold tracking-[-0.01em]">模拟收银台</h1>
-      <p className="text-sm leading-6 text-muted">
-        订单 <span className="data">{orderNo}</span>。确认后将模拟支付成功通知，并显示订单的交付状态。
-      </p>
-      <form action={mockPayAction}>
-        <input type="hidden" name="orderNo" value={orderNo} />
-        <input type="hidden" name="ref" value={ref} />
-        <input type="hidden" name="status" value="2" />
-        <button
-          type="submit"
-          className="h-10 w-full rounded-sm bg-accent text-sm font-medium text-accent-fg transition-colors hover:bg-accent-hover active:scale-[0.98]"
-        >
-          模拟支付成功
-        </button>
-      </form>
-    </div>
+    <CounterPage>
+      <div className="counter-desk">
+        <CounterHeader title="模拟收银台">
+          <p>开发环境中的测试付款。确认后将模拟支付成功通知，并返回订单交付状态。</p>
+        </CounterHeader>
+        <form action={mockPayAction} className="counter-stub counter-summary">
+          <div>
+            <p className="text-sm text-muted">订单号</p>
+            <p className="data">{orderNo}</p>
+          </div>
+          <input type="hidden" name="orderNo" value={orderNo} />
+          <input type="hidden" name="ref" value={ref} />
+          <input type="hidden" name="status" value="2" />
+          <button type="submit" className="counter-primary">
+            模拟支付成功
+          </button>
+        </form>
+      </div>
+    </CounterPage>
   );
 }

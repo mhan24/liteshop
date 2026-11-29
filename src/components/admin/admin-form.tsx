@@ -48,21 +48,21 @@ export function AdminForm<S extends { ok: boolean; message: string }>({
       onSubmit={(e) => {
         if (confirmText && !window.confirm(confirmText)) e.preventDefault();
       }}
-      className={cn(inline ? "flex flex-wrap items-center gap-2" : "space-y-4", className)}
+      className={cn(inline ? "desk-inline-form flex flex-wrap items-center gap-2" : "desk-form", className)}
     >
       <input type="hidden" name="csrf" value={csrf} />
       {children}
       {state && !inline ? (
         <Flash ok={state.ok ? state.message : undefined} err={state.ok ? undefined : state.message} />
       ) : null}
-      <div className="flex items-center gap-3">
-        <Button type="submit" variant={variant} disabled={pending} className={inline ? "h-8 px-3 text-xs" : undefined}>
+      <div className="desk-form-actions flex flex-wrap items-center gap-3">
+        <Button type="submit" variant={variant} disabled={pending} className={inline ? "min-h-10 px-3 text-xs" : undefined}>
           {pending ? pendingLabel : submitLabel}
         </Button>
         {footer}
       </div>
       {state && inline ? (
-        <span className={cn("text-xs", state.ok ? "text-tint-green-fg" : "text-tint-red-fg")}>{state.message}</span>
+        <span role="status" className={cn("text-xs", state.ok ? "text-tint-green-fg" : "text-tint-red-fg")}>{state.message}</span>
       ) : null}
     </form>
   );

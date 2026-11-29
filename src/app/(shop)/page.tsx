@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { listCategories, listStoreProducts } from "@/server/catalog";
 import { ProductCard } from "@/components/shop/product-card";
-import { Reveal } from "@/components/shop/reveal";
+import { TicketArt } from "@/components/shop/ticket-art";
 
 export const dynamic = "force-dynamic";
 
@@ -68,144 +68,122 @@ export default async function HomePage({
   ]);
   const activeCat = category ?? "";
 
-  const inStockCount = items.filter((p) => p.inStock).length;
+  function catalogLink(slug?: string) {
+    const next = new URLSearchParams();
+    if (q) next.set("q", q);
+    if (slug) next.set("category", slug);
+    return next.size ? `/?${next}#catalog` : "/#catalog";
+  }
+  const filtered = Boolean(q || category);
 
   return (
-    <div className="space-y-14 sm:space-y-20">
-      <section className="relative -mx-4 -mt-12 overflow-hidden px-4 pt-14 pb-4 sm:-mx-6 sm:-mt-16 sm:px-6 sm:pt-20">
-        <div aria-hidden className="hero-backdrop pointer-events-none absolute inset-0" />
-        <div className="relative max-w-2xl">
-          <p className="eyebrow inline-flex items-center gap-2">
-            <span className="live-dot text-accent" />
-            数字商品
-          </p>
-          <h1 className="mt-5 text-[32px] font-semibold leading-[1.1] tracking-[-0.02em] sm:text-[40px]">
-            选购卡密与数字服务
-          </h1>
-          <p className="mt-5 max-w-xl text-[15px] leading-7 text-muted">
-            选择商品规格，查看单价、库存和交付方式。游客可直接购买，会员登录后可在账户中跟踪订单。
-          </p>
+    <div className="storefront">
+      {!filtered && (
+        <section className="counter-hero" aria-labelledby="store-title">
+          <div className="hero-copy">
+            <h1 id="store-title">
+              数字卡密
+              <br />
+              <span>与服务</span>
+            </h1>
+            <p>选购数字卡密和人工服务。付款后，可在订单中查看卡密或跟进交付进度。</p>
+            <a href="#catalog" className="counter-action">
+              浏览商品 <span aria-hidden="true">↓</span>
+            </a>
+          </div>
+          <TicketArt />
+        </section>
+      )}
 
-          <form action="/" className="mt-8 flex max-w-md gap-2" role="search">
+      <section id="catalog" className="catalog-section" aria-labelledby="catalog-title">
+        <header className="catalog-heading">
+          <div className="catalog-title">
+            {filtered ? <h1 id="catalog-title">商品目录</h1> : <h2 id="catalog-title">商品目录</h2>}
+            <span className="catalog-count">
+              <span className="data">{items.length}</span> 件
+            </span>
+          </div>
+          <form action="/#catalog" role="search" className="catalog-search">
             <input
+              type="search"
               name="q"
               defaultValue={q ?? ""}
-              placeholder="搜索商品、规格或编码"
+              placeholder="商品名称、规格或编码"
               aria-label="搜索商品"
-              className="h-11 flex-1 rounded-sm border border-line-strong bg-surface-2 px-3.5 text-sm outline-none transition-[border-color,box-shadow] placeholder:text-faint focus:border-accent focus:ring-[3px] focus:ring-accent/20"
             />
             {category ? <input type="hidden" name="category" value={category} /> : null}
-            <button
-              type="submit"
-              className="h-11 rounded-sm bg-accent px-5 text-sm font-medium text-accent-fg transition-colors hover:bg-accent-hover active:scale-[0.98]"
-            >
-              搜索
+            <button type="submit">
+              搜索 <span aria-hidden="true">↗</span>
             </button>
           </form>
+        </header>
 
-          <dl className="mt-10 flex flex-wrap gap-x-8 gap-y-3 text-xs text-faint">
-            {[
-              ["在售", `${inStockCount}`],
-              ["付款", "USDT / USDC"],
-              ["交付", "自动 / 人工"],
-            ].map(([k, v]) => (
-              <div key={k} className="flex items-baseline gap-2">
-                <dt>{k}</dt>
-                <dd className="data text-[13px] text-fg">{v}</dd>
-              </div>
-            ))}
-          </dl>
-        </div>
-      </section>
-
-      <section className="space-y-6" aria-labelledby="products-heading">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="space-y-1.5">
-            <p className="eyebrow">{"// 商品"}</p>
-            <h2 id="products-heading" className="text-lg font-semibold tracking-[-0.01em]">
-              全部商品
-            </h2>
-          </div>
-          <p className="data text-xs text-faint">{items.length} 件</p>
-        </div>
-
-        {cats.length > 0 ? (
-          <div className="flex flex-wrap gap-2">
-            <Link href="/" className="chip" data-active={activeCat === ""}>
+        {cats.length > 0 && (
+          <nav className="catalog-filters" aria-label="商品分类">
+            <Link href={catalogLink()} className="chip" aria-current={!activeCat ? "true" : undefined}>
               全部
             </Link>
             {cats.map((c) => (
               <Link
                 key={c.id}
-                href={`/?category=${c.slug}`}
+                href={catalogLink(c.slug)}
                 className="chip"
-                data-active={activeCat === c.slug}
+                aria-current={activeCat === c.slug ? "true" : undefined}
               >
                 {c.name}
               </Link>
             ))}
-          </div>
-        ) : null}
+          </nav>
+        )}
 
-        {items.length === 0 ? (
-          <div className="space-y-2 rounded-md border border-dashed border-line-strong px-6 py-16 text-center">
-            <p className="text-base font-medium">没有找到相关商品</p>
-            <p className="text-sm text-muted">请尝试更换关键词，或清除分类筛选。</p>
-            {q || category ? (
-              <p className="pt-3">
-                <Link href="/" className="text-sm text-accent underline-offset-4 hover:underline">
-                  清除筛选条件
-                </Link>
-              </p>
-            ) : null}
-          </div>
-        ) : (
-          <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {items.map((p, i) => (
-              <li key={p.slug}>
-                <Reveal index={i % 6} className="h-full">
-                  <ProductCard product={p} />
-                </Reveal>
+        {items.length ? (
+          <ul className="catalog-grid">
+            {items.map((product) => (
+              <li key={product.slug}>
+                <ProductCard product={product} />
               </li>
             ))}
           </ul>
+        ) : (
+          <div className="catalog-empty" role="status">
+            <span className="empty-ticket" aria-hidden="true" />
+            <div>
+              <h3>{filtered ? "没有匹配的商品" : "暂无上架商品"}</h3>
+              <p>
+                {filtered
+                  ? "可以换个关键词，或重新浏览全部商品。"
+                  : "商品上架后会在这里显示。已有订单仍可查询。"}
+              </p>
+            </div>
+            <Link href={filtered ? "/#catalog" : "/orders/query"}>
+              {filtered ? "清除筛选" : "查询订单"} <span aria-hidden="true">→</span>
+            </Link>
+          </div>
         )}
       </section>
 
-      <section className="space-y-6" aria-labelledby="steps-heading">
-        <div className="space-y-1.5">
-          <p className="eyebrow">{"// 流程"}</p>
-          <h2 id="steps-heading" className="text-lg font-semibold tracking-[-0.01em]">
-            购买流程
-          </h2>
-        </div>
-        <ol className="grid gap-px overflow-hidden rounded-md border border-line bg-line sm:grid-cols-3">
-          {STEPS.map((s, i) => (
-            <li key={s.title} className="space-y-3 bg-surface p-6 sm:p-7">
-              <span className="data text-xs text-accent">{String(i + 1).padStart(2, "0")}</span>
-              <h3 className="text-[15px] font-semibold">{s.title}</h3>
-              <p className="text-sm leading-6 text-muted">{s.body}</p>
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      <section className="grid gap-6 lg:grid-cols-[16rem_1fr] lg:gap-12" id="faq" aria-labelledby="faq-heading">
-        <div className="space-y-1.5">
-          <p className="eyebrow">{"// 常见问题"}</p>
-          <h2 id="faq-heading" className="text-lg font-semibold tracking-[-0.01em]">
-            购买前须知
-          </h2>
-        </div>
-        <div className="divide-y divide-line border-y border-line">
+      <div className="shop-guidance">
+        <section aria-labelledby="steps-heading">
+          <h2 id="steps-heading">购买流程</h2>
+          <ol className="purchase-steps">
+            {STEPS.map((step) => (
+              <li key={step.title}>
+                <h3>{step.title}</h3>
+                <p>{step.body}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+        <section id="faq" aria-labelledby="faq-heading">
+          <h2 id="faq-heading">购买须知</h2>
           {FAQ.map((item) => (
             <details key={item.q} className="faq-item">
               <summary>{item.q}</summary>
-              <div className="faq-answer">{item.a}</div>
+              <p className="faq-answer">{item.a}</p>
             </details>
           ))}
-        </div>
-      </section>
+        </section>
+      </div>
     </div>
   );
 }

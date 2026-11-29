@@ -3,6 +3,8 @@
 import { useActionState, useState } from "react";
 import { queryOrderAction, type QuerySuccess } from "@/actions/shop";
 import { TurnstileWidget } from "./turnstile-widget";
+import Link from "next/link";
+import { CounterHeader } from "./counter";
 import { BuyerForm } from "./buyer-form";
 import { requestSupportAction } from "@/actions/buyer";
 import { Button } from "@/components/ui/button";
@@ -49,53 +51,76 @@ export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
 
   return (
     <div className="space-y-8">
-      <form action={formAction} className="space-y-5 rounded-md border border-line bg-surface p-6 sm:p-8">
-        <div className="space-y-1.5">
-          <Label htmlFor="q-orderNo">订单号</Label>
-          <Input id="q-orderNo" name="orderNo" required placeholder="LS 开头的订单号" className="font-mono" />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="q-email">下单邮箱</Label>
-          <Input id="q-email" name="email" type="email" required placeholder="you@example.com" />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="q-password">查单密码</Label>
-          <Input
-            id="q-password"
-            name="password"
-            type="password"
-            autoComplete="off"
-            required
-            maxLength={8}
-            placeholder="下单后显示的 8 位密码"
-            className="font-mono uppercase tracking-[0.2em] placeholder:font-sans placeholder:normal-case placeholder:tracking-normal"
-          />
-        </div>
-
-        {state && !state.ok ? (
-          <p
-            role="alert"
-            className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2 text-sm text-tint-red-fg"
-          >
-            {state.message}
-          </p>
-        ) : null}
-
-        {human.enabled ? (
+      <div className="counter-desk">
+        <CounterHeader title="查询订单" href="/" back="商品目录">
+          <p>填写订单号、下单邮箱和查单密码，查看交付内容与售后进度。</p>
+          <nav className="counter-nav">
+            <Link className="underline" href="/account">
+              会员登录查单
+            </Link>
+          </nav>
+        </CounterHeader>
+        <form action={formAction} className="counter-stub counter-form-fields">
           <div className="space-y-1.5">
-            <Label>人机验证</Label>
-            <TurnstileWidget key={verifyKey} siteKey={human.siteKey} onToken={setCfToken} />
-            <input type="hidden" name="cfToken" value={cfToken} />
-            {human.fallback ? (
-              <p className="text-xs text-muted">如验证组件加载失败，仍可直接查询（查询频率限制保持生效）。</p>
-            ) : null}
+            <Label htmlFor="q-orderNo">订单号</Label>
+            <Input
+              id="q-orderNo"
+              name="orderNo"
+              required
+              placeholder="LS 开头的订单号"
+              className="font-mono"
+            />
           </div>
-        ) : null}
+          <div className="space-y-1.5">
+            <Label htmlFor="q-email">下单邮箱</Label>
+            <Input id="q-email" name="email" type="email" required placeholder="you@example.com" />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="q-password">查单密码</Label>
+            <Input
+              id="q-password"
+              name="password"
+              type="password"
+              autoComplete="off"
+              required
+              maxLength={8}
+              placeholder="下单后显示的 8 位密码"
+              className="font-mono uppercase tracking-[0.2em] placeholder:font-sans placeholder:normal-case placeholder:tracking-normal"
+            />
+          </div>
 
-        <Button type="submit" disabled={pending} className="w-full">
-          {pending ? "查询中…" : "查询"}
-        </Button>
-      </form>
+          {state && !state.ok ? (
+            <p
+              role="alert"
+              className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2 text-sm text-tint-red-fg"
+            >
+              {state.message}
+            </p>
+          ) : null}
+
+          {human.enabled ? (
+            <div className="space-y-1.5">
+              <Label>人机验证</Label>
+              <TurnstileWidget key={verifyKey} siteKey={human.siteKey} onToken={setCfToken} />
+              <input type="hidden" name="cfToken" value={cfToken} />
+              {human.fallback ? (
+                <p className="text-xs text-muted">
+                  如验证组件加载失败，仍可直接查询（查询频率限制保持生效）。
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
+          <Button
+            type="submit"
+            variant={state?.ok && state.data ? "outline" : "default"}
+            disabled={pending}
+            className="w-full"
+          >
+            {pending ? "查询中…" : "查询"}
+          </Button>
+        </form>
+      </div>
 
       {state?.ok && state.data ? <QueryResult data={state.data} guestEmail={email} /> : null}
     </div>
@@ -115,27 +140,30 @@ export function QueryResult({
   const status = statusMeta(order.status);
 
   return (
-    <section className="space-y-6 rounded-md border border-line bg-surface p-6 sm:p-8">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-        <span className="font-mono text-sm">{order.orderNo}</span>
+    <section className="counter-sheet space-y-6">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-dashed border-line-strong pb-4">
+        <div>
+          <p className="text-xs text-muted">订单号</p>
+          <p className="data text-lg">{order.orderNo}</p>
+        </div>
         <Badge tone={status.tone} live={order.status === "pending" || order.status === "paid"}>
           {status.label}
         </Badge>
       </header>
 
-      <dl className="space-y-2 text-sm">
+      <dl className="counter-ledger text-sm">
         <div className="flex justify-between gap-4">
           <dt className="text-muted">金额</dt>
-          <dd className="data font-semibold">{totalDisplay}</dd>
+          <dd className="counter-amount">{totalDisplay}</dd>
         </div>
         <div className="flex justify-between gap-4">
           <dt className="text-muted">下单时间</dt>
-          <dd>{order.createdAt.toLocaleString("zh-CN")}</dd>
+          <dd className="data">{order.createdAt.toLocaleString("zh-CN")}</dd>
         </div>
         {order.completedAt ? (
           <div className="flex justify-between gap-4">
             <dt className="text-muted">完成时间</dt>
-            <dd>{order.completedAt.toLocaleString("zh-CN")}</dd>
+            <dd className="data">{order.completedAt.toLocaleString("zh-CN")}</dd>
           </div>
         ) : null}
       </dl>

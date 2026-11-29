@@ -1,6 +1,6 @@
 import { cn } from "@/lib/cn";
 
-/* 卡片（DESIGN.md §4）：surface 底 + 1px 发丝线 + 10px 圆角，无阴影 */
+/* 卡片（DESIGN.md §4）：surface 底 + 1px 发丝线 + 票面圆角，无阴影 */
 export function Card({ className, ...props }: React.ComponentProps<"div">) {
   return <div className={cn("rounded-md border border-line bg-surface", className)} {...props} />;
 }

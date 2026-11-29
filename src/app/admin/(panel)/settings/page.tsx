@@ -1,3 +1,4 @@
+import { DeskHeading } from "@/components/admin/desk-heading";
 import { redirect } from "next/navigation";
 import { env } from "@/lib/env";
 import { OperatorSettings } from "@/components/admin/operator-settings";
@@ -27,10 +28,14 @@ export default async function AdminSettingsPage() {
   const webhookUrl = `${siteUrl}${webhookPath("litepay")}`;
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-xl font-semibold">系统设置</h1>
+    <div className="desk-page">
+      <DeskHeading title="系统设置" />
+      <nav aria-label="设置目录" className="desk-index">
+        <a href="#site">站点</a><a href="#gateway">支付网关</a><a href="#mail">邮件</a>
+        <a href="#verify">人机验证</a><a href="#alerts">运营通知</a><a href="#operators">运营账号</a><a href="#credentials">管理员凭据</a>
+      </nav>
 
-      <Card>
+      <Card className="desk-panel desk-setting" id="site">
         <CardHeader>
           <CardTitle>站点</CardTitle>
         </CardHeader>
@@ -82,7 +87,7 @@ export default async function AdminSettingsPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="desk-panel desk-setting" id="gateway">
         <CardHeader>
           <CardTitle className="flex items-center gap-3">
             支付网关 · LitePay
@@ -155,14 +160,14 @@ export default async function AdminSettingsPage() {
               启用网关（停用期间前台无法下单）
             </label>
             <p className="text-xs leading-5 text-muted sm:col-span-2">
-              回调地址：<span className="font-mono">{webhookUrl}</span>
+              回调地址：<span className="data wrap-anywhere">{webhookUrl}</span>
               。请将此地址与本站地址一并填写到 LitePay 后台的商店设置中，并确保两端令牌一致。
             </p>
           </AdminForm>
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="desk-panel desk-setting" id="mail">
         <CardHeader>
           <CardTitle>邮件通知（SMTP）</CardTitle>
         </CardHeader>
@@ -232,7 +237,7 @@ export default async function AdminSettingsPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="desk-panel desk-setting" id="verify">
         <CardHeader>
           <CardTitle>人机验证（Cloudflare Turnstile）</CardTitle>
         </CardHeader>
@@ -288,7 +293,7 @@ export default async function AdminSettingsPage() {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card className="desk-panel desk-setting" id="alerts">
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             运营通知 · Telegram
@@ -331,7 +336,7 @@ export default async function AdminSettingsPage() {
       </Card>
 
       <OperatorSettings csrf={csrf} />
-      <Card>
+      <Card className="desk-panel desk-setting" id="credentials">
         <CardHeader>
           <CardTitle>管理员凭据</CardTitle>
         </CardHeader>

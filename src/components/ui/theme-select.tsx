@@ -9,7 +9,7 @@ export function ThemeSelect() {
   return (
     <label
       title="外观主题"
-      className="relative inline-flex h-10 shrink-0 items-center gap-1.5 rounded-sm border border-line px-2 text-xs font-medium text-muted hover:border-line-strong hover:bg-surface-2 hover:text-fg focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent"
+      className="relative inline-flex h-11 shrink-0 items-center gap-1.5 rounded-sm border border-line px-2 text-xs font-medium text-muted hover:border-line-strong hover:bg-surface-2 hover:text-fg focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent"
     >
       <span aria-hidden="true" className="flex size-3.5 overflow-hidden rounded-full border border-current">
         <span className="w-1/2 bg-current" />

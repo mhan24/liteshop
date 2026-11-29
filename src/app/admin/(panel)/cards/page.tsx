@@ -1,3 +1,4 @@
+import { DeskHeading } from "@/components/admin/desk-heading";
 import { asc, desc, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { cardBatches, cards, products, skus } from "@/db/schema";
@@ -36,63 +37,26 @@ export default async function AdminCardsPage() {
     counts.find((c) => c.skuId === skuId && c.status === status)?.n ?? 0;
 
   return (
-    <div className="space-y-6">
-      <h1 className="text-xl font-semibold">卡密库存</h1>
+    <div className="desk-page">
+      <DeskHeading title="卡密库存" />
+      <nav className="desk-index" aria-label="库存管理"><a href="#inventory">各规格库存</a><a href="#import">导入卡密</a><a href="#batches">导入批次</a><a href="#keys">最近卡密</a></nav>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>导入卡密（每行一条，重复内容自动跳过）</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {skuRows.length === 0 ? (
-            <p className="text-sm text-muted">请先在「商品」中创建自动发卡规格。</p>
-          ) : (
-            <AdminForm action={importCardsAction} csrf={csrf} submitLabel="导入" className="space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="card-product">商品规格</Label>
-                <Select id="card-product" name="skuId" required>
-                  {skuRows.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {nameOf.get(p.id)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="card-batch">批次名称</Label>
-                <Input id="card-batch" name="label" maxLength={100} required />
-              </div>
-              <div className="space-y-1.5">
-                <Label htmlFor="card-content">卡密内容</Label>
-                <Textarea
-                  id="card-content"
-                  name="content"
-                  rows={8}
-                  required
-                  placeholder={"CARD-AAAA-BBBB\nCARD-CCCC-DDDD"}
-                />
-              </div>
-            </AdminForm>
-          )}
-        </CardContent>
-      </Card>
-
-      <section className="space-y-3">
-        <div className="flex items-baseline justify-between gap-3">
+      <section className="desk-ledger" id="inventory">
+        <div className="desk-section-title">
           <h2 className="text-sm font-semibold">各规格库存</h2>
           <span className="text-xs text-faint">
             可售低于 <span className="data text-muted">{threshold}</span> 张时标记为待补货（可在「设置」中调整阈值）
           </span>
         </div>
-        <div className="overflow-x-auto rounded-md border border-line bg-surface">
+        <div className="desk-scroll" role="region" aria-label="各规格库存" tabIndex={0}>
           <table className="data-table">
             <thead>
               <tr>
-                <th>商品</th>
-                <th style={{ textAlign: "right" }}>可售</th>
-                <th style={{ textAlign: "right" }}>已锁定</th>
-                <th style={{ textAlign: "right" }}>已售</th>
-                <th>状态</th>
+                <th scope="col">商品</th>
+                <th scope="col" style={{ textAlign: "right" }}>可售</th>
+                <th scope="col" style={{ textAlign: "right" }}>已锁定</th>
+                <th scope="col" style={{ textAlign: "right" }}>已售</th>
+                <th scope="col">状态</th>
               </tr>
             </thead>
             <tbody>
@@ -123,20 +87,61 @@ export default async function AdminCardsPage() {
           </table>
         </div>
       </section>
+      <Card className="desk-panel" id="import">
+        <CardHeader>
+          <CardTitle>导入卡密</CardTitle>
+          <p className="text-sm text-muted">每行填写一条卡密，重复内容会自动跳过。</p>
+        </CardHeader>
+        <CardContent>
+          {skuRows.length === 0 ? (
+            <p className="text-sm text-muted">请先在「商品」中创建自动发卡规格。</p>
+          ) : (
+            <AdminForm action={importCardsAction} csrf={csrf} submitLabel="导入" className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="card-product">商品规格</Label>
+                <Select id="card-product" name="skuId" required>
+                  {skuRows.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {nameOf.get(p.id)}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="card-batch">批次名称</Label>
+                <Input id="card-batch" name="label" maxLength={100} required />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="card-content">卡密内容</Label>
+                <Textarea
+                  id="card-content"
+                  name="content"
+                  rows={5}
+                  className="data"
+                  required
+                  placeholder={"CARD-AAAA-BBBB\nCARD-CCCC-DDDD"}
+                />
+              </div>
+            </AdminForm>
+          )}
+        </CardContent>
+      </Card>
 
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold">最近导入的批次</h2>
-        <div className="overflow-x-auto rounded-md border border-line bg-surface"><table className="data-table">
-          <thead><tr><th>批次</th><th>规格</th><th>导入时间</th><th>可售</th><th>已锁定</th><th>已售</th></tr></thead>
+
+
+      <section className="desk-ledger" id="batches">
+        <div className="desk-section-title"><h2>最近导入的批次</h2></div>
+        <div className="desk-scroll" role="region" aria-label="最近导入的批次" tabIndex={0}><table className="data-table">
+          <thead><tr><th scope="col">批次</th><th scope="col">规格</th><th scope="col">导入时间</th><th scope="col" className="text-right">可售</th><th scope="col" className="text-right">已锁定</th><th scope="col" className="text-right">已售</th></tr></thead>
           <tbody>{batches.map((b) => <tr key={b.id}>
             <td>{b.label} <span className="data text-faint">#{b.id}</span></td><td>{nameOf.get(b.skuId)}</td><td className="data">{b.createdAt.toLocaleString("zh-CN")}</td>
-            <td className="data">{b.available}</td><td className="data">{b.reserved}</td><td className="data">{b.sold}</td>
+            <td className="data text-right">{b.available}</td><td className="data text-right">{b.reserved}</td><td className="data text-right">{b.sold}</td>
           </tr>)}</tbody>
         </table></div>
       </section>
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold">最近 100 条卡密</h2>
-        <ul className="divide-y divide-line rounded-md border border-line bg-surface">
+      <section className="desk-ledger" id="keys">
+        <div className="desk-section-title"><h2>最近 100 条卡密</h2></div>
+        <ul className="divide-y divide-line">
           {recent.length === 0 ? (
             <li className="p-4 text-sm text-muted">暂无卡密</li>
           ) : (

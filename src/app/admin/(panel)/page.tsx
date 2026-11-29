@@ -1,3 +1,4 @@
+import { DeskHeading } from "@/components/admin/desk-heading";
 import Link from "next/link";
 import { env } from "@/lib/env";
 import { operationCounts } from "@/server/operations";
@@ -21,44 +22,79 @@ const STATUS_LABEL: Record<string, { label: string; tone: "neutral" | "green" | 
 export default async function AdminDashboard() {
   await requireAdminPageSession();
   const [recent, counts] = await Promise.all([
-    db.select().from(orders).orderBy(sql`created_at desc`).limit(15),
+    db
+      .select()
+      .from(orders)
+      .orderBy(sql`created_at desc`)
+      .limit(15),
     operationCounts(),
   ]);
   return (
-    <div className="space-y-6">
-      <h1 className="text-xl font-semibold">运营待办</h1>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+    <div className="desk-page">
+      <DeskHeading title="运营待办">
+        <Link className="desk-primary" href={`${env.ADMIN_PATH}/workbench`}>
+          处理交付与售后 <span aria-hidden="true">→</span>
+        </Link>
+      </DeskHeading>
+      <div className="desk-counts">
         <StatCard label="待人工交付" value={counts.manual} href={`${env.ADMIN_PATH}/workbench#manual`} />
         <StatCard label="待核款订单" value={counts.review} href={`${env.ADMIN_PATH}/orders?queue=review`} />
         <StatCard label="付款后缺货" value={counts.stock} href={`${env.ADMIN_PATH}/orders?queue=stock`} />
         <StatCard label="待售后" value={counts.support} href={`${env.ADMIN_PATH}/workbench#support`} />
       </div>
 
-      <section className="space-y-3">
-        <h2 className="text-sm font-semibold">最近订单</h2>
-        <ul className="divide-y divide-line rounded-md border border-line bg-surface">
-          {recent.length === 0 ? (
-            <li className="p-4 text-sm text-muted">暂无订单</li>
-          ) : (
-            recent.map((o) => {
-              const status = STATUS_LABEL[o.status] ?? { label: o.status, tone: "neutral" as const };
-              return (
-                <li key={o.id} className="flex items-center justify-between gap-4 p-3 text-sm">
-                  <div className="min-w-0">
-                    <p className="font-mono text-xs">{o.orderNo}</p>
-                    <p className="truncate text-xs text-muted">{o.email}</p>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <span><span className="data">{formatMoney(o.totalCents)}</span></span>
-                    <Badge tone={status.tone} live={o.status === "pending" || o.status === "paid"}>
-                      {status.label}
-                    </Badge>
-                  </div>
-                </li>
-              );
-            })
-          )}
-        </ul>
+      <section className="desk-ledger">
+        <div className="desk-section-title">
+          <h2 id="recent-orders">最近订单</h2>
+          <Link href={`${env.ADMIN_PATH}/orders`}>
+            全部订单 <span aria-hidden="true">→</span>
+          </Link>
+        </div>
+        {!recent.length ? (
+          <p className="desk-empty">暂无订单</p>
+        ) : (
+          <div className="desk-scroll" role="region" aria-labelledby="recent-orders" tabIndex={0}>
+            <table className="data-table desk-table">
+              <thead>
+                <tr>
+                  <th scope="col">订单号</th>
+                  <th scope="col">买家邮箱</th>
+                  <th scope="col">下单时间</th>
+                  <th scope="col" className="text-right">
+                    金额
+                  </th>
+                  <th scope="col">订单状态</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recent.map((order) => {
+                  const status = STATUS_LABEL[order.status] ?? {
+                    label: order.status,
+                    tone: "neutral" as const,
+                  };
+                  return (
+                    <tr key={order.id}>
+                      <th scope="row" className="data">
+                        {order.orderNo}
+                      </th>
+                      <td>{order.email}</td>
+                      <td className="data">{order.createdAt.toLocaleString("zh-CN")}</td>
+                      <td className="data text-right">{formatMoney(order.totalCents)}</td>
+                      <td>
+                        <Badge
+                          tone={status.tone}
+                          live={order.status === "pending" || order.status === "paid"}
+                        >
+                          {status.label}
+                        </Badge>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     </div>
   );
@@ -66,9 +102,11 @@ export default async function AdminDashboard() {
 
 function StatCard({ label, value, href }: { label: string; value: number; href: string }) {
   return (
-    <Link href={href} className="rounded-md border border-line bg-surface p-4 hover:border-line-strong">
-      <p className="text-xs text-muted">{label}</p>
-      <p className="data mt-1 text-2xl font-semibold">{value}</p>
+    <Link href={href} className="desk-count">
+      <p>
+        {label} <span aria-hidden="true">↗</span>
+      </p>
+      <strong className="data">{value}</strong>
     </Link>
   );
 }

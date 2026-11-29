@@ -44,10 +44,7 @@ export function PayStatusActions({
   return (
     <div className="space-y-4">
       {paymentUrl ? (
-        <a
-          href={paymentUrl}
-          className="inline-flex h-10 w-full items-center justify-center rounded-sm bg-accent text-sm font-medium text-accent-fg transition-colors hover:bg-accent-hover active:scale-[0.98]"
-        >
+        <a href={paymentUrl} className="counter-primary w-full">
           继续付款
         </a>
       ) : null}
@@ -73,9 +70,13 @@ export function PayStatusActions({
             </Button>
           </form>
 
-          <form action={cancelAction} onSubmit={(event) => {
-            if (!window.confirm("确认向网关申请取消此订单？")) event.preventDefault();
-          }} className="space-y-3 border-t border-line pt-4">
+          <form
+            action={cancelAction}
+            onSubmit={(event) => {
+              if (!window.confirm("确认向网关申请取消此订单？")) event.preventDefault();
+            }}
+            className="space-y-3 border-t border-line pt-4"
+          >
             <input type="hidden" name="orderNo" value={orderNo} />
             <BuyerFields idPrefix="cancel" />
             <Button type="submit" variant="danger" disabled={cancelPending} className="w-full">
@@ -101,7 +102,14 @@ function BuyerFields({ idPrefix }: { idPrefix: string }) {
     <>
       <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-email`}>下单邮箱</Label>
-        <Input id={`${idPrefix}-email`} name="email" type="email" required placeholder="you@example.com" />
+        <Input
+          id={`${idPrefix}-email`}
+          name="email"
+          type="email"
+          autoComplete="email"
+          required
+          placeholder="you@example.com"
+        />
       </div>
       <div className="space-y-1.5">
         <Label htmlFor={`${idPrefix}-password`}>查单密码</Label>

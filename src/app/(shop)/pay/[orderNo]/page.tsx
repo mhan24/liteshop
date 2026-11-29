@@ -5,6 +5,7 @@ import { activePaymentUrl } from "@/server/order-query";
 import { getOrderWithItems } from "@/server/orders";
 import { formatMoney } from "@/lib/money";
 import { Badge } from "@/components/ui/input";
+import { CounterHeader, CounterPage } from "@/components/shop/counter";
 import { PayStatusActions } from "@/components/shop/pay-status";
 
 export const metadata: Metadata = {
@@ -37,79 +38,76 @@ export default async function PayPage({ params }: { params: Promise<{ orderNo: s
   };
 
   return (
-    <div className="mx-auto max-w-xl space-y-8">
-      <header className="space-y-2 border-b border-line pb-6">
-        <p className="eyebrow">订单状态</p>
-        <h1 className="text-3xl font-semibold tracking-[-0.025em]">{status.label}</h1>
-        <p className="text-sm leading-6 text-muted">{status.subtitle}</p>
-      </header>
-
-      <section className="space-y-6 rounded-md border border-line bg-surface p-6 sm:p-8">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-sm text-muted">状态</span>
-          <Badge tone={status.tone} live={order.status === "pending" || order.status === "paid"}>{status.label}</Badge>
-        </div>
-
-        <dl className="divide-y divide-line rounded-sm border border-line text-sm">
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
-            <dt className="text-muted">订单号</dt>
-            <dd className="font-mono">{order.orderNo}</dd>
+    <CounterPage>
+      <CounterHeader title="订单状态" back="商品目录" href="/" />
+      <div className="counter-ticket">
+        <section className="counter-panel space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="counter-heading">订单明细</h2>
+            <Badge tone={status.tone} live={order.status === "pending" || order.status === "paid"}>
+              {status.label}
+            </Badge>
           </div>
-          <div className="flex items-center justify-between gap-4 px-4 py-3">
-            <dt className="text-muted">金额</dt>
-            <dd className="text-lg font-semibold"><span className="data">{formatMoney(order.totalCents)}</span></dd>
-          </div>
-          {order.expiresAt && order.status === "pending" ? (
-            <div className="flex items-center justify-between gap-4 px-4 py-3">
-              <dt className="text-muted">付款截止</dt>
-              <dd>{order.expiresAt.toLocaleString("zh-CN")}</dd>
+          <dl className="counter-ledger">
+            <div>
+              <dt>订单号</dt>
+              <dd className="data select-all">{order.orderNo}</dd>
             </div>
-          ) : null}
-        </dl>
-
-        <ul className="divide-y divide-line overflow-hidden rounded-sm border border-line text-sm">
-          {items.map((i) => (
-            <li key={i.id} className="flex items-center justify-between gap-4 px-4 py-3">
-              <span>
-                {i.productName} · {i.skuName} × <span className="data">{i.quantity}</span>
-              </span>
-              <span className="text-muted"><span className="data">{formatMoney(i.lineTotalCents)}</span></span>
-            </li>
-          ))}
-        </ul>
-
-        {order.status === "paid" ? (
-          <p className="rounded-sm border border-tint-blue-fg/25 bg-tint-blue px-4 py-3 text-sm leading-6 text-tint-blue-fg">
-            可立即查看已交付的商品。其余明细将随处理进度更新。
-          </p>
-        ) : null}
-
-        {order.status === "completed" ? (
-          <p className="rounded-sm border border-tint-green-fg/25 bg-tint-green px-4 py-3 text-sm leading-6 text-tint-green-fg">
-            您可以查看各项交付结果或申请售后。
-          </p>
-        ) : null}
-
-        {order.status === "reconciling" ? (
-          <p className="rounded-sm border border-tint-yellow-fg/25 bg-tint-yellow px-4 py-3 text-sm leading-6 text-tint-yellow-fg">
-            收银台未返回明确结果，订单已保留待核实。请勿重复付款，核实完成后状态将自动更新。
-          </p>
-        ) : null}
-
-        {order.status === "closed" ? (
-          <p className="rounded-sm border border-line bg-surface-2 px-4 py-3 text-sm leading-6 text-muted">
-            订单已关闭，预留库存已释放。如需购买，请重新下单。
-          </p>
-        ) : null}
-
-        {(order.status === "paid" || order.status === "completed") && (
-          <div className="flex flex-wrap gap-5 text-sm">
-            <Link href="/orders/query" className="underline">凭查单密码查看</Link>
-            <Link href="/account" className="underline">前往会员账户</Link>
+            {order.expiresAt && order.status === "pending" && (
+              <div>
+                <dt>付款截止</dt>
+                <dd className="data">{order.expiresAt.toLocaleString("zh-CN")}</dd>
+              </div>
+            )}
+          </dl>
+          <ul className="counter-order-list">
+            {items.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <strong>{item.productName}</strong>
+                  <p className="text-sm text-muted">
+                    {item.skuName} × <span className="data">{item.quantity}</span>
+                  </p>
+                </div>
+                <span className="data">{formatMoney(item.lineTotalCents)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <aside className="counter-stub counter-summary">
+          <div>
+            <p className="text-sm text-muted">订单金额</p>
+            <p className="counter-amount mt-1">{formatMoney(order.totalCents)}</p>
           </div>
-        )}
-        <PayStatusActions orderNo={order.orderNo} status={order.status} paymentUrl={await activePaymentUrl(order, payment)} />
-      </section>
-    </div>
+          <p>{status.subtitle}</p>
+          {order.status === "paid" && (
+            <p className="text-sm text-muted">可先查看已交付的商品，其余明细会随处理进度更新。</p>
+          )}
+          {order.status === "reconciling" && (
+            <p className="text-sm text-tint-yellow-fg">请勿重复付款。核实完成后会自动更新状态。</p>
+          )}
+          {order.status === "closed" && (
+            <Link href="/" className="counter-primary">
+              继续选购
+            </Link>
+          )}
+          {(order.status === "paid" || order.status === "completed") && (
+            <>
+              <Link href="/orders/query" className="counter-primary">
+                凭查单密码查看交付
+              </Link>
+              <Link href="/account" className="text-center text-sm underline">
+                前往会员账户
+              </Link>
+            </>
+          )}
+          <PayStatusActions
+            orderNo={order.orderNo}
+            status={order.status}
+            paymentUrl={await activePaymentUrl(order, payment)}
+          />
+        </aside>
+      </div>
+    </CounterPage>
   );
 }

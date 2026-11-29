@@ -1,3 +1,4 @@
+import { DeskHeading } from "@/components/admin/desk-heading";
 import { listAllProducts, listCategories, type ProductView } from "@/server/catalog";
 import { requireAdminPageSession } from "@/server/admin-auth";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -40,36 +41,38 @@ function ProductFields({ product, categories }: { product?: ProductView; categor
 export default async function AdminProductsPage() {
   const { csrf } = await requireAdminPageSession();
   const [items, categories] = await Promise.all([listAllProducts(), listCategories()]);
-  return <div className="space-y-6">
-    <h1 className="text-xl font-semibold">商品与分类</h1>
-    <Card><CardHeader><CardTitle>分类</CardTitle></CardHeader><CardContent className="space-y-3">
-      <details><summary>新建分类</summary>
-        <AdminForm action={saveCategoryAction} csrf={csrf} submitLabel="创建分类" variant="outline" className="grid gap-3 pt-3 sm:grid-cols-2"><CategoryFields /></AdminForm>
-      </details>
-      {categories.map((category) => <details className="border-t border-line pt-3" key={category.id}>
-        <summary>{category.name}</summary>
-        <AdminForm action={saveCategoryAction} csrf={csrf} submitLabel="保存分类" variant="outline" className="grid gap-3 py-3 sm:grid-cols-2"><CategoryFields category={category} /></AdminForm>
-        <AdminForm action={deleteCategoryAction} csrf={csrf} submitLabel="删除分类" variant="danger" inline confirmText="删除后，该分类下的商品会变为无分类。确认删除？"><input type="hidden" name="id" value={category.id} /></AdminForm>
-      </details>)}
-    </CardContent></Card>
-    <Card><CardHeader><CardTitle>新建商品</CardTitle></CardHeader><CardContent>
-      <AdminForm action={createProductAction} csrf={csrf} submitLabel="创建商品" className="grid gap-3 sm:grid-cols-2"><ProductFields categories={categories} /></AdminForm>
-    </CardContent></Card>
-    <section className="space-y-3"><h2 className="text-lg font-semibold">全部商品</h2>
-      {!items.length && <p className="text-sm text-muted">暂无商品</p>}
-      {items.map((product) => <details key={product.id} className="space-y-4 rounded-md border border-line bg-surface p-5">
-        <summary className="cursor-pointer">{product.name} · {product.skus.length} 种规格 · {product.status === "on" ? "上架" : "下架"}</summary>
+  return <div className="desk-page">
+    <DeskHeading title="商品与分类"><a className="desk-primary" href="#add-product">新建商品 <span aria-hidden="true">↓</span></a></DeskHeading>
+    <section className="desk-ledger"><div className="desk-section-title"><h2>全部商品</h2><span className="data">{items.length} 件</span></div>
+      {!items.length && <p className="desk-empty">暂无商品</p>}
+      {items.map((product) => <details key={product.id} className="desk-product space-y-4">
+        <summary className="desk-product-line"><span className="desk-identity"><strong>{product.name}</strong><span className="data">{product.slug}</span></span><span className="data">{product.skus.length} 种规格</span><span>{product.status === "on" ? "已上架" : "已下架"}</span><span className="desk-fold" aria-hidden="true" /></summary>
         <AdminForm csrf={csrf} action={updateProductAction} submitLabel="保存商品" variant="outline" className="grid gap-3 sm:grid-cols-2">
           <ProductFields product={product} categories={categories} />
         </AdminForm>
         {product.skus.map((sku) => <AdminForm key={sku.id} csrf={csrf} action={saveSkuAction} submitLabel="保存规格" variant="outline">
           <input type="hidden" name="productId" value={product.id} /><SkuFields sku={sku} />
         </AdminForm>)}
-        <details><summary>添加规格</summary><AdminForm csrf={csrf} action={saveSkuAction} submitLabel="添加规格" variant="outline">
+        <details className="desk-disclosure"><summary>添加规格</summary><AdminForm csrf={csrf} action={saveSkuAction} submitLabel="添加规格" variant="outline">
           <input type="hidden" name="productId" value={product.id} /><SkuFields />
         </AdminForm></details>
         <AdminForm action={deleteProductAction} csrf={csrf} submitLabel="删除商品" variant="danger" inline confirmText="删除后会永久移除商品、规格和关联卡密。确认删除？"><input type="hidden" name="id" value={product.id} /></AdminForm>
       </details>)}
     </section>
+    <div className="desk-catalog-forms">
+    <Card className="desk-panel" id="add-product"><CardHeader><CardTitle>新建商品</CardTitle></CardHeader><CardContent>
+      <AdminForm action={createProductAction} csrf={csrf} submitLabel="创建商品" variant="outline" className="grid gap-3 sm:grid-cols-2"><ProductFields categories={categories} /></AdminForm>
+    </CardContent></Card>
+    <Card className="desk-panel"><CardHeader><CardTitle>分类</CardTitle></CardHeader><CardContent className="space-y-3">
+      <details className="desk-disclosure"><summary>新建分类</summary>
+        <AdminForm action={saveCategoryAction} csrf={csrf} submitLabel="创建分类" variant="outline" className="grid gap-3 pt-3 sm:grid-cols-2"><CategoryFields /></AdminForm>
+      </details>
+      {categories.map((category) => <details className="desk-disclosure" key={category.id}>
+        <summary>{category.name}</summary>
+        <AdminForm action={saveCategoryAction} csrf={csrf} submitLabel="保存分类" variant="outline" className="grid gap-3 py-3 sm:grid-cols-2"><CategoryFields category={category} /></AdminForm>
+        <AdminForm action={deleteCategoryAction} csrf={csrf} submitLabel="删除分类" variant="danger" inline confirmText="删除后，该分类下的商品会变为无分类。确认删除？"><input type="hidden" name="id" value={category.id} /></AdminForm>
+      </details>)}
+    </CardContent></Card>
+    </div>
   </div>;
 }
