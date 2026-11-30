@@ -669,6 +669,40 @@ describe("管理员鉴权", () => {
     expect(await db.$count(auditLogs, eq(auditLogs.action, "product.delete"))).toBe(0);
   });
 
+  it("已下架商品的部分编辑保留状态，拒绝不认识的上架选项", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { productId } = await seedAutoProduct("offline", 0);
+    const [category] = await db.insert(categories).values({ name: "有分类", slug: "group" }).returning();
+    const savedFields = { status: "off" as const, categoryId: category!.id, description: "商品介绍",
+      seoDescription: "搜索简介", imageUrl: "https://shop.test/image.png" };
+    await db.update(products).set(savedFields).where(eq(products.id, productId));
+    const form = new FormData();
+    for (const [key, value] of Object.entries({ csrf: owner.csrf, id: String(productId), editVersion: "1",
+      name: "更名", slug: "offline", status: "invalid" })) form.set(key, value);
+    expect((await updateProductAction(null, form)).ok).toBe(false);
+    form.delete("status");
+    expect((await updateProductAction(null, form)).ok).toBe(true);
+    expect((await db.select().from(products))[0]).toMatchObject({ ...savedFields, name: "更名", editVersion: 2 });
+    form.set("editVersion", "2");
+    form.set("status", "on");
+    for (const key of ["categoryId", "description", "seoDescription", "imageUrl"]) form.set(key, "");
+    expect((await updateProductAction(null, form)).ok).toBe(true);
+    expect((await db.select().from(products))[0]).toMatchObject({
+      status: "on", categoryId: null, description: "", seoDescription: null, imageUrl: null,
+    });
+  });
+
+  it("卡密导入只为批内的唯一内容分配库存编号", async () => {
+    const { skuId } = await seedAutoProduct("batch-unique", 0);
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const form = new FormData();
+    for (const [key, value] of Object.entries({ csrf: owner.csrf, skuId: String(skuId),
+      label: "导入测试", content: ["FIRST", " FIRST ", "SECOND"].join("\n") })) form.set(key, value);
+    expect(await importCardsAction(null, form)).toMatchObject({ ok: true, message: "已导入 2 条，跳过重复 1 条" });
+    expect(await db.select({ id: cards.id, content: cards.content }).from(cards).orderBy(cards.id))
+      .toEqual([{ id: 1, content: "FIRST" }, { id: 2, content: "SECOND" }]);
+  });
+
   it("从旧页面保存介绍或删除商品都不能覆盖其他人的下架操作", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     const { productId } = await seedAutoProduct("listed-product", 1);
@@ -730,6 +764,22 @@ describe("管理员鉴权", () => {
     expect((await db.select().from(categories))[0]!.name).toBe("已改名");
     form.set("editVersion", "2");
     expect((await deleteCategoryAction(null, form)).ok).toBe(true);
+  });
+
+  it("分类改名保留未提交的网址、说明及排序，显式留空仍可重新生成网址", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const [category] = await db.insert(categories).values({ name: "旧名", slug: "permalink", description: "说明", sortOrder: 9 }).returning();
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: owner.csrf, id: String(category!.id), editVersion: "1", name: "New Name",
+    })) form.set(key, value);
+    expect((await saveCategoryAction(null, form)).ok).toBe(true);
+    expect((await db.select().from(categories))[0]).toMatchObject({ name: "New Name", slug: "permalink", description: "说明", sortOrder: 9 });
+    expect((await db.select().from(auditLogs).where(eq(auditLogs.action, "category.save")))[0]?.detail).toBe("permalink");
+    form.set("editVersion", "2");
+    for (const key of ["slug", "description", "sortOrder"]) form.set(key, "");
+    expect((await saveCategoryAction(null, form)).ok).toBe(true);
+    expect((await db.select().from(categories))[0]).toMatchObject({ slug: "new-name", description: "", sortOrder: 0 });
   });
 
   it("同一时刻创建两个中文分类会生成各自的网址标识", async () => {

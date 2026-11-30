@@ -108,6 +108,37 @@ describe("支付回调（webhook）", () => {
     expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("pending");
   });
 
+  it("LitePay 按原始十进制金额验签并精确比对实付快照", async () => {
+    const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("exact-decimal");
+    await db.update(payments).set({ expectedAmount: "90071992547.000001" }).where(eq(payments.id, payment.id));
+    const notify = (actual: string) => {
+      const fields = { trade_id: payment.providerRef, order_id: order.orderNo, status: 2, amount: "1.00", actual_amount: actual };
+      const body = JSON.stringify({ ...fields, signature: litepaySign(fields, lipayTestHelpers.token) })
+        .replace('"amount":"1.00"', '"amount":1.00').replace(`"actual_amount":"${actual}"`, `"actual_amount":${actual}`);
+      return handlePaymentWebhook("litepay", body);
+    };
+    expect((await notify("90071992547.000002")).respond).toBe("fail");
+    expect(await db.$count(deliveries)).toBe(0);
+    expect((await notify("90071992547.000001")).handled).toBe(true);
+    expect(await db.$count(deliveries)).toBe(1);
+  });
+
+  it("支付尝试与订单的美元金额不一致时保留交易和库存", async () => {
+    const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("attempt-amount");
+    const originalRef = payment.providerRef!;
+    await db.update(payments).set({ amountCents: 99, providerRef: null }).where(eq(payments.id, payment.id));
+    const notify = () => handlePaymentWebhook("litepay", lipayTestHelpers.signedNotify({
+      orderNo: order.orderNo, providerRef: originalRef, amountCents: order.totalCents, status: 2,
+    }));
+    expect((await notify()).respond).toBe("fail");
+    expect(await db.select({ status: orders.status }).from(orders)).toEqual([{ status: "pending" }]);
+    expect(await db.select({ ref: payments.providerRef }).from(payments)).toEqual([{ ref: null }]);
+    expect(await db.$count(cards, eq(cards.status, "reserved"))).toBe(1);
+    expect(await db.$count(deliveries)).toBe(0);
+    await db.update(payments).set({ amountCents: order.totalCents }).where(eq(payments.id, payment.id));
+    expect((await notify()).handled).toBe(true);
+  });
+
   it("非成功通知（status≠2）：记录后忽略，订单不变", async () => {
     const { r, order, payment } = await createPendingOrder("wait1");
     const result = await handlePaymentWebhook(

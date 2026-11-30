@@ -81,8 +81,8 @@ const categorySchema = z.object({
     .trim()
     .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
     .optional(),
-  description: z.string().max(500).default(""),
-  sortOrder: z.coerce.number().int().min(0).max(9999).default(0),
+  description: z.string().max(500).optional(),
+  sortOrder: z.coerce.number().int().min(0).max(9999).optional(),
 });
 
 export async function saveCategoryAction(
@@ -93,8 +93,8 @@ export async function saveCategoryAction(
     const parsed = categorySchema.safeParse({
       name: formData.get("name"),
       slug: String(formData.get("slug") ?? "").trim() || undefined,
-      description: String(formData.get("description") ?? ""),
-      sortOrder: formData.get("sortOrder") ?? 0,
+      description: formData.get("description") ?? undefined,
+      sortOrder: formData.get("sortOrder") ?? undefined,
     });
     if (!parsed.success) return { ok: false, message: "请填写分类名称；URL 标识仅支持小写字母、数字和短横线" };
     const slug =
@@ -105,19 +105,21 @@ export async function saveCategoryAction(
         .replace(/^-+|-+$/g, "") || `cat-${crypto.randomUUID()}`);
     try {
       const error = await db.transaction(async (tx) => {
-        const values = { ...parsed.data, slug };
+        let savedSlug = slug;
         if (formData.has("id")) {
           const id = Number(formData.get("id"));
           if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "分类无效" };
           const [row] = await tx.update(categories)
-            .set({ ...values, updatedAt: new Date(), editVersion: sql`${categories.editVersion} + 1` })
+            .set({ ...parsed.data, slug: formData.has("slug") ? slug : undefined,
+              updatedAt: new Date(), editVersion: sql`${categories.editVersion} + 1` })
             .where(and(eq(categories.id, id), eq(categories.editVersion, readEditVersion(formData))))
-            .returning({ id: categories.id });
+            .returning({ slug: categories.slug });
           if (!row) return { ok: false, message: "分类已变更或被删除，请刷新后核对。" };
+          savedSlug = row.slug;
         } else {
-          await tx.insert(categories).values(values);
+          await tx.insert(categories).values({ ...parsed.data, slug });
         }
-        await auditAdminWrite(tx, session, "category.save", slug);
+        await auditAdminWrite(tx, session, "category.save", savedSlug);
         return null;
       });
       if (error) return error;
@@ -161,27 +163,16 @@ const productSchema = z.object({
     .string()
     .trim()
     .regex(/^[a-z0-9][a-z0-9-]{1,127}$/),
-  description: z.string().max(20_000).default(""),
-  status: z.enum(["on", "off"]),
-  imageUrl: z.string().trim().max(2000).nullable(),
-  seoDescription: z.string().trim().max(300).nullable(),
-  categoryId: z.coerce.number().int().positive().nullable(),
+  description: z.string().max(20_000).optional(),
+  status: z.enum(["on", "off"]).optional(),
+  imageUrl: z.string().trim().max(2000).refine(value => !value || normalizeHttpUrl(value) !== null)
+    .transform(value => value || null).optional(),
+  seoDescription: z.string().trim().max(300).transform(value => value || null).optional(),
+  categoryId: z.string().trim().transform(value => value ? Number(value) : null).pipe(z.int32().positive().nullable()).optional(),
 });
 
 function parseProductForm(formData: FormData): z.infer<typeof productSchema> | null {
-  const catRaw = String(formData.get("categoryId") ?? "").trim();
-  const imageRaw = String(formData.get("imageUrl") ?? "").trim();
-  // 商品图会渲染为 <img src> 与 og:image：只接受 http/https
-  if (imageRaw && !normalizeHttpUrl(imageRaw)) return null;
-  return productSchema.safeParse({
-    name: formData.get("name"),
-    slug: String(formData.get("slug") ?? "").trim(),
-    description: String(formData.get("description") ?? ""),
-    status: formData.get("status") === "off" ? "off" : "on",
-    imageUrl: imageRaw || null,
-    seoDescription: String(formData.get("seoDescription") ?? "").trim() || null,
-    categoryId: catRaw === "" ? null : Number(catRaw),
-  }).data ?? null;
+  return productSchema.safeParse(Object.fromEntries(formData)).data ?? null;
 }
 
 export async function createProductAction(
@@ -359,7 +350,7 @@ export async function importCardsAction(
       const [sku] = await tx.select({ type: skus.fulfillmentType }).from(skus).where(eq(skus.id, skuId)).for("no key update");
       if (sku?.type !== "auto") return null;
       const [batch] = await tx.insert(cardBatches).values({ skuId, label }).returning({id: cardBatches.id});
-      const { rowCount } = await tx.insert(cards).values(lines.map((content) => ({ skuId, batchId: batch!.id, content })))
+      const { rowCount } = await tx.insert(cards).values([...new Set(lines)].map((content) => ({ skuId, batchId: batch!.id, content })))
         .onConflictDoNothing();
       const count = rowCount ?? 0;
       if (count) await tx.update(skus).set({ editVersion: sql`${skus.editVersion} + 1` }).where(eq(skus.id, skuId));

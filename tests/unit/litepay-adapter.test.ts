@@ -121,6 +121,16 @@ describe("LitePay 建单", () => {
     }
   );
 
+  it("按建单回执的原始金额核对关单，不能舍去低于一分的尾数", async () => {
+    const response = (amount: string) => new Response(
+      `{"status_code":200,"data":{"order_id":"${input.orderNo}","trade_id":"T1","status":4,"amount":${amount}}}`
+    );
+    stubFetch(() => response("12.3400000000000001"));
+    expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("unknown");
+    stubFetch(() => response("12.340000"));
+    expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("closed");
+  });
+
   it.each([3, 4])("识别网关终态 %s，核对订单号和金额后保留交易号", async (status) => {
     stubFetch(() => Response.json({ status_code: 200, data: {
       status, trade_id: "T1", order_id: input.orderNo, amount: "12.34", expiration_time: 0,

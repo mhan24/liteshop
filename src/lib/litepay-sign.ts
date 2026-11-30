@@ -51,12 +51,20 @@ export function safeEqualHex(a: string, b: string): boolean {
   return timingSafeEqual(ba, bb);
 }
 
+/** Node 24 提供数字的原始拼写；验签和金额校验都须在浮点舍入之前读取它。 */
+export function parseLitepayJson(raw: string): unknown {
+  return JSON.parse(raw, (key: string, value: unknown, context?: { source: string }) => {
+    if ((key === "amount" || key === "actual_amount") && typeof value === "number") return context!.source;
+    return value;
+  });
+}
+
 /** 解析回调 JSON，必须为普通对象（防 null/数组导致 TypeError） */
 export function parseJsonObject(
-  raw: string
+  raw: string, parse: (text: string) => unknown = JSON.parse
 ): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
   try {
-    const parsed: unknown = JSON.parse(raw);
+    const parsed = parse(raw);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, error: "回调报文必须是 JSON 对象" };
     }

@@ -3,7 +3,7 @@ import { and, eq, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, payments, notifyLogs } from "@/db/schema";
 import { revealSecret } from "@/lib/secret-box";
-import { parseJsonObject, sha256Hex } from "@/lib/litepay-sign";
+import { parseJsonObject, parseLitepayJson, sha256Hex } from "@/lib/litepay-sign";
 import { toMinorUnits } from "@/lib/money";
 import type { Tx } from "../db-tx";
 import { deliverPaidLines } from "../fulfillment";
@@ -25,7 +25,7 @@ export async function handlePaymentWebhook(channel: GatewayType, rawBody: string
   const rejected = (message: string): WebhookResult => ({
     respond: channel === "litepay" ? "fail" : "success", handled: false, message,
   });
-  const parsed = parseJsonObject(rawBody);
+  const parsed = parseJsonObject(rawBody, channel === "litepay" ? parseLitepayJson : JSON.parse);
   if (!parsed.ok) return rejected(parsed.error);
 
   let token = MOCK_TOKEN;
@@ -101,17 +101,20 @@ async function processWebhook(
   }
 
   // 定位支付记录：优先 (channel, providerRef)
-  const paymentRows = await tx
-    .select()
+  const fields = {
+    id: payments.id, orderId: payments.orderId, status: payments.status, providerRef: payments.providerRef,
+    isCurrent: payments.isCurrent, amountCents: payments.amountCents, expectedAmount: payments.expectedAmount,
+  };
+  let [payment] = await tx
+    .select(fields)
     .from(payments)
     .where(and(eq(payments.channel, channel), eq(payments.providerRef, payload.providerRef)))
     .limit(1);
-  let payment = paymentRows[0];
 
   // 响应丢失时先核对渠道与金额，再把已验签的交易号绑定到当前尝试。
   // 已关闭的订单也保留晚到账的证据，交给下方的人工核对分支。
   if (!payment) {
-    const [current] = await tx.select().from(payments).where(and(
+    const [current] = await tx.select(fields).from(payments).where(and(
       eq(payments.orderId, order.id), eq(payments.channel, channel), eq(payments.isCurrent, true),
       isNull(payments.providerRef),
     )).limit(1);
@@ -131,14 +134,13 @@ async function processWebhook(
   } catch {
     return { respond: unaccepted, handled: false, message: "回调金额非法" };
   }
-  if (amountMinor !== order.totalCents) {
+  if (amountMinor !== order.totalCents || amountMinor !== payment.amountCents) {
     return { respond: unaccepted, handled: false, message: `金额不匹配: ${String(payload.amount)}` };
   }
-  if (
-    payment.expectedAmount &&
-    (!payload.actualAmount || normalizeAmount(payload.actualAmount) !== normalizeAmount(payment.expectedAmount))
-  ) {
-    return { respond: unaccepted, handled: false, message: "actual_amount 与快照不匹配" };
+  if (payment.expectedAmount !== null) {
+    const expected = normalizeAmount(payment.expectedAmount);
+    if (expected === null || !payload.actualAmount || normalizeAmount(payload.actualAmount) !== expected)
+      return { respond: unaccepted, handled: false, message: "actual_amount 与快照不匹配" };
   }
 
   if (payment.providerRef === null) {
@@ -184,7 +186,10 @@ async function processWebhook(
   return { respond: "success", handled: true, message: completed ? "已确认支付并发放卡密" : "已确认支付，人工规格等待交付" };
 }
 
-function normalizeAmount(v: string): string {
-  const n = Number(v);
-  return Number.isFinite(n) ? String(n) : v.trim();
+function normalizeAmount(value: string): string | null {
+  const decimal = /^(\d+)(?:\.(\d+))?$/.exec(value.trim());
+  if (!decimal) return null;
+  const whole = decimal[1]!.replace(/^0+(?=\d)/, "");
+  const fraction = (decimal[2] ?? "").replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole;
 }

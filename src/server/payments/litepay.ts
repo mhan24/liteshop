@@ -1,5 +1,5 @@
 import { normalizeHttpUrl } from "@/lib/http-url";
-import { litepaySign, safeEqualHex } from "@/lib/litepay-sign";
+import { litepaySign, parseLitepayJson, safeEqualHex } from "@/lib/litepay-sign";
 import { minorToNumber, SITE_CURRENCY, toMinorUnits } from "@/lib/money";
 import { isPostgresText } from "@/lib/postgres-text";
 import { revealSecret } from "@/lib/secret-box";
@@ -188,7 +188,7 @@ export const litepayAdapter: PaymentAdapter = {
 
     let json: unknown;
     try {
-      json = await res.json();
+      json = parseLitepayJson(await res.text());
     } catch {
       return { kind: "unknown", message: "创建订单响应无法解析（网关可能已建单）" };
     }
