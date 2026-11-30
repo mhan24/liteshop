@@ -159,12 +159,10 @@ export async function resolveReconcilingAsPaid(
       .where(eq(orders.id, order.id));
     await tx.update(payments).set({ status: "confirmed", confirmedAt: new Date(), updatedAt: new Date() })
       .where(and(eq(payments.orderId, order.id), eq(payments.isCurrent, true)));
-    const { shortStock } = await deliverPaidLines(tx, order.id);
-    if (shortStock) await notifyPaidUndelivered(tx, orderNo);
+    const { problem } = await deliverPaidLines(tx, order.id);
+    if (problem) await notifyPaidUndelivered(tx, orderNo, problem);
     await recordAudit(tx, "order.reconcile_paid", orderNo);
-    return !shortStock
-      ? { ok: true, message: "已确认到账并处理订单行" }
-      : { ok: true, message: "已确认到账，但可用卡密不足，请补货后点击「重试发卡」" };
+    return { ok: true, message: problem ? `已确认到账，${problem}` : "已确认到账并处理订单行" };
   });
 }
 
@@ -174,11 +172,10 @@ export async function retryDelivery(orderNo: string, recordAudit: RecordOrderAud
     const order = await lockOrderByNo(tx, orderNo);
     if (!order) return { ok: false, message: "订单不存在" };
     if (order.status !== "paid") return { ok: false, message: "当前订单状态无需重试发卡" };
-    const { completed, shortStock } = await deliverPaidLines(tx, order.id);
+    const { completed, problem } = await deliverPaidLines(tx, order.id);
     await recordAudit(tx, "order.retry_delivery", orderNo);
-    return !shortStock
-      ? { ok: true, message: completed ? "订单已全部交付" : "自动交付已完成，余下规格等待人工交付" }
-      : { ok: false, message: "可用卡密不足，请先导入卡密再重试" };
+    if (problem) return { ok: false, message: problem };
+    return { ok: true, message: completed ? "订单已全部交付" : "自动交付已完成，余下规格等待人工交付" };
   });
 }
 
@@ -201,5 +198,5 @@ export async function getOrderWithItems(orderNo: string) {
     id: orderItems.id, productName: orderItems.productName, skuName: orderItems.skuName,
     quantity: orderItems.quantity, lineTotalCents: orderItems.lineTotalCents,
   }).from(orderItems).where(eq(orderItems.orderId, row.order.id)).orderBy(asc(orderItems.id));
-  return { ...row, items };
+  return { order: row.order, items, paymentUrl: items.length ? activePaymentUrl(row.order, row.payment) : null };
 }

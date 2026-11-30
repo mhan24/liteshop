@@ -6,6 +6,10 @@
 # 推荐用 crypt 远端包一层：文件在本机加密后才上传，存储服务商只看到密文。
 # 未配置时只打印提醒，不做任何事。
 set -eu
+if [ "$#" -gt 0 ] && { [ "$#" -ne 1 ] || [ "$1" != "--once" ]; }; then
+  echo "用法：$0 [--once]" >&2
+  exit 2
+fi
 
 KEEP_DAYS="${OFFSITE_KEEP_DAYS:-30}"
 log() { echo "[offsite] $(date '+%F %T') $*"; }

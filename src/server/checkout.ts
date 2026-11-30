@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { orderOwners } from "@/db/identity";
 import { orders, orderItems, payments, products, skus } from "@/db/schema";
@@ -64,7 +64,8 @@ async function readCheckoutReceipt(orderId: string, queryPassword: string | null
     orderNo: orders.orderNo, status: orders.status, totalCents: orders.totalCents, expiresAt: orders.expiresAt,
     ownerId: orderOwners.buyerId, payment: paymentLinkFields,
   }).from(orders).leftJoin(orderOwners, eq(orderOwners.orderId, orders.id))
-    .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true)))
+    .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true),
+      exists(db.select({ id: orderItems.id }).from(orderItems).where(eq(orderItems.orderId, orders.id)))))
     .where(eq(orders.id, orderId));
   if (!row) throw new OrderError("ORDER_NOT_FOUND", "订单不存在，请重新核对。");
   assertCheckoutOwner(row.ownerId, memberId);

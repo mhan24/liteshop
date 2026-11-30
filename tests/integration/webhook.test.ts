@@ -3,7 +3,6 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { cards, deliveries, notifyLogs, orderItems, orders, payments } from "@/db/schema";
 import { adminCloseOrder, createOrder, getOrderWithItems, handlePaymentWebhook, resumePayment } from "@/server/orders";
-import { activePaymentUrl } from "@/server/order-query";
 import { litepaySign } from "@/lib/litepay-sign";
 import { encryptSecret, revealSecret } from "@/lib/secret-box";
 import * as gateways from "@/server/payments";
@@ -240,7 +239,7 @@ describe("LitePay 渠道回调", () => {
     }
     await db.update(payments).set({ paymentUrl: "https://pay.test.local/pay/stale-trade" }).where(eq(payments.id, payment.id));
     const stale = (await getOrderWithItems(r.orderNo))!;
-    expect(activePaymentUrl(stale.order, stale.payment)).toBeNull();
+    expect(stale.paymentUrl).toBeNull();
     expect((await resume()).ok).toBe(false);
     await db.update(payments).set({ paymentUrl: payment.paymentUrl }).where(eq(payments.id, payment.id));
     await db.update(payments).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(payments.id, payment.id));

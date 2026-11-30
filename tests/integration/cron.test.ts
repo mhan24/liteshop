@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import type { PoolClient } from "pg";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { db, pool } from "@/db";
 import { deliveries, notifications } from "@/db/schema";
@@ -18,6 +18,17 @@ import { POST } from "@/app/api/cron/maintenance/route";
 
 const smtpSend = vi.hoisted(() => vi.fn());
 vi.mock("nodemailer", () => ({ default: { createTransport: () => ({ sendMail: smtpSend }) } }));
+
+it("独立 Worker 拒绝误拼或多余的参数", () => {
+  for (const args of [["--once", "extra"], ["--onec"]]) {
+    const run = spawnSync(process.execPath, ["--import", "tsx", "scripts/worker.ts", ...args], {
+      env: { ...process.env, DATABASE_URL: "postgres://unused@127.0.0.1:1/unused" },
+      encoding: "utf8", timeout: 5000, killSignal: "SIGKILL",
+    });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("[--once]");
+  }
+});
 
 it("独立 Worker 连续收到停机信号后完成本轮数据库清理", async () => {
   await resetDb();

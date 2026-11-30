@@ -177,12 +177,11 @@ async function processWebhook(
     .set({ status: "confirmed", confirmedAt: new Date(), updatedAt: new Date() })
     .where(eq(payments.id, payment.id));
 
-  const { completed, shortStock } = await deliverPaidLines(tx, order.id);
-  if (shortStock) await notifyPaidUndelivered(tx, order.orderNo);
+  const { completed, problem } = await deliverPaidLines(tx, order.id);
+  if (problem) await notifyPaidUndelivered(tx, order.orderNo, problem);
   await markHandled();
-  return !shortStock
-    ? { respond: "success", handled: true, message: completed ? "已确认支付并发放卡密" : "已确认支付，人工规格等待交付" }
-    : { respond: "success", handled: false, message: "已确认支付，但卡密不足，待人工处理" };
+  if (problem) return { respond: "success", handled: false, message: `已确认支付，${problem}` };
+  return { respond: "success", handled: true, message: completed ? "已确认支付并发放卡密" : "已确认支付，人工规格等待交付" };
 }
 
 function normalizeAmount(v: string): string {

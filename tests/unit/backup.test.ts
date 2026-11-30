@@ -26,6 +26,16 @@ function run(script: string, args: string[], env: Record<string, string>) {
   });
 }
 
+it.each(["backup", "offsite"])("%s 拒绝误拼或多余的参数且不会启动任务", (script) => {
+  for (const tool of ["psql", "rclone", "sleep"]) stub(tool, 'touch "$BACKUP_DIR/invoked"; exit 17');
+  for (const args of [["--onec"], ["--once", "extra"], [""]]) {
+    const result = run(script, args, { RCLONE_CONFIG_OFFSITE_TYPE: "local" });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("[--once]");
+    expect(readdirSync(dir)).not.toContain("invoked");
+  }
+});
+
 it("恢复失败保留旧备份、清理临时库并报告失败", () => {
   writeFileSync(join(dir, "liteshop-old.dump"), "previous");
   stub("pg_dump", 'for file do :; done; echo archive > "$file"');

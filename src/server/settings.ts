@@ -165,8 +165,7 @@ export async function getSmtpConfig(): Promise<SmtpConfig> {
 /* ===== Turnstile 人机验证（下单与查单两个公开入口共用） ===== */
 
 /** 是否强制人机验证：总开关开启且两把 Key 都已配置（缺一不生效，避免半配置态拦死所有人） */
-export async function isTurnstileEnforced(): Promise<boolean> {
-  const c = await getConfig();
+export function isTurnstileEnforced(c: AppConfig): boolean {
   return c.turnstileEnabled && c.turnstileSiteKey !== "" && c.turnstileSecretEnc !== "";
 }
 
@@ -179,18 +178,7 @@ export interface TurnstileClientConfig {
 
 /** 前台配置（仅站点 Key；Secret 只在服务端使用，绝不下发） */
 export async function getTurnstileClientConfig(): Promise<TurnstileClientConfig> {
-  const [enforced, c] = await Promise.all([isTurnstileEnforced(), getConfig()]);
+  const c = await getConfig();
+  const enforced = isTurnstileEnforced(c);
   return { enabled: enforced, siteKey: enforced ? c.turnstileSiteKey : "", fallback: c.turnstileFallback };
-}
-
-export async function getTurnstileSecretKey(): Promise<string> {
-  return revealSecret((await getConfig()).turnstileSecretEnc);
-}
-
-/**
- * 验证服务不可用时的降级开关：开启后，前端拿不到 token（加载失败）仍可提交，
- * 服务端跳过 siteverify，由下单/查单频率限制兜底。适用于买家到 Cloudflare 网络不稳定的场景。
- */
-export async function isTurnstileFallbackEnabled(): Promise<boolean> {
-  return (await getConfig()).turnstileFallback;
 }

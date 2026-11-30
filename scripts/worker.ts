@@ -8,7 +8,13 @@ process.on("SIGTERM", () => stop.abort());
 process.on("SIGINT", () => stop.abort());
 
 async function main() {
-  const once = process.argv.includes("--once");
+  const args = process.argv.slice(2);
+  const once = args.length === 1 && args[0] === "--once";
+  if (args.length && !once) {
+    console.error("用法：worker [--once]");
+    process.exitCode = 2;
+    return;
+  }
   try {
     do {
       try {

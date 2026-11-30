@@ -97,6 +97,16 @@ describe("下单人机验证（checkoutAction）", () => {
     expect(await db.select().from(orders)).toHaveLength(0);
   });
 
+  it("已配置的密钥无法解密时在本地提示验证不可用", async () => {
+    await enforceTurnstile(true);
+    await updateConfig({ turnstileSecretEnc: "enc:v1:unreadable" });
+    const fetchMock = stubSiteverify(false);
+    const result = await checkoutAction(checkoutForm("test-token"));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("人机验证暂不可用") });
+    expect(await db.select().from(orders)).toHaveLength(0);
+  });
+
   it("降级开关开启：空 token 放行且不调 siteverify", async () => {
     await enforceTurnstile(true);
     const fetchMock = stubSiteverify(true);

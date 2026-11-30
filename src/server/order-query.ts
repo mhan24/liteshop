@@ -73,6 +73,7 @@ export async function readOrderView(orderId: string) {
     const items = lines.map((line) => ({
       ...line, deliveryContent: paid ? line.deliveryContent : null, cases: casesByItem.get(line.id) ?? [],
     }));
+    if (order.status !== "pending" || !items.length) return { order, items, payment: null };
     const [payment] = await tx.select(paymentLinkFields).from(payments).where(and(eq(payments.orderId, orderId), eq(payments.isCurrent, true)));
     return { order, items, payment };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });

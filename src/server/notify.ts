@@ -40,11 +40,11 @@ export function notifyLatePayment(executor: Db, orderNo: string, providerRef: st
   );
 }
 
-export function notifyPaidUndelivered(executor: Db, orderNo: string) {
+export function notifyPaidUndelivered(executor: Db, orderNo: string, reason: string) {
   return enqueue(
     executor,
     "paid_undelivered",
-    `🚨 已付款但库存不足\n订单号：${orderNo} 已确认收款，但可用卡密不足。\n请导入卡密后，在后台「订单」页点击「重试发卡」。`
+    `🚨 已付款待交付\n订单号：${orderNo}\n${reason}`
   );
 }
 

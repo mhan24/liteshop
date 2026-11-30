@@ -1,9 +1,12 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { auditLogs, deliveries, orderItems, orders } from "@/db/schema";
 import type { Tx } from "./db-tx";
 import { sellLineCards } from "./inventory";
 
-type PaidLine = typeof orderItems.$inferSelect;
+const deliveryFields = {
+  id: orderItems.id, orderId: orderItems.orderId, productName: orderItems.productName, skuName: orderItems.skuName,
+};
+type PaidLine = Pick<typeof orderItems.$inferSelect, keyof typeof deliveryFields>;
 
 async function recordDelivery(tx: Tx, line: PaidLine, content: string, cardIds: number[]) {
   await tx.insert(deliveries).values({
@@ -14,17 +17,21 @@ async function recordDelivery(tx: Tx, line: PaidLine, content: string, cardIds: 
 }
 
 async function completeIfDelivered(tx: Tx, orderId: string) {
-  const [pending] = await tx.select({ id: orderItems.id }).from(orderItems)
-    .where(and(eq(orderItems.orderId, orderId), eq(orderItems.fulfillmentStatus, "pending"))).limit(1);
-  if (pending) return false;
-  await tx.update(orders).set({ status: "completed", completedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(orders.id, orderId), eq(orders.status, "paid")));
-  return true;
+  const [summary] = await tx.select({
+    delivered: sql<boolean | null>`bool_and(${orderItems.fulfillmentStatus} = 'delivered')`,
+  }).from(orderItems).where(eq(orderItems.orderId, orderId));
+  const delivered = summary!.delivered;
+  if (delivered === null) return { completed: false, problem: "订单缺少商品明细，请人工核对" };
+  if (delivered) {
+    await tx.update(orders).set({ status: "completed", completedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(orders.id, orderId), eq(orders.status, "paid")));
+  }
+  return { completed: delivered, problem: null };
 }
 
 // Callers hold the paid order's row lock. A manual line never prevents an automatic line from shipping.
 export async function deliverPaidLines(tx: Tx, orderId: string) {
-  const pending = await tx.select().from(orderItems).where(and(
+  const pending = await tx.select({ ...deliveryFields, skuId: orderItems.skuId, quantity: orderItems.quantity }).from(orderItems).where(and(
     eq(orderItems.orderId, orderId), eq(orderItems.fulfillmentStatus, "pending"),
     eq(orderItems.fulfillmentType, "auto"),
   )).orderBy(asc(orderItems.skuId), asc(orderItems.id));
@@ -37,15 +44,16 @@ export async function deliverPaidLines(tx: Tx, orderId: string) {
     }
     await recordDelivery(tx, line, picked.map((card) => card.content).join("\n"), picked.map((card) => card.id));
   }
-  return { completed: await completeIfDelivered(tx, orderId), shortStock };
+  if (shortStock) return { completed: false, problem: "可用卡密不足，请补货后点击「重试发卡」" };
+  return completeIfDelivered(tx, orderId);
 }
 
 export async function manualFulfill(tx: Tx, orderNo: string, itemId: number, content: string, actor: string) {
   const value = content.trim();
   if (!value || value.length > 10000) return { ok: false, message: "交付内容须为 1 至 10000 个字符" };
-  const [order] = await tx.select().from(orders).where(eq(orders.orderNo, orderNo)).for("update");
+  const [order] = await tx.select({ id: orders.id, status: orders.status }).from(orders).where(eq(orders.orderNo, orderNo)).for("update");
   if (!order || order.status !== "paid") return { ok: false, message: "仅可交付已付款且未完成的订单" };
-  const [item] = await tx.select().from(orderItems).where(and(
+  const [item] = await tx.select(deliveryFields).from(orderItems).where(and(
     eq(orderItems.orderId, order.id), eq(orderItems.id, itemId),
     eq(orderItems.fulfillmentType, "manual"), eq(orderItems.fulfillmentStatus, "pending"),
   ));

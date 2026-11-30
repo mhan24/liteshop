@@ -1,6 +1,10 @@
 #!/bin/sh
 # 每天备份，保留最近 BACKUP_KEEP 份。周日额外做完整恢复演练。
 set -eu
+if [ "$#" -gt 0 ] && { [ "$#" -ne 1 ] || [ "$1" != "--once" ]; }; then
+  echo "用法：$0 [--once]" >&2
+  exit 2
+fi
 umask 077
 export LC_ALL=C
 

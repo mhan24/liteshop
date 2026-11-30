@@ -20,6 +20,16 @@ describe("环境变量校验", () => {
     expect(parseEnv({ ...base, NODE_ENV: "development", ADMIN_PASSWORD_HASH: "" }).ADMIN_PASSWORD_HASH).toBe("");
   });
 
+  it("监听端口只接受 1 到 65535 的十进制数字，包括显式设置站点地址时", () => {
+    for (const PORT of ["65536", "1e3", "0x50", "12.5", "0", ""]) {
+      expect(() => parseEnv({ ...base, PORT, SITE_URL: "https://shop.example" })).toThrow(/PORT/);
+    }
+    for (const PORT of ["1", "03000", "65535"]) {
+      expect(parseEnv({ ...base, PORT }).PORT).toBe(Number(PORT));
+    }
+    expect(parseEnv(base).PORT).toBe(3000);
+  });
+
   it("SITE_URL 使用 HTTP(S) 源地址，保留端口", () => {
     expect(parseEnv({ ...base, SITE_URL: "https://Shop.Example:8443/" }).SITE_URL).toBe("https://shop.example:8443");
     expect(parseEnv({ ...base, PORT: "3100" }).SITE_URL).toBe("http://localhost:3100");

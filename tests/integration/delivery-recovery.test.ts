@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db, pool } from "@/db";
-import { cards, deliveries, orders, payments } from "@/db/schema";
-import { adminCloseOrder, createOrder, handlePaymentWebhook, resumePayment, retryDelivery, sweepExpired } from "@/server/orders";
+import { cards, deliveries, notifications, orderItems, orders, payments } from "@/db/schema";
+import { adminCloseOrder, createOrder, getOrderWithItems, handlePaymentWebhook, resolveReconcilingAsPaid, resumePayment, retryDelivery, sweepExpired } from "@/server/orders";
+import { recoverCheckout } from "@/server/checkout";
+import { queryOrder } from "@/server/order-query";
 import { buildMockNotifyBody, mockAdapter } from "@/server/payments/mock";
 import { recordOrderAudit, orderWithPayment, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
@@ -18,6 +20,44 @@ describe("发卡恢复与支付尝试", () => {
   async function orderRow(orderNo: string) {
     return (await db.select().from(orders).where(eq(orders.orderNo, orderNo)))[0]!;
   }
+
+  it("待支付订单丢失明细时，查单、状态页和恢复回执均停止提供收银台链接", async () => {
+    const { skuId } = await seedAutoProduct("no-cashier", 1);
+    const email = "buyer@test.dev", checkoutKey = crypto.randomUUID();
+    const receipt = await createOrder({ checkoutKey, email, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    expect(receipt.paymentUrl).toBeTruthy();
+    const order = await orderRow(receipt.orderNo);
+    await db.delete(orderItems).where(eq(orderItems.orderId, order.id));
+    const view = (await queryOrder(email, order.orderNo, receipt.queryPassword))!;
+    const page = (await getOrderWithItems(order.orderNo))!;
+    const recovered = (await recoverCheckout(checkoutKey, email))!;
+    expect([view.paymentUrl, page.paymentUrl, recovered.paymentUrl]).toEqual([null, null, null]);
+    expect(recovered).toMatchObject({ orderNo: order.orderNo, queryPassword: receipt.queryPassword, status: "pending" });
+  });
+
+  it.each(["callback", "admin"])("缺少全部明细时确认收款，保留库存并通知人工核对：%s", async (source) => {
+    const { skuId } = await seedAutoProduct("no-lines", 1);
+    const { orderNo } = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    const { order, payment } = await orderWithPayment(orderNo);
+    await db.delete(orderItems).where(eq(orderItems.orderId, order.id));
+
+    if (source === "callback") {
+      const body = buildMockNotifyBody({ orderNo, providerRef: payment.providerRef!, amountCents: 100, status: 2 });
+      expect(await handlePaymentWebhook("mock", body)).toMatchObject({ respond: "success", message: expect.stringContaining("缺少商品明细") });
+      expect((await handlePaymentWebhook("mock", body)).respond).toBe("success");
+    } else {
+      await db.update(orders).set({ status: "reconciling" }).where(eq(orders.id, order.id));
+      expect(await resolveReconcilingAsPaid(orderNo, recordOrderAudit)).toMatchObject({ ok: true, message: expect.stringContaining("缺少商品明细") });
+    }
+    expect(await retryDelivery(orderNo, recordOrderAudit)).toMatchObject({ ok: false, message: expect.stringContaining("缺少商品明细") });
+    expect(await orderWithPayment(orderNo)).toMatchObject({ order: { status: "paid", completedAt: null }, payment: { status: "confirmed" } });
+    expect((await db.select().from(cards).where(eq(cards.reservedOrderId, order.id))).map(c => c.status)).toEqual(["reserved"]);
+    expect(await db.select().from(deliveries).where(eq(deliveries.orderId, order.id))).toHaveLength(0);
+    const notices = await db.select().from(notifications).where(eq(notifications.kind, "paid_undelivered"));
+    expect(notices.map(n => n.text)).toEqual([expect.stringContaining(orderNo)]);
+    expect(notices[0]!.text).toContain("缺少商品明细");
+  });
 
   it("锁定的卡被删 → 支付后停在 paid 且不卖出任何卡；补货后重试发卡成功", async () => {
     const { skuId, batchId } = await seedAutoProduct("rs1", 2);

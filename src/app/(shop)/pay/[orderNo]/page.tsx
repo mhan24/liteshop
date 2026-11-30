@@ -1,7 +1,6 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { activePaymentUrl } from "@/server/order-query";
 import { getOrderWithItems } from "@/server/orders";
 import { formatMoney } from "@/lib/money";
 import { Badge } from "@/components/ui/input";
@@ -29,7 +28,7 @@ export default async function PayPage({ params }: { params: Promise<{ orderNo: s
   const { orderNo } = await params;
   const data = await getOrderWithItems(orderNo);
   if (!data) notFound();
-  const { order, items, payment } = data;
+  const { order, items, paymentUrl } = data;
   const status = STATUS_META[order.status] ?? {
     label: order.status,
     tone: "neutral" as const,
@@ -103,7 +102,7 @@ export default async function PayPage({ params }: { params: Promise<{ orderNo: s
           <PayStatusActions
             orderNo={order.orderNo}
             status={order.status}
-            paymentUrl={activePaymentUrl(order, payment)}
+            paymentUrl={paymentUrl}
           />
         </aside>
       </div>

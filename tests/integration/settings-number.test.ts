@@ -4,7 +4,7 @@ import { generateMetadata } from "@/app/layout";
 import { getGatewayStatus } from "@/server/payments";
 import { db } from "@/db";
 import { encryptSecret } from "@/lib/secret-box";
-import { getConfig, getSiteUrl, getSmtpConfig, invalidateConfig, isTurnstileEnforced, updateConfig } from "@/server/settings";
+import { getConfig, getSiteUrl, getSmtpConfig, getTurnstileClientConfig, invalidateConfig, updateConfig } from "@/server/settings";
 import { resetDb } from "../helpers";
 
 /** 有类型的站点配置：默认值、逐字段容错、并发自增、缓存失效、凭据只认密文 */
@@ -67,7 +67,7 @@ describe("站点配置（app_config）", () => {
       (1, '{"smtpPassEnc": "plain", "turnstileEnabled": true, "turnstileSiteKey": "k", "turnstileSecretEnc": "plain"}'::jsonb)`);
     invalidateConfig();
     expect((await getSmtpConfig()).pass).toBe("");
-    expect(await isTurnstileEnforced()).toBe(false);
+    expect((await getTurnstileClientConfig()).enabled).toBe(false);
     await updateConfig({ smtpPassEnc: encryptSecret("p@ss") });
     expect((await getSmtpConfig()).pass).toBe("p@ss");
   });

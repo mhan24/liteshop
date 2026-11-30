@@ -8,7 +8,7 @@ import { normalizeAdminPath } from "./admin-path";
  */
 const schema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  PORT: z.coerce.number().int().positive().default(3000),
+  PORT: z.string().regex(/^\d+$/).transform(Number).pipe(z.int().min(1).max(65535)).default(3000),
   SITE_URL: z.string().transform((value, ctx) => {
     const origin = normalizeSiteOrigin(value);
     if (origin) return origin;
