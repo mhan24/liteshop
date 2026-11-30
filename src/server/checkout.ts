@@ -95,7 +95,7 @@ function normalizeItems(items: CheckoutItemInput[]) {
     throw new OrderError("INVALID_INPUT", "购物车须包含 1 至 20 项规格");
   const merged = new Map<number, CheckoutItemInput & { inputValues: Record<string, string> }>();
   for (const item of items) {
-    if (!Number.isSafeInteger(item.skuId) || item.skuId < 1 || !Number.isInteger(item.quantity) ||
+    if (!Number.isInteger(item.skuId) || item.skuId < 1 || item.skuId > 2_147_483_647 || !Number.isInteger(item.quantity) ||
         item.quantity < 1 || item.quantity > 99) throw new OrderError("INVALID_INPUT", "请检查规格和数量");
     if (!Number.isSafeInteger(item.unitPriceCents) || item.unitPriceCents < 0)
       throw new OrderError("INVALID_INPUT", "请重新核对商品单价");

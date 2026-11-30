@@ -19,8 +19,8 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
   const migrate = (cwd?: string, ...args: string[]) => promisify(execFile)(process.execPath, [resolve("scripts/db/migrate.mjs"), ...args], {
     cwd, env: { ...process.env, DATABASE_URL: url.href },
   });
-  const seed = (password: string) => promisify(execFile)(process.execPath, ["--import", "tsx", "scripts/db/seed.ts"], {
-    env: { ...process.env, NODE_ENV: "development", DATABASE_URL: url.href, ADMIN_PASSWORD: password },
+  const seed = (password: string, username = "first-owner") => promisify(execFile)(process.execPath, ["--import", "tsx", "scripts/db/seed.ts"], {
+    env: { ...process.env, NODE_ENV: "development", DATABASE_URL: url.href, ADMIN_USER: username, ADMIN_PASSWORD: password },
   });
   try {
     const migrations = readMigrationFiles({ migrationsFolder: "./drizzle" });
@@ -47,9 +47,17 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
       await rm(fixture, { recursive: true, force: true });
     }
     await expect(seed("")).rejects.toThrow("ADMIN_PASSWORD");
-    await Promise.all([seed("dev-only-password"), seed("dev-only-password")]);
+    await test.query("ALTER TABLE admins ADD CONSTRAINT reject_test_owner CHECK (username <> 'fixture-owner')");
+    const refused = await seed("dev-only-password", "fixture-owner").then(() => "", (error: { stderr: string }) => error.stderr);
+    expect(refused).toContain("23514");
+    expect(refused).not.toMatch(/scrypt:16384:8:1:|fixture-owner/);
+    await test.query("ALTER TABLE admins DROP CONSTRAINT reject_test_owner");
+    await Promise.all([seed("dev-only-password"), seed("another-password", "another-owner")]);
     const seeded = await test.query("SELECT (SELECT count(*)::int FROM admins) AS admins, (SELECT count(*)::int FROM skus) AS skus, (SELECT count(*)::int FROM cards) AS cards");
     expect(seeded.rows[0]).toEqual({ admins: 1, skus: 3, cards: 15 });
+    await test.query("UPDATE admins SET username = 'renamed-owner' WHERE role = 'owner'");
+    await seed("", "old-configured-name");
+    expect((await test.query("SELECT username FROM admins")).rows).toEqual([{ username: "renamed-owner" }]);
 
     await test.query("INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('future', 9999999999999)");
     await expect(migrate(undefined, "--check")).rejects.toThrow(`第 ${migrations.length + 1} 条迁移与当前版本不符`);

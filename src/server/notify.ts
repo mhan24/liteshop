@@ -20,8 +20,8 @@ type Db = Tx | typeof db;
 const MAX_ATTEMPTS = 5;
 const STALE_MS = 24 * 3600_000;
 
-async function enqueue(executor: Db, kind: Kind, text: string): Promise<void> {
-  await executor.insert(notifications).values({ kind, text: text.slice(0, 3500) });
+async function enqueue(executor: Db, kind: Kind, ...messages: string[]): Promise<void> {
+  if (messages.length) await executor.insert(notifications).values(messages.map(text => ({ kind, text: text.slice(0, 3500) })));
 }
 
 export function notifyReconciling(executor: Db, orderNo: string, totalCents: number, reason: string) {
@@ -73,21 +73,21 @@ export async function notifyLowStockCrossings(
     })
     .from(skus)
     .where(inArray(skus.id, [...quantities.keys()]));
+  const messages: string[] = [];
   for (const r of rows) {
     const after = Number(r.n);
     const before = after + (quantities.get(r.id) ?? 0);
     const soldOut = after === 0 && before > 0;
     const crossed = after < lowStockThreshold && before >= lowStockThreshold;
     if (soldOut || crossed) {
-      await enqueue(
-        tx,
-        "stock_low",
+      messages.push(
         soldOut
           ? `📦 商品已售罄：${r.name}\n可售库存为 0，请在后台补货。`
           : `📦 库存偏低：${r.name}\n当前可售仅剩 ${after} 件（预警阈值 ${lowStockThreshold}）。`
       );
     }
   }
+  await enqueue(tx, "stock_low", ...messages);
 }
 
 /* ===== 投递 ===== */
@@ -149,7 +149,7 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
   const detail = typeof json?.description === "string" ? json.description.replaceAll(token, "***").slice(0, 500) : "";
   const error = `HTTP ${res.status} ${detail}`.trim();
   const code = res.ok ? json?.error_code : res.status;
-  if (code === 502 || code === 503 || code === 504) return { ok: false, error, serviceUnavailable: true };
+  if (typeof code === "number" && code >= 500 && code < 600) return { ok: false, error, serviceUnavailable: true };
   const migratedTo = json?.parameters?.migrate_to_chat_id;
   if (code === 400 && Number.isSafeInteger(migratedTo))
     return { ok: false, error: `Telegram 群组已迁移，请将 Chat ID 更新为 ${migratedTo}`, targetUnavailable: true };

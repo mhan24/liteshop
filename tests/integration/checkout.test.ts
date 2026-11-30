@@ -27,6 +27,20 @@ describe("游客下单（createOrder）", () => {
     await resetDb();
   });
 
+  it.each([
+    [2_147_483_647, "PRODUCT_NOT_FOUND"], [2_147_483_648, "INVALID_INPUT"],
+  ])("规格号 %i 在结算入口返回确定的拒单结果", async (skuId, code) => {
+    const input = { checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] };
+    const form = new FormData();
+    form.set("buyerId", "");
+    form.set("email", input.email);
+    form.set("checkoutKey", input.checkoutKey);
+    form.set("items", JSON.stringify(input.items));
+    expect(await checkoutAction(form)).toMatchObject({ ok: false, submissionRejected: true });
+    await expect(createOrder(input)).rejects.toMatchObject({ code });
+    expect(await db.$count(orders)).toBe(0);
+  });
+
   it("成功下单：锁定卡密、金额按服务端价格计算、返回一次性查单密码", async () => {
     const { skuId } = await seedAutoProduct("p1", 5, 990);
     const result = await createOrder({

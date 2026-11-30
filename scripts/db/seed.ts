@@ -1,9 +1,11 @@
 import { localDatabaseUrl } from "./local-database.mjs";
 import { hashPassword } from "../../src/lib/admin-password";
+import { errorCategory } from "../../src/lib/error-category";
+import { bootstrapOwner } from "../../src/server/bootstrap-owner";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool } from "pg";
-import { eq } from "drizzle-orm";
-import { admins, cardBatches, cards, categories, products, skus } from "../../src/db/schema";
+import { DatabaseError, Pool } from "pg";
+import { DrizzleQueryError, eq } from "drizzle-orm";
+import { cardBatches, cards, categories, products, skus } from "../../src/db/schema";
 
 /**
  * 种子数据（开发/演示）：管理员（env 引导）+ 演示分类/商品/卡密。
@@ -31,14 +33,11 @@ async function main() {
 
   try {
     await db.transaction(async (tx) => {
-      const adminUser = process.env.ADMIN_USER ?? "admin";
-      const existing = await tx.select({ id: admins.id }).from(admins).where(eq(admins.username, adminUser)).limit(1);
-      if (!existing.length) {
+      await bootstrapOwner(tx, process.env.ADMIN_USER ?? "admin", () => {
         const password = process.env.ADMIN_PASSWORD;
         if (!password) throw new Error("请设置 ADMIN_PASSWORD 后创建开发管理员");
-        await tx.insert(admins).values({ username: adminUser, passwordHash: await hashPassword(password), role: "owner" })
-          .onConflictDoNothing();
-      }
+        return hashPassword(password);
+      });
 
       await tx.insert(categories).values({
         slug: "demo", name: "演示分类", description: "用于本地开发与功能演示的商品分类。", sortOrder: 0,
@@ -72,6 +71,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("[seed] 失败:", err);
+  const databaseError = err instanceof DrizzleQueryError || err instanceof DatabaseError;
+  console.error("[seed] 失败:", databaseError ? errorCategory(err) : err instanceof Error ? err.message : "未知错误");
   process.exit(1);
 });

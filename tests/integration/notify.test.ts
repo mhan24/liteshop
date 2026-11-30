@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { db } from "@/db";
-import { cards, notifications, orders, telegramCooldowns } from "@/db/schema";
+import { cards, notifications, orders, skus, telegramCooldowns } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
 import { createOrder, handlePaymentWebhook, resolveReconcilingAsPaid, resumePayment } from "@/server/orders";
 import { flushNotifications, notifyLowStockCrossings, sendTestNotification } from "@/server/notify";
@@ -52,6 +52,25 @@ describe("运营通知", () => {
       await notifyLowStockCrossings(tx, [{ skuId, quantity: 1 }], 0);
     });
     expect(await kinds()).toEqual(["stock_low"]);
+  });
+
+  it("一笔订单同时售罄 20 个规格时一次入队，每个规格都有独立通知", async () => {
+    const { productId, skuId } = await seedAutoProduct("last-card", 1);
+    const manual = await db.insert(skus).values(Array.from({ length: 19 }, (_, index) => ({
+      productId, code: `service-${index}`, name: "服务", priceCents: 100, fulfillmentType: "manual" as const, manualStock: 1,
+    }))).returning({ id: skus.id, code: skus.code });
+    const capture = vi.spyOn(pg.Client.prototype, "query");
+    await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [skuId, ...manual.map(row => row.id)].map(id => ({ skuId: id, unitPriceCents: 100, quantity: 1 })) });
+    const writes = capture.mock.calls.filter(([query]) => {
+      const text = typeof query === "string" ? query : (query as { text?: string }).text;
+      return text?.startsWith('insert into "notifications"');
+    });
+    expect(writes).toHaveLength(1);
+    const notices = await db.select().from(notifications).where(eq(notifications.kind, "stock_low"));
+    expect(notices.map(row => row.text.split("\n")[0]).sort()).toEqual(
+      ["last-card", ...manual.map(row => row.code)].map(code => `📦 商品已售罄：${code}`).sort()
+    );
   });
 
   it("网关结果未知 → 待核实通知（含原因）", async () => {
@@ -172,10 +191,10 @@ describe("运营通知", () => {
     }
   });
 
-  it("Telegram 服务暂不可用时每轮暂停，恢复后补发所有尚未过期的通知", async () => {
+  it.each([500, 503])("Telegram 返回 HTTP %i 时每轮暂停，恢复后补发所有尚未过期的通知", async (status) => {
     await updateConfig({ telegramEnabled: true, telegramBotTokenEnc: encryptSecret("TEST"), telegramChatId: "123" });
     await db.insert(notifications).values(["a", "b"].map(text => ({ kind: "test" as const, text, attempts: 4 })));
-    const post = vi.fn(async () => new Response("Service unavailable", { status: 503 }));
+    const post = vi.fn(async () => new Response("Service unavailable", { status }));
     vi.stubGlobal("fetch", post);
     for (let i = 0; i < 5; i++) await flushNotifications();
     expect((await db.select().from(notifications)).map(row => row.attempts)).toEqual([4, 4]);

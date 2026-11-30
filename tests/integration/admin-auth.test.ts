@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { revalidatePath } from "next/cache";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
+import { env } from "@/lib/env";
 import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
@@ -19,7 +20,6 @@ import {
   endAdminSession,
   getAdminSession,
   loginAdmin,
-  ensureAdminBootstrapped,
 } from "@/server/admin-auth";
 import { resetDb, seedAutoProduct } from "../helpers";
 
@@ -59,9 +59,26 @@ describe("管理员鉴权", () => {
 
   it("表为空且未配置 env 哈希时不引导", async () => {
     await resetDb();
-    await ensureAdminBootstrapped();
+    expect(await loginAdmin(env.ADMIN_USER, "no-owner-yet")).toBeNull();
     const rows = await db.select().from(admins);
     expect(rows).toHaveLength(0);
+  });
+
+  it("首次引导拒绝损坏的密码哈希，修正配置后仍可创建并登录店主", async () => {
+    await resetDb();
+    const original = env.ADMIN_PASSWORD_HASH;
+    try {
+      env.ADMIN_PASSWORD_HASH = "incomplete-scrypt-hash";
+      await expect(loginAdmin(env.ADMIN_USER, "first-owner-password")).rejects.toThrow("ADMIN_PASSWORD_HASH");
+      expect(await db.$count(admins)).toBe(0);
+      env.ADMIN_PASSWORD_HASH = await hashPassword("first-owner-password");
+      expect(await loginAdmin(env.ADMIN_USER, "first-owner-password")).toMatchObject({ role: "owner" });
+      env.ADMIN_PASSWORD_HASH = "obsolete-bootstrap-setting";
+      expect(await loginAdmin(env.ADMIN_USER, "first-owner-password")).toMatchObject({ role: "owner" });
+      expect(await db.$count(admins)).toBe(1);
+    } finally {
+      env.ADMIN_PASSWORD_HASH = original;
+    }
   });
 
   it("错误密码连续失败触发限速（锁定中正确密码也拒绝）", async () => {

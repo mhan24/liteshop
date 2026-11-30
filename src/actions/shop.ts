@@ -36,12 +36,13 @@ export interface ActionResult<T = undefined> {
   data?: T;
 }
 
+const skuIdSchema = z.int32().positive();
 const checkoutSchema = z.object({
   email: z.string().trim().email().max(200),
   note: z.string().max(500).optional(),
   checkoutKey: z.string().uuid(),
   items: z
-    .array(z.object({ skuId: z.number().int().positive(), unitPriceCents: z.number().int().nonnegative(), quantity: z.number().int().min(1).max(99),
+    .array(z.object({ skuId: skuIdSchema, unitPriceCents: z.number().int().nonnegative(), quantity: z.number().int().min(1).max(99),
       cartLineId: z.string().regex(/^[0-9a-f]{32}$/).optional(),
       inputValues: z.record(z.string().min(1).max(50), z.string().trim().min(1).max(500)).optional(),
     }))
@@ -74,7 +75,7 @@ async function clientIp(): Promise<string> {
 }
 
 export async function quoteCartAction(ids: number[]) {
-  const parsed = z.array(z.number().int().min(1).max(2147483647)).min(1).max(20).safeParse(ids);
+  const parsed = z.array(skuIdSchema).min(1).max(20).safeParse(ids);
   return parsed.success ? getCheckoutSkus(parsed.data) : [];
 }
 

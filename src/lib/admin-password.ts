@@ -18,9 +18,12 @@ export async function hashPassword(password: string): Promise<string> {
   return prefix + salt.toString("hex") + ":" + hash.toString("hex");
 }
 
+export function parseAdminPasswordHash(stored: string) {
+  return stored.startsWith(prefix) ? /^([0-9a-f]{32}):([0-9a-f]{128})$/.exec(stored.slice(prefix.length)) : null;
+}
+
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  if (!stored.startsWith(prefix)) return false;
-  const fields = /^([0-9a-f]{32}):([0-9a-f]{128})$/.exec(stored.slice(prefix.length));
+  const fields = parseAdminPasswordHash(stored);
   if (!fields) return false;
   const actual = await derive(password, Buffer.from(fields[1]!, "hex"));
   return timingSafeEqual(actual, Buffer.from(fields[2]!, "hex"));

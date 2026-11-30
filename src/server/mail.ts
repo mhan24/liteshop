@@ -56,8 +56,9 @@ export async function sendMail(cfg: SmtpConfig, to: string, subject: string, tex
     return { ok: true };
   } catch (err) {
     if (err instanceof Error) {
-      const { code, originalCode, responseCode } = err as Error & { code?: string; originalCode?: string; responseCode?: number };
-      if (code === "EAUTH") return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据", channelUnavailable: true };
+      const { code, originalCode, responseCode, command } = err as Error & { code?: string; originalCode?: string; responseCode?: number; command?: string };
+      if (code === "EAUTH" || (command === "MAIL FROM" && responseCode === 530))
+        return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据及连接设置", channelUnavailable: true };
       if (responseCode === 421 || code === "EDNS" || code === "ETLS" || (originalCode && smtpSetupErrors.has(originalCode)))
         return { ok: false, error: "无法连接 SMTP 服务，请检查邮件服务器和连接设置", channelUnavailable: true };
     }

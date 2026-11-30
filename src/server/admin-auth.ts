@@ -9,21 +9,12 @@ import { admins, adminSessions, auditLogs } from "@/db/schema";
 import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import { env } from "@/lib/env";
 import { rateLimit, resetRateLimit, clientIpFromHeaders } from "@/lib/rate-limit";
+import { bootstrapOwner } from "./bootstrap-owner";
 
 const COOKIE_NAME = "ls_admin";
 const SESSION_TTL_SECONDS = 8 * 3600;
 
 /* ===== 管理员账号 ===== */
-
-export async function ensureAdminBootstrapped(): Promise<void> {
-  if (!env.ADMIN_PASSWORD_HASH) return;
-  const rows = await db.select({ id: admins.id }).from(admins).limit(1);
-  if (rows.length > 0) return;
-  await db
-    .insert(admins)
-    .values({ username: env.ADMIN_USER, role: "owner", passwordHash: env.ADMIN_PASSWORD_HASH })
-    .onConflictDoNothing();
-}
 
 export interface AdminSession {
   id: number;
@@ -40,9 +31,12 @@ export async function loginAdmin(username: string, password: string): Promise<Ad
   const limited = rateLimit(key, 5, 15 * 60_000);
   if (!limited.ok) return null;
 
-  await ensureAdminBootstrapped();
-  const rows = await db.select().from(admins).where(eq(admins.username, username)).limit(1);
-  const admin = rows[0];
+  const findAdmin = () => db.select().from(admins).where(eq(admins.username, username)).limit(1);
+  let [admin] = await findAdmin();
+  if (!admin && env.ADMIN_PASSWORD_HASH && username === env.ADMIN_USER.trim()) {
+    await db.transaction((tx) => bootstrapOwner(tx, username, () => env.ADMIN_PASSWORD_HASH));
+    [admin] = await findAdmin();
+  }
   if (!admin) {
     // 抹平「用户不存在」与「密码错误」的时间差
     await verifyPassword(password, `scrypt:16384:8:1:${"00".repeat(16)}:${"00".repeat(64)}`);
