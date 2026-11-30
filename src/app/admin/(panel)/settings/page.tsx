@@ -155,7 +155,7 @@ export default async function AdminSettingsPage() {
               <input
                 type="checkbox"
                 name="litepayEnabled"
-                defaultChecked={gateway.type === "litepay" && gateway.ready}
+                defaultChecked={gateway.enabled}
                 className="size-4"
               />
               启用网关（停用期间前台无法下单）

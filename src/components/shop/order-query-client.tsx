@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { queryOrderAction, type QuerySuccess } from "@/actions/shop";
+import { queryOrderAction, type ActionResult, type QuerySuccess } from "@/actions/shop";
 import { TurnstileWidget } from "./turnstile-widget";
 import Link from "next/link";
 import { CounterHeader } from "./counter";
@@ -128,7 +128,7 @@ export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
         </form>
       </div>
 
-      {state?.ok && state.data ? <QueryResult data={state.data} guestEmail={state.email} /> : null}
+      {state?.ok && state.data ? <QueryResult key={state.data.order.orderNo} data={state.data} guestEmail={state.email} /> : null}
     </div>
   );
 }
@@ -144,6 +144,20 @@ export function QueryResult({
 }) {
   const { order, totalDisplay } = data;
   const status = statusMeta(order.status);
+  const [submitted, setSubmitted] = useState<QuerySuccess["order"]["items"][number]["cases"]>([]);
+  async function submitSupport(_: ActionResult | null, form: FormData) {
+    const result = await requestSupportAction(null, form);
+    if (!member && result.data) {
+      const opened = { ...result.data, events: [] };
+      setSubmitted((previous) => [...previous.filter((c) => c.itemId !== opened.itemId), opened]);
+    }
+    return { ok: result.ok, message: result.message };
+  }
+  const items = order.items.map((item) => {
+    const opened = submitted.find((c) => c.itemId === item.id);
+    if (!opened || item.cases.some((c) => c.id >= opened.id)) return item;
+    return { ...item, cases: [...item.cases, opened] };
+  });
 
   return (
     <section className="counter-sheet space-y-6">
@@ -174,8 +188,9 @@ export function QueryResult({
         ) : null}
       </dl>
 
+      {!member && <p role="status" className="sr-only">{submitted.length > 0 && `售后申请 #${submitted.at(-1)!.id} 已提交。`}</p>}
       <ul className="divide-y divide-line rounded-sm border border-line">
-        {order.items.map((item) => (
+        {items.map((item) => (
           <li key={item.id} className="space-y-3 px-4 py-4 text-sm">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -242,7 +257,7 @@ export function QueryResult({
                 <details>
                   <summary className="cursor-pointer text-muted">申请售后</summary>
                   <div className="mt-3">
-                    <BuyerForm action={requestSupportAction} label="提交售后申请" secondary>
+                    <BuyerForm action={submitSupport} label="提交售后申请" secondary>
                       <input type="hidden" name="orderNo" value={order.orderNo} />
                       <input type="hidden" name="itemId" value={item.id} />
                       <input type="hidden" name="lastCaseId" value={item.cases.at(-1)?.id ?? 0} />

@@ -92,6 +92,24 @@ export async function checkBuyerFlows(browser, base) {
       assert.equal(await emailField.inputValue(), "");
     }
 
+    const reason = "请核实本次浏览器交付";
+    await page.getByText("申请售后", { exact: true }).click();
+    await page.getByLabel("请再次输入查单密码").fill(password);
+    await page.getByLabel("问题说明").fill(reason);
+    await page.getByRole("button", { name: "提交售后申请" }).click();
+    await page.getByRole("heading", { name: /售后.*处理中/ }).waitFor({ timeout: 5000 });
+    await page.getByText(reason, { exact: true }).waitFor();
+    assert.equal(await page.getByText("申请售后", { exact: true }).count(), 0);
+    const cases = await pool.query("SELECT id FROM support_cases WHERE item_id=$1", [line.id]);
+    assert.equal(cases.rowCount, 1);
+    await pool.query("UPDATE support_cases SET status='closed' WHERE id=$1", [cases.rows[0].id]);
+    await noField.fill(orderNo);
+    await emailField.fill(email);
+    await passwordField.fill(password);
+    await page.getByRole("button", { name: "查询", exact: true }).click();
+    await page.getByRole("heading", { name: /售后.*已关闭/ }).waitFor();
+    await page.getByText("申请售后", { exact: true }).waitFor();
+
     const second = await context.newPage();
     const tabs = [page, second];
     await Promise.all(tabs.map((tab) => tab.goto(base + "/products/demo-service")));
@@ -168,7 +186,20 @@ export async function checkBuyerFlows(browser, base) {
     await pool.query("INSERT INTO buyers (email, password_hash) VALUES ($1,$2)", [email, await hash(accountPassword)]);
     const created = new Date("2026-05-04T23:45:00.000Z");
     await pool.query("UPDATE orders SET created_at=$2 WHERE order_no=$1", [orderNo, created]);
-    await page.goto(base + "/account");
+    await page.goto(base + "/account?mode=register");
+    await page.locator("#account-email").fill(email);
+    await page.getByLabel("邮件中的验证码").fill("000000000000");
+    await page.getByLabel("新密码（至少 12 个字符）").fill(accountPassword);
+    await page.getByRole("button", { name: "注册账户" }).click();
+    const invalidCode = page.getByText("验证码无效、已过期，或账户状态与操作不符。");
+    await invalidCode.waitFor();
+    await page.getByRole("link", { name: "忘记密码" }).click();
+    await page.getByRole("heading", { name: "重置密码" }).waitFor();
+    assert.equal(await invalidCode.count(), 0, "另一项账户操作不应继承注册失败的提示");
+    assert.equal(await page.getByLabel("邮件中的验证码").inputValue(), "");
+    assert.equal(await page.getByLabel("新密码（至少 12 个字符）").inputValue(), "");
+    await page.getByRole("link", { name: "返回登录" }).click();
+    await page.getByRole("heading", { name: "登录账户" }).waitFor();
     await page.getByLabel("邮箱", { exact: true }).fill(email);
     await page.getByLabel("密码", { exact: true }).fill(accountPassword);
     await page.getByRole("button", { name: "登录账户" }).click();

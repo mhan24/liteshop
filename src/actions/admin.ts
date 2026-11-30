@@ -24,7 +24,7 @@ import {
   retryDelivery,
   type RecordOrderAudit,
 } from "@/server/orders";
-import { sendTestEmail } from "@/server/mail";
+import { sendTestEmail, validSmtpSender } from "@/server/mail";
 import { sendTestNotification } from "@/server/notify";
 import {
   DEFAULT_TIMEOUT_SECONDS,
@@ -558,7 +558,7 @@ export async function saveSmtpAction(
     if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, message: "SMTP 端口无效，需为 1–65535 之间的整数" };
     if (enabled) {
       if (!host) return { ok: false, message: "启用邮件通知需填写 SMTP 服务器地址" };
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(from) && !/^[^@\s]+<[^@\s]+>$/.test(from)) {
+      if (!validSmtpSender(from)) {
         return { ok: false, message: "发件人邮箱格式无效" };
       }
     }

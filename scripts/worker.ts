@@ -4,8 +4,8 @@ import { pool } from "@/db";
 import { runMaintenance } from "@/server/maintenance";
 
 const stop = new AbortController();
-process.once("SIGTERM", () => stop.abort());
-process.once("SIGINT", () => stop.abort());
+process.on("SIGTERM", () => stop.abort());
+process.on("SIGINT", () => stop.abort());
 
 async function main() {
   const once = process.argv.includes("--once");

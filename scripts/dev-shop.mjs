@@ -1,22 +1,38 @@
 import { localDatabaseUrl } from "./db/local-database.mts";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 
 localDatabaseUrl();
 
-execFileSync(process.execPath, ["scripts/db/migrate.mjs"], { stdio: "inherit" });
-execFileSync(process.execPath, ["--import", "tsx", "scripts/db/seed.ts"], { stdio: "inherit" });
-const children = [
-  spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev"], { stdio: "inherit" }),
-  spawn(process.execPath, ["--import", "tsx", "scripts/worker.ts"], { stdio: "inherit" }),
-];
+const children = new Set();
+let stopping = false;
 function stop() {
-  for (const child of children) if (child.exitCode === null) child.kill("SIGTERM");
+  if (stopping) return;
+  stopping = true;
+  for (const child of children) child.kill("SIGTERM");
 }
-process.once("SIGINT", stop);
-process.once("SIGTERM", stop);
-for (const child of children) {
-  child.once("exit", (code) => {
-    if (code) process.exitCode = code;
-    stop();
-  });
+process.on("SIGINT", stop);
+process.on("SIGTERM", stop);
+
+async function run(args) {
+  const child = spawn(process.execPath, args, { stdio: "inherit" });
+  children.add(child);
+  try {
+    const [code] = await once(child, "exit");
+    if (!stopping && code !== 0) process.exitCode = code ?? 1;
+    return code === 0 && !stopping;
+  } catch (error) {
+    console.error("[dev] 无法启动子进程", error.message);
+    process.exitCode = 1;
+    return false;
+  } finally {
+    children.delete(child);
+  }
+}
+
+if (await run(["scripts/db/migrate.mjs"]) && await run(["--import", "tsx", "scripts/db/seed.ts"])) {
+  await Promise.all([
+    run(["node_modules/next/dist/bin/next", "dev"]).finally(stop),
+    run(["--import", "tsx", "scripts/worker.ts"]).finally(stop),
+  ]);
 }

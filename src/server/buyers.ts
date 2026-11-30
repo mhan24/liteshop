@@ -28,19 +28,20 @@ export async function requestBuyerCode(email: string, purpose: Purpose) {
   const cfg = await getSmtpConfig();
   if (!smtpReady(cfg))
     return { ok: false, message: "商店尚未开启邮箱验证，您仍可使用游客结算。" };
-  // 并发重发共用同一挑战及到期时间。SMTP 在数据库语句提交后才开始。
-  const active = gt(buyerChallenges.expiresAt, sql`statement_timestamp()`);
-  const [challenge] = await db.insert(buyerChallenges)
-    .values({ email, purpose, expiresAt: sql`statement_timestamp() + interval '15 minutes'` })
-    .onConflictDoUpdate({
-      target: [buyerChallenges.email, buyerChallenges.purpose],
-      set: {
-        nonce: sql`CASE WHEN ${active} THEN ${buyerChallenges.nonce} ELSE excluded.nonce END`,
-        expiresAt: sql`CASE WHEN ${active} THEN ${buyerChallenges.expiresAt} ELSE excluded.expires_at END`,
-      },
-    }).returning({ nonce: buyerChallenges.nonce, expiresAt: buyerChallenges.expiresAt });
-  const code = challengeCode(email, purpose, challenge!.nonce);
-  const expires = challenge!.expiresAt.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+  const fields = { nonce: buyerChallenges.nonce, expiresAt: buyerChallenges.expiresAt };
+  const challenge = await db.transaction(async (tx) => {
+    // RETURNING 在锁定该邮箱的挑战后才判断有效期，新行与过期行一并签发。
+    const [stored] = await tx.insert(buyerChallenges).values({ email, purpose, expiresAt: new Date(0) })
+      .onConflictDoUpdate({ target: [buyerChallenges.email, buyerChallenges.purpose], set: { email } })
+      .returning({ ...fields, active: gt(buyerChallenges.expiresAt, sql`clock_timestamp()`) });
+    if (stored!.active) return stored!;
+    const [renewed] = await tx.update(buyerChallenges)
+      .set({ nonce: sql`gen_random_uuid()`, expiresAt: sql`clock_timestamp() + interval '15 minutes'` })
+      .where(and(eq(buyerChallenges.email, email), eq(buyerChallenges.purpose, purpose))).returning(fields);
+    return renewed!;
+  });
+  const code = challengeCode(email, purpose, challenge.nonce);
+  const expires = challenge.expiresAt.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
   const label = purpose === "register" ? "注册账户" : "重置密码";
   const sent = await sendMail(
     cfg,
@@ -55,19 +56,17 @@ export async function requestBuyerCode(email: string, purpose: Purpose) {
 
 export async function finishBuyerChallenge(email: string, purpose: Purpose, code: string, password: string) {
   if (password.length < 12 || password.length > 128 || !/^[A-F0-9]{12}$/.test(code)) return false;
-  const active = and(
-    eq(buyerChallenges.email, email), eq(buyerChallenges.purpose, purpose),
-    gt(buyerChallenges.expiresAt, sql`clock_timestamp()`)
-  );
-  const [challenge] = await db.select({ nonce: buyerChallenges.nonce }).from(buyerChallenges).where(active);
+  const key = and(eq(buyerChallenges.email, email), eq(buyerChallenges.purpose, purpose));
+  const active = gt(buyerChallenges.expiresAt, sql`clock_timestamp()`);
+  const [challenge] = await db.select({ nonce: buyerChallenges.nonce }).from(buyerChallenges).where(and(key, active));
   if (!challenge || !timingSafeEqual(Buffer.from(code), Buffer.from(challengeCode(email, purpose, challenge.nonce)))) return false;
 
   const passwordHash = await hash(password, hashOptions);
   return db.transaction(async (tx) => {
+    // DELETE 的 WHERE 可能先于行锁等待执行，RETURNING 才是实际核销时刻。
     const [used] = await tx.delete(buyerChallenges)
-      .where(and(active, eq(buyerChallenges.nonce, challenge.nonce)))
-      .returning({ email: buyerChallenges.email });
-    if (!used) return false;
+      .where(and(key, eq(buyerChallenges.nonce, challenge.nonce))).returning({ active });
+    if (!used?.active) return false;
     if (purpose === "register") {
       const inserted = await tx
         .insert(buyers)

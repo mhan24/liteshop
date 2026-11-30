@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import type { PoolClient } from "pg";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { db, pool } from "@/db";
 import { deliveries, notifications } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
@@ -16,6 +18,39 @@ import { POST } from "@/app/api/cron/maintenance/route";
 
 const smtpSend = vi.hoisted(() => vi.fn());
 vi.mock("nodemailer", () => ({ default: { createTransport: () => ({ sendMail: smtpSend }) } }));
+
+it("独立 Worker 连续收到停机信号后完成本轮数据库清理", async () => {
+  await resetDb();
+  const holder = await pool.connect();
+  await holder.query("BEGIN");
+  try {
+    await holder.query("LOCK TABLE notify_logs IN ACCESS EXCLUSIVE MODE");
+    const blocker = (await holder.query("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    // 收到第一次信号后才发第二次，避免操作系统合并两个未处理的信号。
+    const feedback = "data:text/javascript," + encodeURIComponent('process.once("SIGTERM", () => process.send("received"))');
+    const worker = spawn(process.execPath, ["--import", feedback, "--import", "tsx", "scripts/worker.ts"], {
+      stdio: ["ignore", "ignore", "ignore", "ipc"],
+    });
+    const exited = once(worker, "exit");
+    try {
+      await vi.waitFor(async () => {
+        const waiting = await pool.query("SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", [blocker]);
+        expect(waiting.rowCount).toBeGreaterThan(0);
+      }, { timeout: 8000 });
+      const received = once(worker, "message");
+      worker.kill("SIGTERM");
+      await received;
+      worker.kill("SIGTERM");
+      await holder.query("COMMIT");
+      expect(await exited).toEqual([0, null]);
+    } finally {
+      if (worker.exitCode === null && worker.signalCode === null) worker.kill("SIGKILL");
+      await exited;
+    }
+  } finally {
+    holder.release(true);
+  }
+});
 
 async function expireLockConnection(client: PoolClient) {
   const ended = new Promise<void>((resolve) => client.once("end", resolve));
@@ -95,6 +130,20 @@ describe("维护任务鉴权", () => {
     const { order } = await orderWithPayment(result.orderNo);
     const [delivery] = await db.select().from(deliveries).where(eq(deliveries.orderId, order.id));
     expect(delivery).toMatchObject({ emailAttempts: 0, emailSentAt: null });
+  });
+
+  it("旧设置里的无效发件人不会消耗交付邮件，修正后补发", async () => {
+    await seedDeliveryQueues();
+    await updateConfig({ smtpFrom: "Shop<sender>" });
+    smtpSend.mockReset().mockRejectedValue(new Error("invalid sender"));
+    expect(await mail.flushDeliveryEmails()).toEqual({ sent: 0, failed: 0 });
+    expect(smtpSend).not.toHaveBeenCalled();
+    const pending = await db.select().from(deliveries);
+    expect(pending.every(row => row.emailAttempts === 0 && row.emailSentAt === null)).toBe(true);
+    await updateConfig({ smtpFrom: "商城 订单 <shop@test.dev>" });
+    smtpSend.mockResolvedValue({});
+    expect(await mail.flushDeliveryEmails()).toEqual({ sent: 2, failed: 0 });
+    expect(smtpSend).toHaveBeenCalledTimes(2);
   });
 
   it("SMTP 密码解不开或被服务器拒绝时保留整批交付邮件，修正后仍可发送", async () => {

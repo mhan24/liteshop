@@ -22,7 +22,8 @@ try {
   await page.goto(`${admin}/cards`);
   const batch = page.locator('form').filter({ has: page.locator('[name="content"]') });
   const content = batch.locator('[name="content"]');
-  const lines = `${randomUUID()}\n${randomUUID()}`;
+  const codes = Array.from({ length: 101 }, () => randomUUID());
+  const lines = codes.join("\n");
   await batch.locator('[name="label"]').fill("  ");
   await content.fill(lines);
   await batch.getByRole("button").click();
@@ -30,8 +31,20 @@ try {
   assert.equal(await content.inputValue(), lines, "失败后保留整批卡密");
   await batch.locator('[name="label"]').fill("回归批次");
   await batch.getByRole("button").click();
-  await batch.getByText(/已导入 2 条/).waitFor();
+  await batch.getByText(/已导入 101 条/).waitFor();
   assert.equal(await content.inputValue(), "", "成功后清空已导入的卡密");
+  const keys = page.locator("#keys");
+  assert.equal(await keys.getByText(codes[0], { exact: true }).count(), 0);
+  await keys.getByRole("link", { name: "下一页" }).click({ timeout: 5000 });
+  const oldCard = keys.getByRole("listitem").filter({ hasText: codes[0] });
+  await oldCard.waitFor();
+  assert.equal(await keys.getByText(codes[1], { exact: true }).count(), 0);
+  page.once("dialog", dialog => dialog.accept());
+  await oldCard.getByRole("button", { name: "删除" }).click();
+  await oldCard.waitFor({ state: "detached" });
+  await keys.getByRole("link", { name: "上一页" }).click();
+  await keys.getByText(codes.at(-1), { exact: true }).waitFor();
+  assert.equal(await keys.getByText(codes[0], { exact: true }).count(), 0);
 
   await page.goto(`${admin}/settings`);
   const otherTab = await context.newPage();

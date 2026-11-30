@@ -72,19 +72,20 @@ describe("LitePay 建单", () => {
     expect(body.signature).toBe(litepaySign({ ...body, signature: undefined }, "tok_123"));
   });
 
-  it("HTTP 200 中的签名错误属于明确拒绝", async () => {
-    stubFetch(
-      () =>
-        new Response(JSON.stringify({ status_code: 400, message: "signature verification failed" }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        })
-    );
-    const outcome = await litepayAdapter.createPayment(gateway, input);
-    expect(outcome).toMatchObject({ kind: "rejected" });
-  });
+  it.each(["signature verification failed", "商户回调主机未列入 server.notify_hosts", "request error: fiat must be a string"])(
+    "HTTP 200 中已知的建单前校验错误属于明确拒绝：%s", async (message) => {
+      stubFetch(
+        () =>
+          new Response(JSON.stringify({ status_code: 400, message }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          })
+      );
+      const outcome = await litepayAdapter.createPayment(gateway, input);
+      expect(outcome).toMatchObject({ kind: "rejected" });
+    });
 
-  it.each([408, 409, 429, 500, 503])("HTTP 或业务状态 %s 不能证明网关未建单", async (status) => {
+  it.each([400, 408, 409, 429, 499, 500, 503])("HTTP 或业务状态 %s 不能证明网关未建单", async (status) => {
     stubFetch(() => Response.json({ status_code: status, message: "gateway error" }));
     expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("unknown");
     stubFetch(() => new Response(null, { status }));

@@ -450,6 +450,20 @@ describe("管理员鉴权", () => {
     expect((await saveTurnstileAction(null, form)).ok).toBe(true);
   });
 
+  it("邮件设置接受带显示名称的发件人，并拒绝没有邮箱的发件人", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: owner.csrf, editVersion: configVersion(await getConfig(), "smtp"),
+      smtpEnabled: "on", smtpHost: "mail.example.test", smtpFrom: "Shop<sender>",
+    })) form.set(key, value);
+    expect(await saveSmtpAction(null, form)).toMatchObject({ ok: false });
+    expect((await getSmtpConfig()).enabled).toBe(false);
+    form.set("smtpFrom", "商城 订单 <orders@example.test>");
+    expect(await saveSmtpAction(null, form)).toMatchObject({ ok: true });
+    expect((await getSmtpConfig()).from).toBe("商城 订单 <orders@example.test>");
+  });
+
   it("同一商品支持卡密批次去重与独立的人工规格库存", async () => {
     await loginAdmin("admin", "super-secret-1");
     const csrf = (await getAdminSession())!.csrf;

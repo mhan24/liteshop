@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import { generateMetadata } from "@/app/layout";
+import { getGatewayStatus } from "@/server/payments";
 import { db } from "@/db";
 import { encryptSecret } from "@/lib/secret-box";
 import { getConfig, getSiteUrl, getSmtpConfig, invalidateConfig, isTurnstileEnforced, updateConfig } from "@/server/settings";
@@ -17,6 +18,15 @@ describe("站点配置（app_config）", () => {
     expect(c.lowStockThreshold).toBe(5);
     expect(c.litepayReselect).toBe(true);
     expect(c.smtpPort).toBe(465);
+  });
+
+  it("模拟收款仍可结算，后台表单读取实际保存的 LitePay 设置", async () => {
+    expect(await getGatewayStatus()).toMatchObject({ driver: "mock", ready: true, hasToken: false });
+    await updateConfig({ litepayEnabled: true, litepayApiBase: "https://gateway.example.test",
+      litepayTimeoutSeconds: 900, litepayReselect: true, litepayTokenEnc: encryptSecret("test-token") });
+    expect(await getGatewayStatus()).toMatchObject({
+      driver: "mock", ready: true, enabled: true, hasToken: true, timeoutSeconds: 900, reselect: true,
+    });
   });
 
   it("单个字段格式不对只回落该字段默认值，不影响其它字段", async () => {

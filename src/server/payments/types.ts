@@ -66,7 +66,7 @@ export interface NotifyVerification {
 
 export type CancellationReceipt =
   | { ok: true; providerRef: string | null; message: string }
-  | { ok: false; message: string };
+  | { ok: false; message: string; needsReview?: boolean };
 
 export interface PaymentAdapter {
   readonly type: GatewayType;

@@ -46,6 +46,10 @@ fi
 # 错开本地备份时间（本地备份在容器启动时立即执行一次）
 sleep 600
 while true; do
-  sync_once || log "同步失败，24 小时后重试"
-  sleep 86400
+  if sync_once; then
+    sleep 86400
+  else
+    log "同步失败，1 小时后重试"
+    sleep 3600
+  fi
 done

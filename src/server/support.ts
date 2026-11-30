@@ -30,11 +30,11 @@ export async function openSupportCase(orderId: string, itemId: number, reason: s
       .where(eq(supportCases.itemId, item.id)).orderBy(desc(supportCases.id)).limit(1);
     if (latest?.status === "open") return { ok: false, message: "该明细已有待处理的申请。" };
     if ((latest?.id ?? 0) !== lastCaseId) return { ok: false, message: "售后记录已更新，请重新查看订单后再申请。" };
-    await tx
+    const [opened] = await tx
       .insert(supportCases)
-      .values({ itemId, reason: reason.trim() });
+      .values({ itemId, reason: reason.trim() }).returning();
     if (memberId !== undefined) await assertBuyerSession(memberId, tx);
-    return { ok: true, message: "售后申请已提交，处理进度可在订单详情查看。" };
+    return { ok: true, message: "售后申请已提交，处理进度可在订单详情查看。", data: opened! };
   });
 }
 

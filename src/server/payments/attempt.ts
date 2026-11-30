@@ -251,7 +251,8 @@ export async function syncCancellation(orderNo: string, signal?: AbortSignal) {
   if (!pending || !pending.order.cancelRequestedAt || pending.order.status !== "reconciling") return pending?.order.status;
   // No attempt means no process obtained permission to contact the gateway before cancellation took the order lock.
   const payment = pending.payment;
-  let outcome: "closed" | "retry" | "review" = "closed";
+  let closed = true;
+  let reviewReason: string | undefined;
   let closedTrade: string | null = null;
   if (payment && payment.status !== "failed") {
     const adapter = getAdapter(payment.channel);
@@ -260,28 +261,29 @@ export async function syncCancellation(orderNo: string, signal?: AbortSignal) {
       signal?.throwIfAborted();
       if (gateway) {
         const receipt = await adapter.cancelPayment(gateway, payment.providerRef, orderNo);
-        outcome = receipt.ok ? "closed" : "retry";
+        closed = receipt.ok;
         if (receipt.ok) closedTrade = receipt.providerRef;
+        else if (receipt.needsReview) reviewReason = receipt.message;
       } else {
-        outcome = "review";
+        reviewReason = "原收款网关地址未知或已更改，请在原网关核对交易";
       }
     } catch {
       signal?.throwIfAborted();
-      outcome = "retry";
+      closed = false;
     }
   }
   return db.transaction(async (tx) => {
     const order = await lockOrderByNo(tx, orderNo);
     if (!order?.cancelRequestedAt || order.status !== "reconciling") return order?.status;
-    if (outcome === "review") {
+    if (reviewReason) {
       await tx.update(orders).set({ cancelRequestedAt: null, updatedAt: new Date() }).where(eq(orders.id, order.id));
-      await notifyReconciling(tx, orderNo, order.totalCents, "原收款网关地址未知或已更改，请在原网关核对交易");
+      await notifyReconciling(tx, orderNo, order.totalCents, reviewReason);
       return order.status;
     }
     if (closedTrade && payment && payment.providerRef !== closedTrade && !await bindClosingTrade(tx, payment.id, closedTrade)) {
-      outcome = "retry";
+      closed = false;
     }
-    if (outcome === "closed") {
+    if (closed) {
       await closePendingInTx(tx, order);
       return "closed" as const;
     }

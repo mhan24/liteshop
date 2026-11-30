@@ -67,6 +67,33 @@ it("未配置异地备份时单次同步立即报告失败", () => {
   expect(result.stdout).toContain("未配置异地备份");
 });
 
+it.each(["backup", "offsite"])("%s 在依赖恢复后重试，成功后恢复每日运行", (script) => {
+  stub("date", 'case "$1" in +%u) echo 1;; *) exec /bin/date "$@";; esac');
+  // 记录实际等待间隔，首次短重试时让模拟数据库和异地目标恢复。
+  stub("sleep", `echo "$1" >> "$BACKUP_DIR/intervals"
+    case "$1" in
+      600) exit 0;;
+      3600) [ ! -f "$BACKUP_DIR/available" ] && touch "$BACKUP_DIR/available";;
+      86400) exit 17;;
+      *) exit 18;;
+    esac`);
+  stub("pg_dump", 'for file do :; done; [ -f "$BACKUP_DIR/available" ] && echo archive > "$file"');
+  stub("pg_restore", "exit 0");
+  writeFileSync(join(dir, "liteshop-20261128.dump"), "valid");
+  stub("rclone", `case "$1" in
+    lsf) echo liteshop-20261128.dump;;
+    copy) [ -f "$BACKUP_DIR/available" ];;
+    hashsum) sha256sum liteshop-20261128.dump;;
+    delete) exit 0;;
+    *) exit 19;;
+  esac`);
+  const result = run(script, [], { BACKUP_KEEP: "1", RCLONE_CONFIG_OFFSITE_TYPE: "local" });
+  expect(result.status).toBe(17);
+  const intervals = readFileSync(join(dir, "intervals"), "utf8").trim().split("\n");
+  expect(intervals).toEqual(script === "backup" ? ["3600", "86400"] : ["600", "3600", "86400"]);
+  expect(result.stdout).toContain(script === "backup" ? "已备份" : "同步完成");
+});
+
 it.each(["upload", "empty", "corrupt", "missing", "ok"])("异地轮转前核对本地最新备份：%s", mode => {
   const newest = "liteshop-20261128.dump";
   writeFileSync(join(dir, newest), "verified archive");

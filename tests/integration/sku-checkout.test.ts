@@ -127,6 +127,36 @@ describe("SKU 结算与分行履约", () => {
     }
   });
 
+  it.each(["此订单的付款方式暂不可用，请稍后重试", "收款扫描尚未就绪或行情不可用，暂停接单"])(
+    "LitePay 已登记交易后返回「%s」时保留库存，随后到账可以正常发卡", async (message) => {
+      const requests: string[] = [];
+      const server = createServer(async (req, res) => {
+        const { order_id } = await json(req) as { order_id: string };
+        requests.push(order_id);
+        res.end(JSON.stringify({ status_code: 400, message }));
+      });
+      try {
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        await lipayTestHelpers.configureGateway();
+        await updateConfig({ litepayApiBase: "http://127.0.0.1:" + (server.address() as AddressInfo).port });
+        vi.spyOn(gateways, "getActiveGateway").mockResolvedValue({ type: "litepay", runtime: toGatewayRuntime(await getLitepayConfig()) });
+        const { skuId } = await seedAutoProduct("gateway-method-outage", 1);
+        const input = { email: "a@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId, unitPriceCents: 100, quantity: 1 }] };
+        const receipt = await createOrder(input);
+        expect(receipt).toMatchObject({ status: "reconciling", paymentUrl: null });
+        expect(await createOrder(input)).toMatchObject({ orderNo: receipt.orderNo, status: "reconciling" });
+        expect(requests).toEqual([receipt.orderNo]);
+        expect((await db.select().from(cards))[0]?.status).toBe("reserved");
+        const callback = lipayTestHelpers.signedNotify({ orderNo: receipt.orderNo, providerRef: "restored-trade", amountCents: 100, status: 2 });
+        expect((await handlePaymentWebhook("litepay", callback)).handled).toBe(true);
+        expect((await db.select().from(payments))[0]).toMatchObject({ providerRef: "restored-trade", status: "confirmed" });
+        expect((await db.select().from(cards))[0]?.status).toBe("sold");
+        expect(await db.select().from(deliveries)).toHaveLength(1);
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    });
+
   it("切换收款网关后，另一网关对陌生交易的撤销回执不能释放原库存", async () => {
     const requests: string[][] = [[], []];
     const servers = requests.map((received) => createServer(async (req, res) => {
@@ -184,6 +214,26 @@ describe("SKU 结算与分行履约", () => {
     expect((await resolveReconcilingAsNotCreated(order.orderNo, recordOrderAudit)).ok).toBe(true);
     expect((await db.select().from(cards))[0]!.status).toBe("available");
   });
+
+  it.each(["已支付订单不能关闭", "已支付订单缺少唯一到账证据，需人工核对"])(
+    "清扫已到期订单时网关报告「%s」，仅提示核款一次并等待可信的到账结果", async (message) => {
+      const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("paid-while-expiring", 1, 1);
+      const cancel = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ status_code: 400, message }));
+      await db.update(orders).set({ expiresAt: new Date(0) }).where(eq(orders.id, order.id));
+      await sweepExpired();
+      await sweepExpired();
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect((await db.select().from(orders))[0]).toMatchObject({ status: "reconciling", cancelRequestedAt: null });
+      expect((await db.select().from(cards))[0]?.status).toBe("reserved");
+      expect(await db.select().from(deliveries)).toHaveLength(0);
+      const notices = await db.select().from(notifications).where(eq(notifications.kind, "order_reconciling"));
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.text).toContain(message);
+      const callback = lipayTestHelpers.signedNotify({ orderNo: order.orderNo, providerRef: payment.providerRef!, amountCents: 100, status: 2 });
+      expect((await handlePaymentWebhook("litepay", callback)).handled).toBe(true);
+      expect((await db.select().from(cards))[0]?.status).toBe("sold");
+      expect(await db.select().from(deliveries)).toHaveLength(1);
+    });
 
   it("网关撤销结果不明时继续占卡，worker 恢复后只在网关确认时释放", async () => {
     const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("cancel-retry", 1, 1);

@@ -281,6 +281,42 @@ describe("买家身份和订单归属", () => {
     expect(await finishBuyerChallenge(email, "register", first!, password)).toBe(true);
   });
 
+  it("重发在等待行锁时过期，应发送新验证码并重新计算有效期", async () => {
+    const initial = await codeFor("register");
+    let sending: ReturnType<typeof requestBuyerCode> | undefined;
+    const previousExpiry = await db.transaction(async (tx) => {
+      await tx.select().from(buyerChallenges).for("update");
+      sending = requestBuyerCode(email, "register");
+      await waitForBlockedReader(tx);
+      const [previous] = await tx.update(buyerChallenges).set({ expiresAt: sql`clock_timestamp()` })
+        .returning({ expiresAt: buyerChallenges.expiresAt });
+      return previous!.expiresAt;
+    });
+    expect(await sending).toMatchObject({ ok: true });
+    const renewed = readCode(vi.mocked(sendMail).mock.lastCall![3]);
+    expect(renewed).not.toBe(initial);
+    const [stored] = await db.select().from(buyerChallenges);
+    expect(stored!.expiresAt.getTime()).toBeGreaterThanOrEqual(previousExpiry.getTime() + 15 * 60_000);
+    expect(await finishBuyerChallenge(email, "register", initial, password)).toBe(false);
+    expect(await finishBuyerChallenge(email, "register", renewed, password)).toBe(true);
+  });
+
+  it("在有效期内提交注册，等待验证码锁直到过期时，旧码不能完成注册", async () => {
+    const initial = await codeFor("register");
+    await db.update(buyerChallenges).set({ expiresAt: sql`clock_timestamp() + interval '2 seconds'` });
+    let register: ReturnType<typeof finishBuyerChallenge> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.select().from(buyerChallenges).for("update");
+      register = finishBuyerChallenge(email, "register", initial, password);
+      await waitForBlockedReader(tx);
+      await tx.execute(sql`SELECT pg_sleep_until(expires_at) FROM buyer_challenges`);
+    });
+    expect(await register).toBe(false);
+    expect(await db.$count(buyers)).toBe(0);
+    const next = await codeFor("register");
+    expect(await finishBuyerChallenge(email, "register", next, password)).toBe(true);
+  });
+
   it("重发邮件尚未送达时可核销，迟到的重发不会恢复已使用的重置码", async () => {
     await db.insert(buyers).values({ email, passwordHash: "unused" });
     const first = await codeFor("reset");

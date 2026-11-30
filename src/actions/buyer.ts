@@ -17,6 +17,7 @@ import {
 } from "@/server/buyers";
 import { buyerActionError } from "@/server/buyer-form";
 import { openSupportCase } from "@/server/support";
+import type { supportCases } from "@/db/support";
 import { clientIpFromHeaders, rateLimit } from "@/lib/rate-limit";
 import type { ActionResult } from "./shop";
 
@@ -91,7 +92,7 @@ export async function claimOrderAction(_: Previous, form: FormData) {
   }
 }
 
-export async function requestSupportAction(_: Previous, form: FormData) {
+export async function requestSupportAction(_: Previous, form: FormData): Promise<ActionResult<typeof supportCases.$inferSelect>> {
   try {
     const no = value(form, "orderNo");
     const buyer = await currentBuyer();

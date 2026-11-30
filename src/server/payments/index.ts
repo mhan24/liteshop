@@ -51,40 +51,15 @@ export function webhookPath(type: GatewayType): string {
   return type === "mock" ? "/api/webhooks/mock" : "/api/webhooks/litepay";
 }
 
-/** 后台展示用的网关状态 */
-export interface GatewayStatus {
-  ready: boolean;
-  driver: "auto" | "mock";
-  type: GatewayType | null;
-  apiBase: string | null;
-  hasToken: boolean;
-  timeoutSeconds: number;
-  currencies: string | null;
-  reselect: boolean;
-}
-
-export async function getGatewayStatus(): Promise<GatewayStatus> {
-  if (env.PAYMENT_DRIVER === "mock") {
-    return {
-      ready: true,
-      driver: "mock",
-      type: "mock",
-      apiBase: null,
-      hasToken: true,
-      timeoutSeconds: MOCK_GATEWAY.timeoutSeconds,
-      currencies: null,
-      reselect: false,
-    };
-  }
+/** 收款就绪状态取决于当前驱动，后台编辑的始终是已保存的 LitePay 配置。 */
+export async function getGatewayStatus() {
   const cfg = await getLitepayConfig();
   return {
-    ready: isLitepayReady(cfg),
-    driver: "auto",
-    type: cfg.apiBase || cfg.hasToken ? "litepay" : null,
-    apiBase: cfg.apiBase,
+    ready: env.PAYMENT_DRIVER === "mock" || isLitepayReady(cfg),
+    driver: env.PAYMENT_DRIVER,
+    enabled: cfg.enabled,
     hasToken: cfg.hasToken,
     timeoutSeconds: cfg.timeoutSeconds,
-    currencies: cfg.currencies,
     reselect: cfg.reselect,
   };
 }

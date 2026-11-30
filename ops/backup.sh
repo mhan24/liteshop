@@ -97,6 +97,10 @@ if [ "${1:-}" = "--once" ]; then
   exit $?
 fi
 while true; do
-  run_once || log "备份失败，24 小时后重试"
-  sleep 86400
+  if run_once; then
+    sleep 86400
+  else
+    log "备份失败，1 小时后重试"
+    sleep 3600
+  fi
 done

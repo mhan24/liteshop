@@ -53,7 +53,7 @@ export default async function AccountPage({
               {mode !== "reset" && <Link href="/account?mode=reset">忘记密码</Link>}
             </nav>
           </CounterHeader>
-          <div className="counter-stub space-y-6">
+          <div key={mode} className="counter-stub space-y-6">
             {mode !== "login" && (
               <section className="space-y-3 border-b border-dashed border-line-strong pb-5">
                 <h2 className="font-semibold">验证邮箱</h2>

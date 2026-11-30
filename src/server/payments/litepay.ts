@@ -120,10 +120,15 @@ interface CreateOrderResponse {
   };
 }
 
-function createErrorKind(status: number): "unknown" | "rejected" {
-  // Timeout, duplicate-order conflict, throttling and server failures cannot rule out a payable trade.
-  return status >= 400 && status < 500 && ![408, 409, 429].includes(status) ? "rejected" : "unknown";
-}
+// LitePay 也会用业务 400 报告已建单后的通道故障。只有建单前的请求校验错误可以释放库存。
+const invalidCreateRequest = new Set([
+  "signature verification failed", "request body too large", "request error", "request field exceeds maximum length",
+  "amount must be a JSON number", "amount must be a positive exact decimal with at most six significant fractional digits",
+  "amount outside the upstream mall interoperable range [0.0001, 1000000)",
+  "order_id, notify_url, redirect_url and amount are required", "redirect_url must be an absolute http(s) URL",
+  "notify_url 必须是有效的商户回调地址", "生产回调必须使用 HTTPS 标准端口", "商户回调主机未列入 server.notify_hosts",
+  "timeout must be 0 or between 120 and 86400 seconds",
+]);
 
 export const litepayAdapter: PaymentAdapter = {
   type: LITEPAY_CHANNEL,
@@ -171,7 +176,7 @@ export const litepayAdapter: PaymentAdapter = {
     if (!res.ok) {
       const text = await res.text().catch(() => "");
       return {
-        kind: createErrorKind(res.status),
+        kind: "unknown",
         message: `创建订单失败（HTTP ${res.status}）：${text.slice(0, 200)}`,
       };
     }
@@ -188,9 +193,9 @@ export const litepayAdapter: PaymentAdapter = {
     const parsed = json as CreateOrderResponse;
     if (typeof parsed.status_code === "number" && parsed.status_code >= 400) {
       const message = typeof parsed.message === "string" ? parsed.message.trim() : "";
-      // LitePay wraps store failures and merchant-order conflicts in a business 400 as well.
-      const ambiguous = !message || message === "database temporarily unavailable" || message.startsWith("order create failed:");
-      return { kind: ambiguous ? "unknown" : createErrorKind(parsed.status_code), message: message || "网关未说明建单结果" };
+      const invalid = parsed.status_code === 400 && (invalidCreateRequest.has(message) ||
+        message.startsWith("request error: ") || message.startsWith("request json error: ") || message.startsWith("unsupported fiat: "));
+      return { kind: invalid ? "rejected" : "unknown", message: message || "网关未说明建单结果" };
     }
     if (parsed.status_code !== 200) return { kind: "unknown", message: "网关未确认建单结果" };
     const data = parsed.data;
@@ -299,6 +304,10 @@ export const litepayAdapter: PaymentAdapter = {
           return { ok: false, message: "网关撤销回执与本单不符" };
         }
         return { ok: true, providerRef: trade, message: "网关已受理撤销" };
+      }
+      if (res.ok && json?.status_code === 400 &&
+          (json.message === "已支付订单不能关闭" || json.message === "已支付订单缺少唯一到账证据，需人工核对")) {
+        return { ok: false, needsReview: true, message: json.message };
       }
       return { ok: false, message: `网关未受理撤销：HTTP ${res.status} ${json?.message ?? ""}`.trim() };
     } catch (err) {

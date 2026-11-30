@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import addressparser from "nodemailer/lib/addressparser";
 import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveries, orders } from "@/db/schema";
@@ -21,8 +22,15 @@ function createTransport(cfg: SmtpConfig) {
   });
 }
 
+export function validSmtpSender(from: string) {
+  if (/[\r\n]/.test(from)) return false;
+  const addresses = addressparser(from);
+  const mailbox = addresses[0]?.address;
+  return addresses.length === 1 && !!mailbox && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(mailbox);
+}
+
 export function smtpReady(cfg: SmtpConfig) {
-  return cfg.enabled && !!cfg.host && !!cfg.from && (!cfg.user || !!cfg.pass);
+  return cfg.enabled && !!cfg.host && validSmtpSender(cfg.from) && (!cfg.user || !!cfg.pass);
 }
 
 export async function sendMail(cfg: SmtpConfig, to: string, subject: string, text: string): Promise<SendResult> {
