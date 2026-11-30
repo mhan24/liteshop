@@ -30,6 +30,17 @@ afterEach(() => {
 });
 
 describe("购物车", () => {
+  it("负数数量按一件处理，显式移除才会删除商品", async () => {
+    let raw: string | null = null;
+    const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } });
+    await getCart().add(item, 3);
+    const line = getCart().items[0]!;
+    await getCart().setQuantity(line, -1);
+    expect(getCart().items).toEqual([{ ...line, quantity: 1 }]);
+    await getCart().remove(line);
+    expect(getCart().items).toEqual([]);
+  });
+
   it("损坏的结算凭据既不能取回回执，也不影响重新下单及其他邮箱的有效凭据", async () => {
     const { checkoutDigest, checkoutScope, pendingCheckout, useHasPendingCheckout } = await import("@/lib/pending-checkout");
     const scope = checkoutScope();

@@ -118,9 +118,13 @@ staging_path=$(run_remote "mktemp -d /tmp/liteshop-deploy-$SHA.XXXXXX")
 STAGE=$staging_path
 git archive "$SHA" docker-compose.yml Caddyfile ops | run_remote "tar -x -C $STAGE"
 # 回滚目标可能还没有只读检查参数。使用当前版本的检查程序和目标镜像中的迁移清单。
-git show HEAD:scripts/db/migrate.mjs | run_remote "cat > $STAGE/check-migrations.mjs"
-remote_script "$REMOTE_DIR" "$STAGE" <<'REMOTE'
+git show HEAD:scripts/db/migrate.mjs > "$local_stage/check-migrations.mjs"
+checker_digest=$(sha256_stdin < "$local_stage/check-migrations.mjs")
+run_remote "cat > $STAGE/check-migrations.mjs" < "$local_stage/check-migrations.mjs"
+remote_script "$REMOTE_DIR" "$STAGE" "${checker_digest%% *}" <<'REMOTE'
 set -eu
+digest=$(sha256sum < "$2/check-migrations.mjs")
+[ "${digest%% *}" = "$3" ] || { echo "迁移检查程序校验失败" >&2; exit 1; }
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" config -q
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" pull --policy missing db backup offsite caddy
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" run --rm --no-deps -T caddy \

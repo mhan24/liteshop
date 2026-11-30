@@ -23,6 +23,8 @@ const schema = z.object({
     .string()
     .regex(/^\/(?:[a-z0-9-]+(?:\/[a-z0-9-]+)*\/?)?$/i, "ADMIN_PATH 需为 / 开头的本机路径，不能含空路径段")
     .refine((v) => !/^\/(api|_next)(\/|$)/i.test(v), "ADMIN_PATH 不能占用 /api 或 /_next")
+    .refine((v) => !/^\/(?:cart|checkout|orders(?:\/query)?|account(?:\/orders(?:\/[^/]+)?)?|(?:category|products|pay)(?:\/[^/]+)?)\/?$/.test(v),
+      "ADMIN_PATH 不能占用商城页面路径")
     .default("/admin")
     .transform(normalizeAdminPath),
 

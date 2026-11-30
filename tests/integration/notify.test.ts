@@ -147,6 +147,7 @@ describe("运营通知", () => {
     await db.insert(notifications).values(["a", "b"].map((text) => ({ kind: "test" as const, text, attempts: 4 })));
     const failures = [
       { status: 401, description: "Unauthorized" },
+      { status: 404, description: "Not Found" },
       { status: 403, description: "Forbidden: bot was kicked from the group chat" },
       { status: 400, description: "Bad Request: chat not found" },
       { status: 400, description: "Bad Request: group chat was upgraded to a supergroup chat", parameters: { migrate_to_chat_id: -100123 } },
@@ -172,7 +173,7 @@ describe("运营通知", () => {
           expect(first!.lastError).toContain(String(failure.parameters.migrate_to_chat_id));
         }
       }
-      expect(requests).toBe(5);
+      expect(requests).toBe(failures.length);
       const rows = await db.select().from(notifications).orderBy(notifications.id);
       expect(rows.map((row) => row.attempts)).toEqual([4, 4]);
       expect(rows[0]).toMatchObject({ sentAt: null, leaseUntil: null, lastError: "HTTP 403 denied ***" });
@@ -184,17 +185,21 @@ describe("运营通知", () => {
       expect((await db.select().from(notifications)).map(row => row.attempts)).toEqual([4, 4]);
       await new Promise<void>((resolve) => server.listen(Number(new URL(url).port), "127.0.0.1", resolve));
       expect(await flushNotifications()).toEqual({ sent: 2, failed: 0, skipped: false });
-      expect(requests).toBe(7);
+      expect(requests).toBe(failures.length + 2);
       expect((await db.select().from(notifications)).every((row) => row.sentAt && row.attempts === 4 && row.lastError === null)).toBe(true);
     } finally {
       if (server.listening) await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
     }
   });
 
-  it.each([500, 503])("Telegram 返回 HTTP %i 时每轮暂停，恢复后补发所有尚未过期的通知", async (status) => {
+  it.each([500, 503, "DEPTH_ZERO_SELF_SIGNED_CERT"])("Telegram 通道故障 %s 时每轮暂停，恢复后补发未过期的通知", async (status) => {
     await updateConfig({ telegramEnabled: true, telegramBotTokenEnc: encryptSecret("TEST"), telegramChatId: "123" });
     await db.insert(notifications).values(["a", "b"].map(text => ({ kind: "test" as const, text, attempts: 4 })));
-    const post = vi.fn(async () => new Response("Service unavailable", { status }));
+    const post = vi.fn(async () => {
+      if (typeof status === "string")
+        throw new TypeError("fetch failed", { cause: Object.assign(new Error("certificate"), { code: status }) });
+      return new Response("Service unavailable", { status });
+    });
     vi.stubGlobal("fetch", post);
     for (let i = 0; i < 5; i++) await flushNotifications();
     expect((await db.select().from(notifications)).map(row => row.attempts)).toEqual([4, 4]);

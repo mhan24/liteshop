@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { cards, notifications, skus, telegramCooldowns } from "@/db/schema";
 import { formatMoney } from "@/lib/money";
 import { diagnosticText } from "@/lib/postgres-text";
+import { isConnectionSetupError } from "@/lib/connection-error";
 import { readBoundedBody } from "@/lib/bounded-body";
 import { revealSecret } from "@/lib/secret-box";
 import type { Tx } from "./db-tx";
@@ -131,9 +132,7 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
     const cause = err instanceof Error ? err.cause : undefined;
     const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
     // 连接未建立时，这一批可原样重试。发送后的超时或断线仍按单条计次。
-    const serviceUnavailable = typeof code === "string" &&
-      ["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"].includes(code);
-    return { ok: false, error: msg.replaceAll(token, "***"), serviceUnavailable };
+    return { ok: false, error: msg.replaceAll(token, "***"), serviceUnavailable: isConnectionSetupError(code) };
   }
   if (res.status === 429 || json?.error_code === 429) {
     const header = res.headers.get("Retry-After");
@@ -155,7 +154,7 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
   const migratedTo = json?.parameters?.migrate_to_chat_id;
   if (code === 400 && Number.isSafeInteger(migratedTo))
     return { ok: false, error: `Telegram 群组已迁移，请将 Chat ID 更新为 ${migratedTo}`, targetUnavailable: true };
-  if (code === 401 || code === 403 || (code === 400 && /^Bad Request: (?:private )?chat not found$/i.test(detail)))
+  if (code === 401 || code === 403 || code === 404 || (code === 400 && /^Bad Request: (?:private )?chat not found$/i.test(detail)))
     return { ok: false, error, targetUnavailable: true };
   return { ok: false, error };
 }

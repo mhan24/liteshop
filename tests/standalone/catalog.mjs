@@ -77,11 +77,25 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     await page.goto(base + "/checkout");
     assert.ok(await page.getByRole("button", { name: "请减少规格后提交" }).isDisabled());
     assert.equal(await page.getByText(/当前可售 0 件/).count(), 0, "超出单笔限制时不能把在售规格标成零库存");
-    await page.evaluate(saved => localStorage.setItem("liteshop_cart_v3", saved), savedCart);
+    await page.evaluate(saved => {
+      const [line] = JSON.parse(saved);
+      const extra = { ...line, skuId: 100000, cartLineId: undefined, skuName: "待移除", inputFields: [] };
+      localStorage.setItem("liteshop_cart_v3", JSON.stringify([line, extra]));
+    }, savedCart);
     await page.reload();
     await page.getByLabel("下单邮箱").fill(email);
     const account = page.getByLabel("服务账号（必填）");
     await account.fill("buyer-account");
+    const extraLine = page.getByRole("listitem").filter({ hasText: "待移除" }).filter({ has: page.getByRole("button", { name: "移除" }) });
+    await extraLine.getByRole("button", { name: "移除" }).click();
+    await extraLine.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: /提交订单/ }).waitFor();
+    assert.equal(await account.inputValue(), "buyer-account", "移除其他规格后保留当前行的交付资料");
+    await page.evaluate(() => Object.defineProperty(window.crypto, "subtle", { configurable: true, value: undefined }));
+    await page.getByRole("button", { name: /提交订单/ }).click();
+    await page.getByRole("alert").filter({ hasText: "HTTPS" }).waitFor({ timeout: 5000 });
+    assert.equal(await account.inputValue(), "buyer-account");
+    await page.evaluate(() => Reflect.deleteProperty(window.crypto, "subtle"));
     assert.equal(await page.getByRole("button", { name: "取回订单回执", exact: true }).count(), 0);
     await pool.query("UPDATE skus SET input_fields=$1 WHERE code=$2", [JSON.stringify(["地区", "服务账号"]), sku]);
     const submit = page.getByRole("button", { name: /提交订单/ });

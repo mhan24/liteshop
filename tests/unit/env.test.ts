@@ -50,6 +50,10 @@ describe("环境变量校验", () => {
   it("ADMIN_PATH 规范化，且不能占用 /api、/_next", () => {
     expect(parseEnv({ ...base, ADMIN_PATH: "/secret/" }).ADMIN_PATH).toBe("/secret");
     expect(parseEnv(base).ADMIN_PATH).toBe("/admin");
+    for (const path of ["/checkout/", "/account/orders", "/orders/query", "/products/example", "/pay/mock"]) {
+      expect(() => parseEnv({ ...base, ADMIN_PATH: path })).toThrow(/ADMIN_PATH/);
+    }
+    expect(parseEnv({ ...base, ADMIN_PATH: "/orders/ops" }).ADMIN_PATH).toBe("/orders/ops");
     expect(() => parseEnv({ ...base, ADMIN_PATH: "/api/x" })).toThrow(/ADMIN_PATH/);
     expect(() => parseEnv({ ...base, ADMIN_PATH: "//ops" })).toThrow(/ADMIN_PATH/);
     expect(() => parseEnv({ ...base, ADMIN_PATH: "/ops//login" })).toThrow(/ADMIN_PATH/);

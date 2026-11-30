@@ -142,7 +142,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const setQuantity = useCallback((line: CartLine, quantity: number) =>
     updateCart((items) => items.flatMap((item) => {
       if (item.skuId !== line.skuId || item.cartLineId !== line.cartLineId) return [item];
-      if (quantity <= 0) return [];
+      if (quantity === 0) return [];
       return [{ ...item, quantity: Math.min(99, Math.max(1, Math.trunc(quantity) || 1)) }];
     })), []);
 

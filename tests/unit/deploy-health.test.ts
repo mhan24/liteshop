@@ -28,6 +28,10 @@ it("部署健康检查仅接受 HTTP 200 并明确报告 ok 的应用", async ()
       case "/unavailable": res.writeHead(503).end('{"ok":true}'); break;
       case "/unhealthy": res.end('{"ok":false}'); break;
       case "/healthy": res.end('{"ok":true}'); break;
+      case "/oversized":
+        res.write('{"ok":true,"extra":"');
+        res.end("x".repeat(65536) + '"}');
+        break;
       case "/recover":
         if (requests[path] === 1) req.socket.destroy();
         else res.end('{"ok":true}');
@@ -43,6 +47,7 @@ it("部署健康检查仅接受 HTTP 200 并明确报告 ok 的应用", async ()
   ]);
   try {
     await expect(probe("healthy")).resolves.toBeDefined();
+    await expect(probe("oversized")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("64 KiB") });
     for (const path of ["redirect", "html", "unavailable", "unhealthy"]) {
       await expect(probe(path)).rejects.toMatchObject({ code: 1 });
     }

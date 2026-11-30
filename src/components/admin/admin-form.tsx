@@ -18,9 +18,7 @@ export function AdminForm<S extends { ok: boolean; message: string }>({
   children,
   submitLabel,
   editVersion,
-  pendingLabel = "处理中…",
   className,
-  footer,
   variant = "default",
   confirmText,
   inline = false,
@@ -30,9 +28,7 @@ export function AdminForm<S extends { ok: boolean; message: string }>({
   children: React.ReactNode;
   submitLabel: string;
   editVersion?: string | number;
-  pendingLabel?: string;
   className?: string;
-  footer?: React.ReactNode;
   variant?: "default" | "outline" | "danger" | "ghost";
   confirmText?: string;
   /** 行内操作（列表里的删除等）：按钮收紧、结果提示紧跟按钮 */
@@ -58,9 +54,8 @@ export function AdminForm<S extends { ok: boolean; message: string }>({
       ) : null}
       <div className="desk-form-actions flex flex-wrap items-center gap-3">
         <Button type="submit" variant={variant} disabled={pending} className={inline ? "min-h-10 px-3 text-xs" : undefined}>
-          {pending ? pendingLabel : submitLabel}
+          {pending ? "处理中…" : submitLabel}
         </Button>
-        {footer}
       </div>
       {state && inline ? (
         <span role="status" className={cn("text-xs", state.ok ? "text-tint-green-fg" : "text-tint-red-fg")}>{state.message}</span>

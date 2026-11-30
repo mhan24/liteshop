@@ -96,7 +96,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
           <dl className="space-y-4 text-sm">
             <div>
               <dt className="font-semibold">付款</dt>
-              <dd className="mt-1 text-muted">订单以美元计价，LitePay 收银台支持 USDT / USDC。</dd>
+              <dd className="mt-1 text-muted">订单以美元计价，可用币种见 LitePay 收银台。</dd>
             </div>
             <div>
               <dt className="font-semibold">领取</dt>

@@ -48,7 +48,7 @@ export function CheckoutClient({
         if (active) setQuote({ selection, attempt, rows });
       },
       () => {
-        if (active) setQuote({ selection, attempt, rows: [], failed: true });
+        if (active) setQuote(previous => ({ selection, attempt, rows: previous?.rows ?? [], failed: true }));
       }
     );
     return () => {
@@ -58,7 +58,7 @@ export function CheckoutClient({
   const currentQuote = quote?.selection === selection ? quote : undefined;
   const ready = !!currentQuote && currentQuote.attempt === attempt && !currentQuote.failed;
   const items = cart.map((row) => {
-    const sku = currentQuote?.rows.find((sku) => sku.id === row.skuId);
+    const sku = quote?.rows.find((sku) => sku.id === row.skuId);
     return sku
       ? {
           ...row,
@@ -78,6 +78,8 @@ export function CheckoutClient({
     async (_prev: CheckoutResult | null, form: FormData): Promise<CheckoutResult> => {
       const recover = form.get("intent") === "recover";
       const email = String(form.get("email") ?? "");
+      if (!globalThis.crypto?.subtle || typeof crypto.randomUUID !== "function")
+        return { ok: false, message: "此页面无法安全生成结算凭据，请使用 HTTPS 打开商城。本机开发可使用 localhost。" };
       const ticket = await pendingCheckout(scope, email, recover);
       if (!ticket) return { ok: false, message: "此标签页没有该邮箱的待取回回执，请核对原下单邮箱。" };
       pendingKey.current = ticket;
@@ -269,7 +271,7 @@ export function CheckoutClient({
                   移除
                 </Button>
               </div>
-              {currentQuote && item.inputFields.length > 0 && (
+              {quote && item.inputFields.length > 0 && (
                 <fieldset className="w-full space-y-2">
                   <legend className="text-sm">交付所需信息</legend>
                   {item.inputFields.map((field, index) => {

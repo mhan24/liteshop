@@ -133,9 +133,10 @@ HATOBA_HOST=${transport === "hatoba" ? "fixture" : ""}
   copyFileSync(resolve("src/lib/http-url.ts"), join(repo, "src/lib/http-url.ts"));
   const app = { image: "liteshop:latest", pull_policy: "never" };
   writeFileSync(join(repo, "docker-compose.yml"), JSON.stringify({ services: { app, worker: app } }));
-  for (const file of ["Caddyfile", "ops/backup.sh", "scripts/db/migrate.mjs", "scripts/check-health.mjs"]) {
+  for (const file of ["Caddyfile", "ops/backup.sh", "scripts/check-health.mjs"]) {
     writeFileSync(join(repo, file), "");
   }
+  writeFileSync(join(repo, "scripts/db/migrate.mjs"), "// migration probe\n");
   git("add", "docker-compose.yml", "Caddyfile", "ops", "scripts/db/migrate.mjs");
   git("commit", "-qm", "release fixture");
   writeFileSync(join(repo, "scripts/build-image.sh"), '#!/bin/sh\necho archive > "$2"\n');
@@ -153,19 +154,25 @@ echo "\${6-switch}" >> "$1/completed"
   stub(transport, `if [ "$1" = cp ]; then cp "$4" "\${5#*:}"; exit; fi
     for command do :; done
     cat > "$FIXTURE/wire"
-    if [ "$TRUNCATE" = 1 ] && grep -q '^# switch probe' "$FIXTURE/wire"; then
+    if [ "$TRUNCATE" = migration ] && grep -q '^// migration probe' "$FIXTURE/wire"; then
+      sh -c "$command" </dev/null
+    elif [ "$TRUNCATE" = switch ] && grep -q '^# switch probe' "$FIXTURE/wire"; then
       head -c 8192 "$FIXTURE/wire" | sh -c "$command"
     else
       cat "$FIXTURE/wire" | sh -c "$command"
     fi`);
-  const run = (truncate: boolean) => spawnSync("bash", ["scripts/deploy.sh", "HEAD"], {
-    cwd: repo, env: { ...env, TRUNCATE: truncate ? "1" : "0" }, encoding: "utf8",
+  const run = (truncate: string) => spawnSync("bash", ["scripts/deploy.sh", "HEAD"], {
+    cwd: repo, env: { ...env, TRUNCATE: truncate }, encoding: "utf8",
   });
-  const interrupted = run(true);
+  const migration = run("migration");
+  expect(migration.status).not.toBe(0);
+  expect(migration.stderr).toContain("迁移检查程序校验失败");
+  expect(existsSync(join(live, "started"))).toBe(false);
+  const interrupted = run("switch");
   expect(interrupted.status).not.toBe(0);
   expect(interrupted.stderr).toContain("远程脚本校验失败");
   expect(existsSync(join(live, "started"))).toBe(false);
-  const complete = run(false);
+  const complete = run("");
   expect(complete.status, complete.stderr).toBe(0);
   expect(readFileSync(join(live, "stdin"), "utf8")).toBe("");
   expect(readFileSync(join(live, "completed"), "utf8")).toBe("switch\nconfirm\n");
