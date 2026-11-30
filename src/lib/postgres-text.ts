@@ -2,3 +2,8 @@
 export function isPostgresText(value: string): boolean {
   return !value.includes("\0") && value.isWellFormed();
 }
+
+/** 第三方诊断信息须能入库，否则记录错误本身会回滚业务事务。 */
+export function diagnosticText(value: string, limit: number): string {
+  return value.slice(0, limit).replaceAll("\0", "�").toWellFormed();
+}

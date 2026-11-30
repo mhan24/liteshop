@@ -2,6 +2,7 @@ import nodemailer from "nodemailer";
 import addressparser from "nodemailer/lib/addressparser";
 import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
+import { diagnosticText } from "@/lib/postgres-text";
 import { deliveries, orders } from "@/db/schema";
 import { readConfig, smtpConfig, type SmtpConfig } from "./settings";
 import { leaseAvailable, nextLease, readySince } from "./queue-lease";
@@ -143,7 +144,7 @@ export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Pro
       sent += 1;
     } else {
       await db.update(deliveries).set({
-        emailAttempts: sql`${deliveries.emailAttempts} + 1`, emailError: (result.error ?? "unknown").slice(0, 500),
+        emailAttempts: sql`${deliveries.emailAttempts} + 1`, emailError: diagnosticText(result.error ?? "unknown", 500),
         emailLeaseUntil: sql`statement_timestamp()`,
       }).where(owned);
       failed += 1;

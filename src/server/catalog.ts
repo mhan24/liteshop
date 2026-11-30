@@ -45,7 +45,8 @@ async function selectProducts(conditions: SQL[], includeUnlisted = false): Promi
   // 全目录按规格汇总一次；有条件时按匹配规格查库存，详情无需扫描整张卡密表。
   const fullCatalog = conditions.length === 0;
   const query = db
-    .select({ product: products, category: categories, sku: skus, stock: skuStock(fullCatalog ? cardStock.count : availableCards) })
+    .select({ product: products, category: { name: categories.name, slug: categories.slug },
+      sku: skus, stock: skuStock(fullCatalog ? cardStock.count : availableCards) })
     .from(products)
     .leftJoin(categories, eq(categories.id, products.categoryId))
     .leftJoin(skus, eq(skus.productId, products.id));

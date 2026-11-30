@@ -35,15 +35,18 @@ export function buildMockNotifyBody(input: {
   return JSON.stringify({ ...body, signature });
 }
 
+export function mockCashierUrl(orderNo: string, providerRef: string): string {
+  return `/pay/mock?order_no=${encodeURIComponent(orderNo)}&ref=${encodeURIComponent(providerRef)}`;
+}
+
 export const mockAdapter: PaymentAdapter = {
   async createPayment(_gateway: GatewayRuntime, input: CreatePaymentInput): Promise<CreateOutcome> {
     const providerRef = `mock_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const url = `/pay/mock?order_no=${encodeURIComponent(input.orderNo)}&ref=${encodeURIComponent(providerRef)}`;
     return {
       kind: "created",
       payment: {
         providerRef,
-        paymentUrl: url,
+        paymentUrl: mockCashierUrl(input.orderNo, providerRef),
         // 与回调 actual_amount 同口径（美元数值），保证快照核对一致
         expectedAmount: String(minorToNumber(input.amountCents)),
         expiresAt: new Date(Date.now() + 30 * 60_000),

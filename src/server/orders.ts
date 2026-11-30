@@ -13,20 +13,16 @@ import { queueCancellation, syncCancellation, requestClose, closePendingInTx, ma
 import { getSiteUrl } from "./settings";
 import { notifyPaidUndelivered } from "./notify";
 
-export { createOrder, type CheckoutItemInput, type CreateOrderInput, type CreateOrderResult } from "./checkout";
-export { OrderError, assertTransition } from "./order-state";
+export { createOrder } from "./checkout";
+export { OrderError } from "./order-state";
 export type { RecordOrderAudit } from "./db-tx";
 export { manualFulfill } from "./fulfillment";
-export { handlePaymentWebhook, type WebhookResult } from "./payments/webhook";
+export { handlePaymentWebhook } from "./payments/webhook";
 
 /* ================= 过期清扫 ================= */
 
-export interface SweepResult {
-  closedOrders: string[];
-}
-
 /** 关闭过期 pending 订单并释放卡密；同步作废过期支付记录并通知网关撤销 */
-export async function sweepExpired(limit = 200, signal?: AbortSignal): Promise<SweepResult> {
+export async function sweepExpired(limit = 200, signal?: AbortSignal) {
   const closed = await db.transaction(async (tx) => {
     const now = new Date();
     const stalledBefore = new Date(now.getTime() - 2 * 60_000);

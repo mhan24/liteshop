@@ -1,4 +1,4 @@
-/** Cloudflare Turnstile 服务端校验（siteverify；token 一次性，验证失败让买家重试） */
+import { readBoundedBody } from "./bounded-body";
 
 export const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
@@ -25,8 +25,11 @@ export async function verifyTurnstileToken(
       body,
       signal: AbortSignal.timeout(10_000),
     });
-    if (!res.ok) return { ok: false, error: `http-${res.status}` };
-    const json = (await res.json()) as { success?: boolean; "error-codes"?: string[] };
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => undefined);
+      return { ok: false, error: `http-${res.status}` };
+    }
+    const json = JSON.parse(await readBoundedBody(res.body)) as { success?: boolean; "error-codes"?: string[] };
     if (json.success === true) return { ok: true };
     return { ok: false, error: (json["error-codes"] ?? ["unknown"]).join(",") };
   } catch (err) {

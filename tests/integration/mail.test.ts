@@ -39,7 +39,7 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
       else if (mode === "auth-required" && line.startsWith("MAIL FROM:")) socket.write("530 5.7.0 Authentication required\r\n");
       else if (mode === "bad-sender" && line.startsWith("MAIL FROM:")) socket.write("550 5.1.8 Bad sender's system address\r\n");
       else if (mode === "sender-outage" && line.startsWith("MAIL FROM:")) socket.write("451 4.3.0 Temporary mail system failure\r\n");
-      else if (line.startsWith("RCPT TO:<gone@")) socket.write("550 No such mailbox\r\n");
+      else if (line.startsWith("RCPT TO:<gone@")) socket.write("550 No such\0mailbox\r\n");
       else if (line.startsWith("RCPT TO:<unconfirmed@")) { dropAfterData = true; socket.write("250 OK\r\n"); }
       else if (line === "DATA") { data = true; socket.write("354 End with a dot\r\n"); }
       else if (line === "QUIT") socket.end("221 Bye\r\n");
@@ -85,6 +85,7 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
     expect(unconfirmed).toBe(1);
     const [rejected, uncertain, sent] = await db.select().from(deliveries).orderBy(deliveries.id);
     expect(rejected).toMatchObject({ emailAttempts: 5, emailSentAt: null });
+    expect(rejected!.emailError).toContain("No such�mailbox");
     expect(uncertain).toMatchObject({ emailAttempts: 5, emailSentAt: null });
     expect(sent!.emailSentAt).toBeInstanceOf(Date);
     expect(sent!.emailAttempts).toBe(4);

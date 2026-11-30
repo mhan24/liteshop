@@ -9,6 +9,7 @@ import { productDeletionVersion } from "@/server/catalog";
 import { categories, cards, orderItems, orders, products, skus } from "@/db/schema";
 import { adminFormError, auditAdminWrite, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
+import { isPositiveInt32 } from "@/lib/form-data";
 import { toMinorUnits } from "@/lib/money";
 import { isPostgresText } from "@/lib/postgres-text";
 import { encryptSecret, revealSecret } from "@/lib/secret-box";
@@ -70,7 +71,7 @@ export async function logoutAction(): Promise<void> {
 
 function readEditVersion(form: FormData) {
   const version = Number(form.get("editVersion"));
-  if (!Number.isSafeInteger(version) || version < 1 || version > 2_147_483_647)
+  if (!isPositiveInt32(version))
     throw new AdminInputError("请刷新商品页后再操作。");
   return version;
 }
@@ -109,7 +110,7 @@ export async function saveCategoryAction(
         let savedSlug = slug;
         if (formData.has("id")) {
           const id = Number(formData.get("id"));
-          if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "分类无效" };
+          if (!isPositiveInt32(id)) return { ok: false, message: "分类无效" };
           const [row] = await tx.update(categories)
             .set({ ...parsed.data, slug: formData.has("slug") ? slug : undefined,
               updatedAt: new Date(), editVersion: sql`${categories.editVersion} + 1` })
@@ -139,7 +140,7 @@ export async function deleteCategoryAction(
 ): Promise<AdminActionResult> {
   return withAdmin(formData, async (session) => {
     const id = Number(formData.get("id"));
-    if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
+    if (!isPositiveInt32(id)) return { ok: false, message: "参数错误" };
     const error = await db.transaction(async (tx) => {
       const [category] = await tx.select({ id: categories.id }).from(categories)
         .where(and(eq(categories.id, id), eq(categories.editVersion, readEditVersion(formData)))).for("update");
@@ -207,7 +208,7 @@ export async function updateProductAction(
 ): Promise<AdminActionResult> {
   return withAdmin(formData, async (session) => {
     const id = Number(formData.get("id"));
-    if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
+    if (!isPositiveInt32(id)) return { ok: false, message: "参数错误" };
     const input = parseProductForm(formData);
     if (!input) return { ok: false, message: "商品信息不合法，请检查各字段格式" };
     try {
@@ -237,7 +238,7 @@ export async function deleteProductAction(
 ): Promise<AdminActionResult> {
   return withAdmin(formData, async (session) => {
     const id = Number(formData.get("id"));
-    if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
+    if (!isPositiveInt32(id)) return { ok: false, message: "参数错误" };
     const result = await db.transaction(async (tx) => {
       const [product] = await tx.select({ editVersion: products.editVersion })
         .from(products).where(eq(products.id, id)).for("update");
@@ -297,7 +298,7 @@ export async function saveSkuAction(_prev: AdminActionResult | null, form: FormD
   return withAdmin(form, async (session) => {
     const sku = parseSkuForm(form);
     const productId = Number(form.get("productId"));
-    if (!sku || !Number.isInteger(productId) || productId < 1) return { ok: false, message: "请检查规格编码、单价、库存和交付字段" };
+    if (!sku || !isPositiveInt32(productId)) return { ok: false, message: "请检查规格编码、单价、库存和交付字段" };
     const { manualStock, ...details } = sku;
     try {
       const error = await db.transaction(async (tx) => {
@@ -305,7 +306,8 @@ export async function saveSkuAction(_prev: AdminActionResult | null, form: FormD
           const id = Number(form.get("skuId"));
           const version = readEditVersion(form);
           const delta = Number(form.get("stockDelta") || 0);
-          if (!Number.isInteger(id) || !Number.isInteger(delta) || Math.abs(delta) > 1_000_000) {
+          if (!isPositiveInt32(id)) return { ok: false, message: "规格编号无效，请刷新后重试。" };
+          if (!Number.isInteger(delta) || Math.abs(delta) > 1_000_000) {
             return { ok: false, message: "库存调整量须为整数，绝对值不超过 100 万" };
           }
           const [updated] = await tx.update(skus).set({
@@ -345,7 +347,7 @@ export async function importCardsAction(
     if (!isPostgresText(label) || !isPostgresText(content))
       return { ok: false, message: "批次名称或卡密含有无法保存的字符，请检查后再导入。" };
     const lines = content.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    if (!Number.isInteger(skuId) || !label || label.length > 100 || !lines.length) {
+    if (!isPositiveInt32(skuId) || !label || label.length > 100 || !lines.length) {
       return { ok: false, message: "请选择规格、填写批次名称，并粘贴卡密（每行一条）" };
     }
     if (lines.length > 10_000) return { ok: false, message: "单次最多导入 10000 条" };
@@ -388,7 +390,7 @@ export async function deleteCardAction(
 ): Promise<AdminActionResult> {
   return withAdmin(formData, async (session) => {
     const id = Number(formData.get("id"));
-    if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
+    if (!isPositiveInt32(id)) return { ok: false, message: "参数错误" };
     // 只允许删除未售未锁的卡：reserved 属于待付订单，sold 是交付凭据
     const error = await db.transaction(async (tx) => {
       const deleted = await tx

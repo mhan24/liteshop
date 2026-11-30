@@ -1,7 +1,9 @@
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
+import { env } from "@/lib/env";
 import { deliveries, orderItems, orders, payments } from "@/db/schema";
 import { litepayCashierUrl } from "./payments/litepay";
+import { mockCashierUrl } from "./payments/mock";
 import { guestOrder } from "./buyers";
 import { supportHistory } from "./support";
 
@@ -20,7 +22,7 @@ export const paymentLinkFields = {
 };
 
 export function activePaymentUrl(
-  order: Pick<typeof orders.$inferSelect, "status" | "expiresAt">,
+  order: Pick<typeof orders.$inferSelect, "orderNo" | "status" | "expiresAt">,
   payment:
     | Pick<
         typeof payments.$inferSelect,
@@ -39,7 +41,9 @@ export function activePaymentUrl(
   if (payment.channel === "litepay") {
     return payment.expiresAt ? litepayCashierUrl(payment.paymentUrl, payment.providerRef, payment.gatewayOrigin) : null;
   }
-  return payment.paymentUrl;
+  if (env.PAYMENT_DRIVER !== "mock" || payment.channel !== "mock" || !payment.providerRef) return null;
+  const expected = mockCashierUrl(order.orderNo, payment.providerRef);
+  return payment.paymentUrl === expected ? expected : null;
 }
 
 export async function queryOrder(

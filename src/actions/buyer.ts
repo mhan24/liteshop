@@ -19,6 +19,7 @@ import { buyerActionError } from "@/server/buyer-form";
 import { openSupportCase } from "@/server/support";
 import type { supportCases } from "@/db/support";
 import { clientIpFromHeaders, rateLimit } from "@/lib/rate-limit";
+import { isPositiveInt32 } from "@/lib/form-data";
 import type { ActionResult } from "./shop";
 
 const emailInput = z.email().max(200);
@@ -100,7 +101,7 @@ export async function requestSupportAction(_: Previous, form: FormData): Promise
     const email = emailOf(form) || buyer?.email || "";
     if (await limited("support", email.slice(0, 200), 12)) return busy;
     const itemId = Number(value(form, "itemId"));
-    if (!Number.isSafeInteger(itemId) || itemId <= 0 || no.length > 100) return invalid;
+    if (!isPositiveInt32(itemId) || no.length > 100) return invalid;
     const memberOrder = buyer ? await ownedOrder(buyer.id, no) : null;
     const order = memberOrder ?? (await guestOrder(email, no, value(form, "password")));
     if (!order) return { ok: false, message: "订单凭证不匹配，请重新查询。" };

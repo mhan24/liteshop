@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { assertAdminSession } from "@/server/admin-auth";
 import { type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { env } from "@/lib/env";
+import { isPositiveInt32 } from "@/lib/form-data";
 import { toMinorUnits } from "@/lib/money";
 import { manualFulfill } from "@/server/orders";
 import { handleSupportCase } from "@/server/support";
@@ -16,7 +17,7 @@ export async function processWorkbenchAction(_: AdminActionResult | null, form: 
     const message = String(form.get("message") ?? "").trim();
     if (!message || message.length > 8000) return { ok: false, message: "请填写不超过 8000 字的处理内容。" };
     const id = Number(form.get("id"));
-    if (!Number.isSafeInteger(id) || id <= 0) return { ok: false, message: "记录编号无效。" };
+    if (!isPositiveInt32(id)) return { ok: false, message: "记录编号无效。" };
     if (action !== "fulfill" && action !== "reply" && action !== "supplement" && action !== "refund" && action !== "close")
       return { ok: false, message: "处理方式无效。" };
     let refundCents: number | undefined;

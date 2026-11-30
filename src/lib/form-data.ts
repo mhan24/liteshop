@@ -1,3 +1,8 @@
+/** 表单中的数据库编号和编辑版本使用 PostgreSQL 的正 int4 范围。 */
+export function isPositiveInt32(value: number): boolean {
+  return Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
+}
+
 /** 结算和后台写入表单的每个字段都只接受一个文本值。 */
 export function textFormError(form: FormData): string | null {
   const fields = new Set<string>();

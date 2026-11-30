@@ -51,6 +51,11 @@ describe("verifyTurnstileToken", () => {
     expect(result.error).toBe("invalid-input-response,timeout-or-duplicate");
   });
 
+  it("忽略超出正文上限的验证回执", async () => {
+    stubFetch({ success: true, extra: "字".repeat(24_000) });
+    expect((await verifyTurnstileToken("tok", "sec")).ok).toBe(false);
+  });
+
   it("success=false 且无错误码时回落 unknown", async () => {
     stubFetch({ success: false });
     const result = await verifyTurnstileToken("tok", "sec");

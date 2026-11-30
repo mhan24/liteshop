@@ -501,6 +501,9 @@ describe("逐行交付和售后", () => {
     }
     expect(await db.$count(supportCases)).toBe(0);
     form.set("reason", "需要协助🌿");
+    form.set("itemId", "2147483648");
+    expect(await requestSupportAction(null, form)).toMatchObject({ ok: false, message: "请检查填写的信息后重试。" });
+    form.set("itemId", String(first.id));
     expect(await requestSupportAction(null, form)).toMatchObject({ ok: true, data: { reason: "需要协助🌿" } });
   });
 
@@ -516,6 +519,10 @@ describe("逐行交付和售后", () => {
       amount: "0.50", message: "处理完成", reference: "transfer-1", lastEventId: "0",
     })) form.set(key, value);
     const field = kind === "refund" ? "reference" : "message";
+    const recordId = form.get("id") as string;
+    form.set("id", "2147483648");
+    expect(await processWorkbenchAction(null, form)).toMatchObject({ ok: false, message: "记录编号无效。" });
+    form.set("id", recordId);
     for (const invalid of [new File(["text"], "receipt.txt"), "内容\0"]) {
       form.set(field, invalid);
       const result = await processWorkbenchAction(null, form);

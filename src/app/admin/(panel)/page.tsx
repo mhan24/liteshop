@@ -2,7 +2,7 @@ import { DeskHeading } from "@/components/admin/desk-heading";
 import Link from "next/link";
 import { env } from "@/lib/env";
 import { operationCounts } from "@/server/operations";
-import { sql } from "drizzle-orm";
+import { desc } from "drizzle-orm";
 import { db } from "@/db";
 import { requireAdminPageSession } from "@/server/admin-auth";
 import { orders } from "@/db/schema";
@@ -23,9 +23,12 @@ export default async function AdminDashboard() {
   await requireAdminPageSession();
   const [recent, counts] = await Promise.all([
     db
-      .select()
+      .select({
+        id: orders.id, orderNo: orders.orderNo, email: orders.email, status: orders.status,
+        createdAt: orders.createdAt, totalCents: orders.totalCents,
+      })
       .from(orders)
-      .orderBy(sql`created_at desc`)
+      .orderBy(desc(orders.createdAt), desc(orders.id))
       .limit(15),
     operationCounts(),
   ]);

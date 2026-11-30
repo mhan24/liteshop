@@ -79,7 +79,15 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
     }
     expect((await test.query("SELECT to_regclass('drizzle.__drizzle_migrations') AS journal")).rows[0].journal).toBeNull();
     await test.query("DROP TYPE public.orders");
+    await test.query("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO PUBLIC");
     await migrate(undefined, "--check");
+    await test.query("CREATE FUNCTION public.existing_routine() RETURNS integer LANGUAGE sql AS 'SELECT 1'");
+    for (const args of [["--check"], []]) {
+      await expect(migrate(undefined, ...args)).rejects.toThrow("独立空库");
+    }
+    expect((await test.query("SELECT public.existing_routine() AS result")).rows[0]).toEqual({ result: 1 });
+    await test.query("DROP FUNCTION public.existing_routine()");
+    await test.query("ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE SELECT ON TABLES FROM PUBLIC");
     expect((await test.query("SELECT to_regclass('drizzle.__drizzle_migrations') AS journal")).rows[0].journal).toBeNull();
     const fixture = await mkdtemp(join(tmpdir(), "liteshop-journal-"));
     try {

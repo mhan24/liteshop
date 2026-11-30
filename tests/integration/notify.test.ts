@@ -128,7 +128,7 @@ describe("运营通知", () => {
       .fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
       .mockRejectedValueOnce(new Error("connect failed https://api.telegram.org/botSECRET-TOKEN/sendMessage"))
-      .mockResolvedValueOnce(Response.json({ ok: false, error_code: 400, description: "Bad Request: message text is empty" }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json({ ok: false, error_code: 400, description: "Bad Request: invalid\0text" }, { status: 400 }))
       .mockResolvedValueOnce(Response.json({ ok: "false", description: "upstream /botSECRET-TOKEN/sendMessage" }));
     vi.stubGlobal("fetch", fetchMock);
     expect(await flushNotifications()).toEqual({ sent: 1, failed: 3, skipped: false });
@@ -138,7 +138,7 @@ describe("运营通知", () => {
     expect(rows[0]!.sentAt).not.toBeNull();
     expect(rows[1]!.attempts).toBe(1);
     expect(rows[1]!.lastError).not.toContain("SECRET-TOKEN");
-    expect(rows[2]).toMatchObject({ attempts: 1, sentAt: null, lastError: "HTTP 400 Bad Request: message text is empty" });
+    expect(rows[2]).toMatchObject({ attempts: 1, sentAt: null, lastError: "HTTP 400 Bad Request: invalid�text" });
     expect(rows[3]).toMatchObject({ attempts: 1, sentAt: null, lastError: "HTTP 200 upstream /bot***/sendMessage" });
   });
 
@@ -216,6 +216,15 @@ describe("运营通知", () => {
     const rows = await db.select().from(notifications).orderBy(notifications.id);
     expect(rows[2]).toMatchObject({ sentAt: null, attempts: 0 });
     expect(await flushNotifications()).toEqual({ sent: 1, failed: 0, skipped: false });
+  });
+
+  it("Telegram 回执超限时不把通知标记为已送达", async () => {
+    await updateConfig({ telegramEnabled: true, telegramBotTokenEnc: encryptSecret("TEST-TOKEN"), telegramChatId: "123" });
+    await db.insert(notifications).values({ kind: "test", text: "测试" });
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, result: "字".repeat(24_000) })));
+    expect(await flushNotifications()).toMatchObject({ sent: 0, failed: 1 });
+    const [row] = await db.select().from(notifications);
+    expect(row).toMatchObject({ sentAt: null, attempts: 1 });
   });
 
   it("Telegram 限流时保留整批通知和重试次数，同一目标的后台测试也等待恢复", async () => {

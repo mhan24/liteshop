@@ -1,4 +1,5 @@
 import { errorCategory } from "@/lib/error-category";
+import { diagnosticText } from "@/lib/postgres-text";
 import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, payments, notifyLogs } from "@/db/schema";
@@ -43,7 +44,7 @@ export async function startPaymentAttempt(input: {
   // 先落一条 pending 支付记录（作废旧尝试），让「unknown」也有归属。
   // 订单行锁 + 状态复核：并发的「重新支付」/回调/关单不会与本次尝试交错。
   const attempt = await db.transaction(async (tx) => {
-    const rows = await tx.select({ id: orders.id, status: orders.status, expiresAt: orders.expiresAt })
+    const rows = await tx.select({ id: orders.id, orderNo: orders.orderNo, status: orders.status, expiresAt: orders.expiresAt })
       .from(orders).where(eq(orders.id, input.orderId)).limit(1).for("update");
     const order = rows[0];
     if (!order || order.status !== "pending" || (order.expiresAt && order.expiresAt.getTime() <= Date.now())) {
@@ -182,7 +183,7 @@ async function finishUnsuccessfulAttempt(orderNo: string, paymentId: number,
     await tx.insert(notifyLogs).values({
       channel: "internal", orderNo, handled: true,
       payloadHash: sha256Hex(`rejected:${orderNo}:${paymentId}`),
-      payload: `网关建单被拒绝，订单已关闭并释放库存：${outcome.message}`.slice(0, 2000),
+      payload: diagnosticText(`网关建单被拒绝，订单已关闭并释放库存：${outcome.message}`, 2000),
     });
     return { kind: "inactive", message: "收款通道未受理，订单已关闭" };
   });

@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/db";
 import { admins } from "@/db/schema";
 import { hashPassword } from "@/lib/admin-password";
+import { isPositiveInt32 } from "@/lib/form-data";
 import { auditAdminWrite, type AdminActionResult, withOwner } from "@/server/admin-form";
 
 export async function createOperator(_prev: AdminActionResult | null, form: FormData): Promise<AdminActionResult> {
@@ -30,7 +31,7 @@ export async function createOperator(_prev: AdminActionResult | null, form: Form
 export async function revokeOperator(_prev: AdminActionResult | null, form: FormData): Promise<AdminActionResult> {
   return withOwner(form, async (owner) => {
     const id = Number(form.get("id"));
-    if (!Number.isSafeInteger(id) || id < 1) return { ok: false, message: "请选择运营账号" };
+    if (!isPositiveInt32(id)) return { ok: false, message: "请选择运营账号" };
     const removed = await db.transaction(async (tx) => {
       const [row] = await tx.delete(admins).where(and(eq(admins.id, id), eq(admins.role, "operator")))
         .returning({ username: admins.username });

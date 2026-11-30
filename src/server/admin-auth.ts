@@ -7,6 +7,7 @@ import type { Tx } from "./db-tx";
 import { db } from "@/db";
 import { admins, adminSessions, auditLogs } from "@/db/schema";
 import { hashPassword, verifyPassword } from "@/lib/admin-password";
+import { diagnosticText } from "@/lib/postgres-text";
 import { env } from "@/lib/env";
 import { rateLimit, resetRateLimit, clientIpFromHeaders } from "@/lib/rate-limit";
 import { bootstrapOwner } from "./bootstrap-owner";
@@ -139,5 +140,5 @@ export async function changeAdminCredentials(session: AdminSession, password: st
 
 export async function audit(action: string, detail: string, actor: string, tx?: Tx): Promise<void> {
   const ip = clientIpFromHeaders(await headers());
-  await (tx ?? db).insert(auditLogs).values({ actor, action, detail: detail.slice(0, 500), ip });
+  await (tx ?? db).insert(auditLogs).values({ actor, action, detail: diagnosticText(detail, 500), ip });
 }

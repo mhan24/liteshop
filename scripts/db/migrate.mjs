@@ -20,8 +20,9 @@ try {
   const { rows: [tables] } = await client.query(
     `SELECT current_schema() AS schema,
             (SELECT relkind FROM pg_class WHERE oid = to_regclass('drizzle.__drizzle_migrations')) AS journal_kind,
-            EXISTS (SELECT FROM pg_class WHERE relnamespace = to_regnamespace('public')) OR
-            EXISTS (SELECT FROM pg_type WHERE typnamespace = to_regnamespace('public')) AS populated`
+            EXISTS (SELECT FROM pg_catalog.pg_depend
+                    WHERE refclassid = 'pg_catalog.pg_namespace'::regclass AND refobjid = to_regnamespace('public')
+                      AND classid <> 'pg_catalog.pg_default_acl'::regclass) AS populated`
   );
   if (tables.schema !== "public") throw new Error("迁移与应用需要 public 作为默认 schema。请核对数据库连接的 search_path。");
   if (tables.journal_kind && !["r", "p"].includes(tables.journal_kind))

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { db, pool } from "@/db";
-import { cards, deliveries, notifications, orderItems, orders, payments } from "@/db/schema";
+import { cards, deliveries, notifications, notifyLogs, orderItems, orders, payments } from "@/db/schema";
 import { adminCloseOrder, createOrder, getOrderWithItems, handlePaymentWebhook, resolveReconcilingAsPaid, resumePayment, retryDelivery, sweepExpired } from "@/server/orders";
 import { recoverCheckout } from "@/server/checkout";
 import { queryOrder } from "@/server/order-query";
+import { env } from "@/lib/env";
 import { buildMockNotifyBody, mockAdapter } from "@/server/payments/mock";
 import { recordOrderAudit, orderWithPayment, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
@@ -20,6 +21,42 @@ describe("发卡恢复与支付尝试", () => {
   async function orderRow(orderNo: string) {
     return (await db.select().from(orders).where(eq(orders.orderNo, orderNo)))[0]!;
   }
+
+  it("模拟收银台链接只对当前订单和已启用的模拟驱动有效", async () => {
+    const { skuId } = await seedAutoProduct("mock-link", 1);
+    const email = "buyer@test.dev", checkoutKey = crypto.randomUUID();
+    const receipt = await createOrder({ checkoutKey, email, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    const { order, payment } = await orderWithPayment(receipt.orderNo);
+    const displayed = async () => [
+      (await getOrderWithItems(order.orderNo))?.paymentUrl,
+      (await queryOrder(email, order.orderNo, receipt.queryPassword))?.paymentUrl,
+      (await recoverCheckout(checkoutKey, email))?.paymentUrl,
+    ];
+    expect(receipt.paymentUrl).toContain("/pay/mock?");
+    const driver = env.PAYMENT_DRIVER;
+    try {
+      env.PAYMENT_DRIVER = "auto";
+      expect(await displayed()).toEqual([null, null, null]);
+    } finally {
+      env.PAYMENT_DRIVER = driver;
+    }
+    await db.update(payments).set({ paymentUrl: "/pay/mock?order_no=other&ref=other" }).where(eq(payments.id, payment.id));
+    expect(await displayed()).toEqual([null, null, null]);
+  });
+
+  it.each(["rejected", "unknown"] as const)("网关说明含零字符时仍提交订单状态和诊断记录：%s", async (kind) => {
+    vi.spyOn(mockAdapter, "createPayment").mockResolvedValueOnce({ kind, message: "request error: A\0B" });
+    const { skuId } = await seedAutoProduct("gateway-text", 1);
+    const receipt = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    expect(receipt.status).toBe(kind === "rejected" ? "closed" : "reconciling");
+    const [card] = await db.select({ status: cards.status }).from(cards).where(eq(cards.skuId, skuId));
+    expect(card!.status).toBe(kind === "rejected" ? "available" : "reserved");
+    const [log] = kind === "rejected"
+      ? await db.select({ text: notifyLogs.payload }).from(notifyLogs).where(eq(notifyLogs.orderNo, receipt.orderNo))
+      : await db.select({ text: notifications.text }).from(notifications).where(eq(notifications.kind, "order_reconciling"));
+    expect(log!.text).toContain("A�B");
+  });
 
   it("待支付订单丢失明细时，查单、状态页和恢复回执均停止提供收银台链接", async () => {
     const { skuId } = await seedAutoProduct("no-cashier", 1);

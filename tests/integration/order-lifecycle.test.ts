@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
+import pg from "pg";
 import { db, pool } from "@/db";
 import { cards, deliveries, orderItems, orders, payments, skus } from "@/db/schema";
 import {
@@ -118,6 +119,15 @@ describe("订单查询与生命周期", () => {
     const { skuId, batchId, contents } = await seedAutoProduct("admin-snapshot", 1);
     const { orderNo } = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
       items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    const reads = vi.spyOn(pg.Client.prototype, "query");
+    try {
+      await listOperations("", 1);
+      const statements = reads.mock.calls.map(([query]) => typeof query === "string" ? query : (query as { text: string }).text).join("\n");
+      expect(statements).toContain('"deliveries"');
+      expect(statements).not.toContain('"card_batches"');
+    } finally {
+      reads.mockRestore();
+    }
     const page = await payDuringRead(orderNo, "deliveries", () => listOperations("", 1));
     const first = page.rows[0];
     expect(first?.status).toBe("pending");

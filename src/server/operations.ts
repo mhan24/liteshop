@@ -43,9 +43,10 @@ export async function listOperations(filter: string, page: number) {
     const exceptions = await tx.select({
       id: payments.id, orderId: payments.orderId, providerRef: payments.providerRef, reviewedAt: payments.reviewedAt,
     }).from(payments).where(and(inArray(payments.orderId, ids), eq(payments.anomaly, "late")));
-    const soldCards = await tx.select({ id: cards.id, batchId: cardBatches.id, label: cardBatches.label }).from(cards)
+    const deliveredOrderIds = [...new Set(lines.filter(line => line.receipt?.cardIds.length).map(line => line.orderId))];
+    const soldCards = deliveredOrderIds.length ? await tx.select({ id: cards.id, batchId: cardBatches.id, label: cardBatches.label }).from(cards)
       .innerJoin(cardBatches, eq(cards.batchId, cardBatches.id))
-      .where(and(eq(cards.status, "sold"), inArray(cards.reservedOrderId, ids)));
+      .where(and(eq(cards.status, "sold"), inArray(cards.reservedOrderId, deliveredOrderIds))) : [];
     const batchesByCard = new Map(soldCards.map((card) => [card.id, `#${card.batchId} ${card.label}`]));
     const linesByOrder = Map.groupBy(lines, line => line.orderId);
     const exceptionsByOrder = Map.groupBy(exceptions, payment => payment.orderId);

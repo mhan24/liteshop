@@ -3,6 +3,8 @@ import { and, asc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { cards, notifications, skus, telegramCooldowns } from "@/db/schema";
 import { formatMoney } from "@/lib/money";
+import { diagnosticText } from "@/lib/postgres-text";
+import { readBoundedBody } from "@/lib/bounded-body";
 import { revealSecret } from "@/lib/secret-box";
 import type { Tx } from "./db-tx";
 import { leaseAvailable, nextLease, readySince } from "./queue-lease";
@@ -21,7 +23,7 @@ const MAX_ATTEMPTS = 5;
 const STALE_MS = 24 * 3600_000;
 
 async function enqueue(executor: Db, kind: Kind, ...messages: string[]): Promise<void> {
-  if (messages.length) await executor.insert(notifications).values(messages.map(text => ({ kind, text: text.slice(0, 3500) })));
+  if (messages.length) await executor.insert(notifications).values(messages.map(text => ({ kind, text: diagnosticText(text, 3500) })));
 }
 
 export function notifyReconciling(executor: Db, orderNo: string, totalCents: number, reason: string) {
@@ -123,7 +125,7 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
       body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
       signal: AbortSignal.timeout(10_000),
     });
-    json = await res.json().catch(() => null);
+    json = await readBoundedBody(res.body).then(JSON.parse).catch(() => null);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const cause = err instanceof Error ? err.cause : undefined;
@@ -146,8 +148,8 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
     return rateLimited(saved!.retryAt);
   }
   if (res.ok && json?.ok === true) return { ok: true };
-  const detail = typeof json?.description === "string" ? json.description.replaceAll(token, "***").slice(0, 500) : "";
-  const error = `HTTP ${res.status} ${detail}`.trim();
+  const detail = typeof json?.description === "string" ? diagnosticText(json.description.replaceAll(token, "***"), 500) : "";
+  const error = res.ok && json === null ? "Telegram 回执无效" : `HTTP ${res.status} ${detail}`.trim();
   const code = res.ok ? json?.error_code : res.status;
   if (typeof code === "number" && code >= 500 && code < 600) return { ok: false, error, serviceUnavailable: true };
   const migratedTo = json?.parameters?.migrate_to_chat_id;
@@ -212,7 +214,7 @@ export async function flushNotifications(limit = 20, signal?: AbortSignal): Prom
     } else {
       await db
         .update(notifications)
-        .set({ attempts: r.serviceUnavailable ? undefined : sql`${notifications.attempts} + 1`, lastError: (r.error ?? "unknown").slice(0, 500),
+        .set({ attempts: r.serviceUnavailable ? undefined : sql`${notifications.attempts} + 1`, lastError: diagnosticText(r.error ?? "unknown", 500),
           leaseUntil: sql`statement_timestamp()` })
         .where(owned);
       failed += 1;
