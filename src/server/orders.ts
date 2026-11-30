@@ -27,12 +27,12 @@ export interface SweepResult {
 /** 关闭过期 pending 订单并释放卡密；同步作废过期支付记录并通知网关撤销 */
 export async function sweepExpired(limit = 200, signal?: AbortSignal): Promise<SweepResult> {
   const closed = await db.transaction(async (tx) => {
-    const closedBeforePayment: string[] = [];
     const now = new Date();
     const stalledBefore = new Date(now.getTime() - 2 * 60_000);
     const candidates = await tx.select().from(orders).where(and(eq(orders.status, "pending"), or(
       lt(orders.expiresAt, now), and(isNull(orders.expiresAt), lt(orders.updatedAt, stalledBefore)),
     ))).orderBy(asc(orders.id)).limit(limit).for("update", { skipLocked: true });
+    const closedBeforePayment: typeof candidates = [];
     for (const order of candidates) {
       signal?.throwIfAborted();
       if (order.expiresAt) {
@@ -44,11 +44,11 @@ export async function sweepExpired(limit = 200, signal?: AbortSignal): Promise<S
       if (attempt) {
         await markReconcilingInTx(tx, order, "支付建单中断，未能确认网关订单状态");
       } else {
-        await closePendingInTx(tx, order);
-        closedBeforePayment.push(order.orderNo);
+        closedBeforePayment.push(order);
       }
     }
-    return closedBeforePayment;
+    await closePendingInTx(tx, ...closedBeforePayment);
+    return closedBeforePayment.map((order) => order.orderNo);
   });
   const pending = await db.select({ orderNo: orders.orderNo }).from(orders)
     .where(and(eq(orders.status, "reconciling"), isNotNull(orders.cancelRequestedAt)))

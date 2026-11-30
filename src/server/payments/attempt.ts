@@ -1,5 +1,5 @@
 import { errorCategory } from "@/lib/error-category";
-import { and, eq, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, payments, notifyLogs } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
@@ -224,13 +224,15 @@ async function bindClosingTrade(tx: Tx, paymentId: number, providerRef: string):
   }
 }
 
-// The caller holds the order lock and has confirmation from the gateway or an operator.
-export async function closePendingInTx(tx: Tx, order: { id: string; status: string }) {
-  assertTransition(order.status, "closed");
-  await tx.update(orders).set({ status: "closed", cancelRequestedAt: null, updatedAt: new Date() }).where(eq(orders.id, order.id));
+// The caller holds every order lock and has established that these orders can be closed.
+export async function closePendingInTx(tx: Tx, ...closing: { id: string; status: string }[]) {
+  if (closing.length === 0) return;
+  for (const order of closing) assertTransition(order.status, "closed");
+  const ids = closing.map((order) => order.id);
+  await tx.update(orders).set({ status: "closed", cancelRequestedAt: null, updatedAt: new Date() }).where(inArray(orders.id, ids));
   await tx.update(payments).set({ status: "expired", updatedAt: new Date() })
-    .where(and(eq(payments.orderId, order.id), eq(payments.isCurrent, true), eq(payments.status, "pending")));
-  await releaseStock(tx, order.id);
+    .where(and(inArray(payments.orderId, ids), eq(payments.isCurrent, true), eq(payments.status, "pending")));
+  await releaseStock(tx, ids);
 }
 
 export async function queueCancellation(tx: Tx, orderId: string) {

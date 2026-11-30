@@ -79,11 +79,11 @@ it.each(["backup", "offsite"])("%s 在依赖恢复后重试，成功后恢复每
     esac`);
   stub("pg_dump", 'for file do :; done; [ -f "$BACKUP_DIR/available" ] && echo archive > "$file"');
   stub("pg_restore", "exit 0");
-  writeFileSync(join(dir, "liteshop-20261128.dump"), "valid");
+  writeFileSync(join(dir, "liteshop-20261128-120000.ABC123.dump"), "valid");
   stub("rclone", `case "$1" in
-    lsf) echo liteshop-20261128.dump;;
+    lsf) echo liteshop-20261128-120000.ABC123.dump;;
     copy) [ -f "$BACKUP_DIR/available" ];;
-    hashsum) sha256sum liteshop-20261128.dump;;
+    hashsum) sha256sum liteshop-20261128-120000.ABC123.dump;;
     delete) exit 0;;
     *) exit 19;;
   esac`);
@@ -95,13 +95,13 @@ it.each(["backup", "offsite"])("%s 在依赖恢复后重试，成功后恢复每
 });
 
 it.each(["upload", "empty", "corrupt", "missing", "ok"])("异地轮转前核对本地最新备份：%s", mode => {
-  const newest = "liteshop-20261128.dump";
+  const newest = "liteshop-20261128-120000_123456.ABC123.dump";
   writeFileSync(join(dir, newest), "verified archive");
   stub("rclone", `echo "$*" >> "$BACKUP_DIR/calls"
     case "$1" in
       lsf)
         if [ "$2" = offsite: ]; then echo liteshop-unrelated.dump
-        elif [ "$MODE" != empty ]; then echo "$LATEST"; echo liteshop-20261101.dump
+        elif [ "$MODE" != empty ]; then echo "$LATEST"; echo liteshop-20261101-120000.dump
         fi;;
       copy) [ "$MODE" != upload ];;
       hashsum)
@@ -119,8 +119,25 @@ it.each(["upload", "empty", "corrupt", "missing", "ok"])("异地轮转前核对�
   expect(readdirSync(dir).includes("pruned")).toBe(mode === "ok");
   if (mode === "ok") {
     const calls = readFileSync(join(dir, "calls"), "utf8");
-    expect(calls).toContain(`delete offsite: --filter - /${newest} --filter + /liteshop-*.dump`);
+    const include = calls.match(/lsf \. --files-only --include (\S+)/)?.[1];
+    expect(include).toBeDefined();
+    expect(calls).toContain(`copy . offsite: --include ${include}`);
+    expect(calls).toContain(`delete offsite: --filter - /${newest} --filter + ${include}`);
   }
+});
+
+it("每日轮转只计算脚本生成的文件，手工归档和最新备份均保留", () => {
+  const manual = ["liteshop-000-before-repair.dump", "liteshop-manual.dump"];
+  for (const name of manual) writeFileSync(join(dir, name), "manual");
+  writeFileSync(join(dir, "liteshop-20200101-120000.123abc.dump"), "old");
+  stub("date", 'case "$1" in +%u) echo 1;; *) exec /bin/date "$@";; esac');
+  stub("pg_dump", 'for file do :; done; echo fresh > "$file"');
+  stub("pg_restore", "exit 0");
+  expect(run("backup", ["--once"], { BACKUP_KEEP: "1", FORCE_DRILL: "0" }).status).toBe(0);
+  for (const name of manual) expect(readFileSync(join(dir, name), "utf8")).toBe("manual");
+  const current = readdirSync(dir).filter(name => name.endsWith(".dump") && !manual.includes(name));
+  expect(current).toHaveLength(1);
+  expect(readFileSync(join(dir, current[0]!), "utf8")).toBe("fresh\n");
 });
 
 it("同一秒的并行备份分别发布，旧备份按份数清理", async () => {

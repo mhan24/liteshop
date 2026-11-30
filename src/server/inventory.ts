@@ -1,4 +1,4 @@
-import { and, asc, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, sql, sum } from "drizzle-orm";
 import { cards, orderItems, skus } from "@/db/schema";
 import type { Tx } from "./db-tx";
 
@@ -30,17 +30,17 @@ export async function reserveStock(tx: Tx, orderId: string, lines: Line[]) {
   }
 }
 
-// The caller holds the order lock and changes the order to closed in this transaction.
-export async function releaseStock(tx: Tx, orderId: string) {
-  const lines = await tx.select().from(orderItems).where(and(
-    eq(orderItems.orderId, orderId), eq(orderItems.fulfillmentType, "manual"),
-  )).orderBy(asc(orderItems.skuId));
+// Lock each manual SKU once, in checkout order, even when a sweep closes multiple orders.
+export async function releaseStock(tx: Tx, orderIds: string[]) {
+  const lines = await tx.select({ skuId: orderItems.skuId, quantity: sum(orderItems.quantity).mapWith(Number) })
+    .from(orderItems).where(and(inArray(orderItems.orderId, orderIds), eq(orderItems.fulfillmentType, "manual")))
+    .groupBy(orderItems.skuId).orderBy(asc(orderItems.skuId));
   for (const line of lines) {
     if (line.skuId) await tx.update(skus)
       .set({ manualStock: sql`${skus.manualStock} + ${line.quantity}` }).where(eq(skus.id, line.skuId));
   }
   await tx.update(cards).set({ status: "available", reservedOrderId: null })
-    .where(and(eq(cards.reservedOrderId, orderId), eq(cards.status, "reserved")));
+    .where(and(inArray(cards.reservedOrderId, orderIds), eq(cards.status, "reserved")));
 }
 
 export async function sellLineCards(tx: Tx, orderId: string, skuId: number, quantity: number) {

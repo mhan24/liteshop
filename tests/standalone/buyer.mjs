@@ -5,6 +5,16 @@ import { queryPasswordFromBytes } from "../../src/lib/query-password.ts";
 import { hash } from "@node-rs/argon2";
 import { Pool } from "pg";
 
+async function holdCartLock(tab) {
+  await tab.evaluate(() => new Promise((acquired) => {
+    void navigator.locks.request("liteshop_cart_v3", () => new Promise((release) => {
+      window.releaseCartTestLock = release;
+      acquired();
+    }));
+  }));
+  return () => tab.evaluate(() => window.releaseCartTestLock());
+}
+
 export async function checkManualQueue(page, admin) {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   const prefix = "manual-" + randomUUID() + "-";
@@ -114,23 +124,48 @@ export async function checkBuyerFlows(browser, base) {
     const tabs = [page, second];
     await Promise.all(tabs.map((tab) => tab.goto(base + "/products/demo-service")));
     // 两个页面同时请求加购；第三方持锁期间，双方都须等待。
-    await page.evaluate(() => new Promise((acquired) => {
-      void navigator.locks.request("liteshop_cart_v3", () => new Promise((release) => {
-        window.releaseCartTestLock = release;
-        acquired();
-      }));
-    }));
+    const unlock = await holdCartLock(page);
     try {
       await Promise.all(tabs.map((tab) => tab.getByRole("button", { name: "加入购物车", exact: true }).click()));
       await page.waitForFunction(async () => (await navigator.locks.query()).pending
         .filter(({ name }) => name === "liteshop_cart_v3").length === 2);
     } finally {
-      await page.evaluate(() => window.releaseCartTestLock());
+      await unlock();
     }
     await Promise.all(tabs.map((tab) => tab.getByRole("button", { name: "已加入购物车", exact: true }).waitFor()));
+    const initialCart = await page.evaluate(() => JSON.parse(localStorage.getItem("liteshop_cart_v3")));
+    assert.equal(initialCart.length, 1);
+    assert.equal(initialCart[0].quantity, 2);
+
+    await page.goto(base + "/checkout");
+    const serviceAccount = page.getByLabel("服务账号（必填）");
+    await serviceAccount.fill("旧购物车行的交付账号");
+    await second.goto(base + "/cart");
+    const lifecycle = await context.newCDPSession(page);
+    await lifecycle.send("Debugger.enable");
+    const paused = new Promise((resolve) => lifecycle.once("Debugger.paused", resolve));
+    const resumeCheckout = lifecycle.send("Runtime.evaluate", { expression: "debugger" });
+    try {
+      // 后台标签可以在清车和重新加购均已完成后才处理 storage 事件。
+      await paused;
+      await second.getByRole("button", { name: "移除" }).click();
+      await second.waitForFunction(() => JSON.parse(localStorage.getItem("liteshop_cart_v3")).length === 0);
+      await second.goto(base + "/products/demo-service");
+      await second.getByRole("spinbutton").fill("3");
+      await second.getByRole("button", { name: "加入购物车", exact: true }).click();
+      await second.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
+    } finally {
+      await lifecycle.send("Debugger.resume");
+      await resumeCheckout;
+      await lifecycle.detach();
+    }
+    await page.waitForFunction(() => document.querySelector('input[type="number"]').value === "3");
+    assert.equal(await serviceAccount.inputValue(), "", "重新加购同一规格时必须重新填写交付资料");
+    await page.getByRole("spinbutton").fill("2");
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("liteshop_cart_v3"))[0].quantity === 2);
+    await second.getByRole("spinbutton").fill("1");
     const cart = await page.evaluate(() => JSON.parse(localStorage.getItem("liteshop_cart_v3")));
-    assert.equal(cart.length, 1);
-    assert.equal(cart[0].quantity, 2);
+    assert.notEqual(cart[0].cartLineId, initialCart[0].cartLineId);
 
     // 用已有订单的回执再次结算，覆盖买家在回包前点击站内导航的窗口。
     const key = randomUUID();
@@ -144,11 +179,11 @@ export async function checkBuyerFlows(browser, base) {
       [sha256(key), signature, order.id, await hash(receiptPassword)]);
     const storageKey = "liteshop_pending_checkout:guest:" + sha256(email);
     await page.evaluate(([k, v]) => sessionStorage.setItem(k, v), [storageKey, key]);
-    async function checkout() {
-      await page.goto(base + "/checkout");
-      await page.getByLabel("下单邮箱").fill(email);
-      await page.getByLabel("服务账号（必填）").fill("browser");
-      await page.getByRole("button", { name: /提交订单/ }).click();
+    async function checkout(tab = page) {
+      await tab.goto(base + "/checkout");
+      await tab.getByLabel("下单邮箱").fill(email);
+      await tab.getByLabel("服务账号（必填）").fill("browser");
+      await tab.getByRole("button", { name: /提交订单/ }).click();
     }
     const received = Promise.withResolvers();
     const release = Promise.withResolvers();
@@ -177,10 +212,27 @@ export async function checkBuyerFlows(browser, base) {
     await page.waitForURL(base + "/account");
     await page.unroute("**/checkout", holdReceipt);
     assert.equal(await page.evaluate((k) => sessionStorage.getItem(k), storageKey), key);
-    await checkout();
-    await page.getByText(orderNo, { exact: true }).waitFor();
-    await page.waitForFunction((k) => sessionStorage.getItem(k) === null, storageKey);
-    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("liteshop_cart_v3"))), []);
+    // 新标签页从打开它的页面复制待取回凭据，两个页面都会展示同一订单。
+    const [copy] = await Promise.all([page.waitForEvent("popup"),
+      page.evaluate((url) => { window.open(url, "_blank"); }, base + "/checkout")]);
+    await copy.waitForURL(base + "/checkout");
+    assert.equal(await copy.evaluate((slot) => sessionStorage.getItem(slot), storageKey), key);
+    const unlockReceipts = await holdCartLock(second);
+    try {
+      await second.getByRole("button", { name: "已加入购物车", exact: true }).click();
+      await Promise.all([page, copy].map((tab) => checkout(tab)));
+      await Promise.all([page, copy].map((tab) => tab.getByText(orderNo, { exact: true }).waitFor()));
+      await second.waitForFunction(async () => (await navigator.locks.query()).pending
+        .filter(({ name }) => name === "liteshop_cart_v3").length === 3);
+    } finally {
+      await unlockReceipts();
+    }
+    await Promise.all([page, copy].map((tab) =>
+      tab.waitForFunction((k) => sessionStorage.getItem(k) === null, storageKey)));
+    const remaining = await page.evaluate(() => localStorage.getItem("liteshop_cart_v3"));
+    assert.deepEqual(JSON.parse(remaining).map((row) => row.quantity), [1], "同一订单仅扣除一次，保留另一页的加购");
+    assert.ok(!remaining.includes(key) && !remaining.includes(orderNo));
+    await copy.close();
 
     const accountPassword = "browser-member-password";
     await pool.query("INSERT INTO buyers (email, password_hash) VALUES ($1,$2)", [email, await hash(accountPassword)]);

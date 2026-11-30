@@ -83,8 +83,14 @@ run_once() (
     status fail "无法保存备份 $ts"; exit 1
   fi
   log "已备份 $file"
-  # 同一秒内，旧格式的点排在微秒前缀的下划线之前。
-  set -- liteshop-*.dump
+  # 保留目录中的手工归档。C 区域设置下，三种历史命名按快照时间排序。
+  set --
+  for archive in liteshop-*.dump; do
+    [ -f "$archive" ] && [ ! -L "$archive" ] || continue
+    case "$archive" in *[!a-zA-Z0-9_.-]*) continue;; esac
+    printf '%s\n' "$archive" | grep -Eq '^liteshop-[0-9]{8}-[0-9]{6}((_[0-9]{6})?\.[a-zA-Z0-9]{6})?\.dump$' || continue
+    set -- "$@" "$archive"
+  done
   while [ "$#" -gt "$KEEP" ]; do
     rm -f "./$1" || exit 1
     shift

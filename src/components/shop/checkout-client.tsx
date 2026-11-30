@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { formatMoney } from "@/lib/money";
-import { checkoutScope, forgetCheckout, pendingCheckout, useHasPendingCheckout } from "@/lib/pending-checkout";
+import { checkoutDigest, checkoutScope, forgetCheckout, pendingCheckout, useHasPendingCheckout } from "@/lib/pending-checkout";
 import type { TurnstileClientConfig } from "@/server/settings";
 import type { Buyer } from "@/server/buyers";
 
@@ -126,9 +126,9 @@ export function CheckoutClient({
     handledReceipt.current = receipt.orderNo;
     // 买家可能在响应返回前离开页面。仅在收据已展示并完成扣车后释放重试凭据。
     const ticket = pendingKey.current;
-    const purchasedItems = receipt.purchasedItems;
+    const { orderNo, purchasedItems } = receipt;
     async function finish() {
-      if (purchasedItems.length) await removePurchased(purchasedItems);
+      if (purchasedItems.length) await removePurchased(purchasedItems, await checkoutDigest(orderNo));
       if (ticket) forgetCheckout(ticket);
       pendingKey.current = null;
     }
@@ -238,7 +238,7 @@ export function CheckoutClient({
         {cart.length > 20 && <p role="alert">每单最多 20 种规格，请分开下单。</p>}
         <ul className="counter-order-list">
           {items.map((item) => (
-            <li key={item.skuId} className="flex flex-wrap items-center justify-between gap-4">
+            <li key={item.cartLineId ?? item.skuId} className="flex flex-wrap items-center justify-between gap-4">
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-medium">
                   {item.name} · {item.skuName}
@@ -259,11 +259,11 @@ export function CheckoutClient({
                   min={1}
                   max={99}
                   value={item.quantity}
-                  onChange={(e) => setQuantity(item.skuId, Number(e.target.value) || 1)}
+                  onChange={(e) => setQuantity(item, Number(e.target.value) || 1)}
                   aria-label={`${item.name} · ${item.skuName} 数量`}
                   className="w-20"
                 />
-                <Button type="button" variant="ghost" onClick={() => remove(item.skuId)}>
+                <Button type="button" variant="ghost" onClick={() => remove(item)}>
                   移除
                 </Button>
               </div>

@@ -1,5 +1,5 @@
 import { DeskHeading } from "@/components/admin/desk-heading";
-import { listAllProducts, listCategories, type ProductView } from "@/server/catalog";
+import { listAllProducts, listCategories, productDeletionVersion, type ProductView } from "@/server/catalog";
 import { requireAdminPageSession } from "@/server/admin-auth";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -56,7 +56,7 @@ export default async function AdminProductsPage() {
         <details className="desk-disclosure"><summary>添加规格</summary><AdminForm csrf={csrf} action={saveSkuAction} submitLabel="添加规格" variant="outline">
           <input type="hidden" name="productId" value={product.id} /><SkuFields />
         </AdminForm></details>
-        <AdminForm action={deleteProductAction} editVersion={product.editVersion} csrf={csrf} submitLabel="删除商品" variant="danger" inline confirmText="删除后会永久移除商品、规格和关联卡密。确认删除？"><input type="hidden" name="id" value={product.id} /></AdminForm>
+        <AdminForm action={deleteProductAction} editVersion={productDeletionVersion(product.editVersion, product.skus)} csrf={csrf} submitLabel="删除商品" variant="danger" inline confirmText="删除后会永久移除商品、规格和关联卡密。确认删除？"><input type="hidden" name="id" value={product.id} /></AdminForm>
       </details>)}
     </section>
     <div className="desk-catalog-forms">

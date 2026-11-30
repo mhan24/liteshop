@@ -30,6 +30,30 @@ afterEach(() => {
 });
 
 describe("购物车", () => {
+  it("复制结算标签页后同一订单的回执只扣一次，另一笔订单仍独立扣车", async () => {
+    let raw: string | null = null;
+    const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } });
+    await getCart().add(item, 2);
+    const purchased = getCart().items[0]!;
+    await getCart().add(item, 5);
+    await getCart().removePurchased([purchased], "a".repeat(64));
+    await getCart().removePurchased([purchased], "b".repeat(64));
+    await getCart().removePurchased([purchased], "a".repeat(64));
+    expect(getCart().count).toBe(3);
+  });
+
+  it.each(["quantity", "remove"])("另一页移除并重加后，针对旧行的 %s 操作不改动新的一行", async (operation) => {
+    let raw: string | null = null;
+    const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } });
+    await getCart().add(item, 1);
+    const original = getCart().items[0]!;
+    await getCart().clear();
+    await getCart().add(item, 2);
+    if (operation === "quantity") await getCart().setQuantity(original, 8);
+    else await getCart().remove(original);
+    expect(getCart().count).toBe(2);
+  });
+
   it("清空或移除后重加同款，旧订单回执不会扣除新的一行", async () => {
     let raw: string | null = null;
     const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } });
@@ -37,7 +61,7 @@ describe("购物车", () => {
     const submitted = getCart().items[0]!;
     await getCart().clear();
     await getCart().add(item, 1);
-    await getCart().removePurchased([submitted]);
+    await getCart().removePurchased([submitted], "a".repeat(64));
     expect(getCart().count).toBe(1);
     expect(getCart().items[0]!.cartLineId).not.toBe(submitted.cartLineId);
   });
@@ -49,8 +73,9 @@ describe("购物车", () => {
     const checkout = getCart();
     const other = { ...item, skuId: 2, skuName: "年付", quantity: 1 };
     raw = JSON.stringify([{ ...item, quantity: 3 }, other]);
-    await checkout.removePurchased([{ skuId: item.skuId, quantity: 2 }]);
-    expect(JSON.parse(raw)).toEqual([{ ...item, quantity: 1 }, other]);
+    const receipt = "a".repeat(64);
+    await checkout.removePurchased([{ skuId: item.skuId, quantity: 2 }], receipt);
+    expect(JSON.parse(raw)).toEqual([{ ...item, quantity: 1, appliedReceipts: [receipt] }, other]);
   });
 
   it("跨标签页加购和订单扣减均在获得同一把锁后读取最新数量", async () => {
@@ -62,7 +87,7 @@ describe("购物车", () => {
       { request: request as LockManager["request"] });
     const cart = getCart();
     const add = cart.add(item, 2);
-    const removePurchased = cart.removePurchased([{ skuId: item.skuId, quantity: 1 }]);
+    const removePurchased = cart.removePurchased([{ skuId: item.skuId, quantity: 1 }], "a".repeat(64));
     // 持锁的另一页先提交 4 件，本页两个操作随后依次执行。
     raw = JSON.stringify([{ ...item, quantity: 4 }]);
     release.resolve();
@@ -79,7 +104,7 @@ describe("购物车", () => {
     await getCart().add(item, 1);
     await getCart().add(item, 2);
     expect(getCart().count).toBe(3);
-    await getCart().remove(item.skuId);
+    await getCart().remove(getCart().items[0]!);
     expect(getCart().items).toEqual([]);
   });
 });

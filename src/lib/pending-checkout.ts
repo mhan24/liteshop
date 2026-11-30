@@ -26,9 +26,13 @@ export function useHasPendingCheckout(scope: string) {
   return useSyncExternalStore(subscribePendingCheckout, () => hasPendingCheckout(scope), () => false);
 }
 
+export async function checkoutDigest(value: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export async function pendingCheckout(scope: string, email: string, recover: boolean) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email.trim().toLowerCase()));
-  const slot = scope + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const slot = scope + await checkoutDigest(email.trim().toLowerCase());
   let key = memory.get(slot);
   try { key ??= sessionStorage.getItem(slot) ?? undefined; } catch { /* 只用内存。 */ }
   const isNew = !key;

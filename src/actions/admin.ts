@@ -5,6 +5,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { isUniqueViolation } from "@/server/db-tx";
 import { db } from "@/db";
+import { productDeletionVersion } from "@/server/catalog";
 import { categories, cards, cardBatches, orderItems, orders, products, skus } from "@/db/schema";
 import { adminFormError, auditAdminWrite, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
@@ -134,10 +135,12 @@ export async function deleteCategoryAction(
     const id = Number(formData.get("id"));
     if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
     const error = await db.transaction(async (tx) => {
-      const [deleted] = await tx.delete(categories)
-        .where(and(eq(categories.id, id), eq(categories.editVersion, readEditVersion(formData))))
-        .returning({ id: categories.id });
-      if (!deleted) return { ok: false, message: "分类已变更或被删除，请刷新后核对。" };
+      const [category] = await tx.select({ id: categories.id }).from(categories)
+        .where(and(eq(categories.id, id), eq(categories.editVersion, readEditVersion(formData)))).for("update");
+      if (!category) return { ok: false, message: "分类已变更或被删除，请刷新后核对。" };
+      await tx.update(products).set({ categoryId: null, editVersion: sql`${products.editVersion} + 1`, updatedAt: new Date() })
+        .where(eq(products.categoryId, id));
+      await tx.delete(categories).where(eq(categories.id, id));
       await auditAdminWrite(tx, session, "category.delete", String(id));
       return null;
     });
@@ -241,9 +244,13 @@ export async function deleteProductAction(
     const id = Number(formData.get("id"));
     if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
     const result = await db.transaction(async (tx) => {
-      const [product] = await tx.select({ id: products.id }).from(products)
-        .where(and(eq(products.id, id), eq(products.editVersion, readEditVersion(formData)))).for("update");
-      if (!product) return "商品已变更或被删除，请刷新后核对。";
+      const [product] = await tx.select({ editVersion: products.editVersion })
+        .from(products).where(eq(products.id, id)).for("update");
+      if (!product) return "商品已被删除，请刷新后核对。";
+      const variants = await tx.select({ id: skus.id, editVersion: skus.editVersion }).from(skus)
+        .where(eq(skus.productId, id)).orderBy(skus.id).for("no key update");
+      if (formData.get("editVersion") !== productDeletionVersion(product.editVersion, variants))
+        return "商品、规格或库存已变更，请刷新后核对。";
       const [used] = await tx.select({ status: cards.status }).from(cards).innerJoin(skus, eq(cards.skuId, skus.id))
         .where(and(eq(skus.productId, id), inArray(cards.status, ["reserved", "sold"]))).limit(1);
       if (used) return used.status === "sold"
@@ -349,7 +356,8 @@ export async function importCardsAction(
       const { rowCount } = await tx.insert(cards).values(lines.map((content) => ({ skuId, batchId: batch!.id, content })))
         .onConflictDoNothing();
       const count = rowCount ?? 0;
-      if (!count) await tx.delete(cardBatches).where(eq(cardBatches.id, batch!.id));
+      if (count) await tx.update(skus).set({ editVersion: sql`${skus.editVersion} + 1` }).where(eq(skus.id, skuId));
+      else await tx.delete(cardBatches).where(eq(cardBatches.id, batch!.id));
       await auditAdminWrite(tx, session, "cards.import", `${skuId} x${count}`);
       return count;
     });

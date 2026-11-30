@@ -58,4 +58,4 @@ GitHub CI 验证通过后，推送到 main 的提交会生成带完整提交号�
 
 部署脚本校验服务器配置指纹，备份当前数据库、Compose 配置和 Caddyfile。公网验收成功后，在 `backups/` 中保留 `BACKUP_KEEP` 组完整的发布前备份。首次切换前的备份占一组，失败重试期间也会保留，其余名额按时间保留最近的套件。首次真实收单前可切回原镜像及其配套卷。收单后须保留新库的订单、支付与交付记录，回退应用时使用兼容该库的镜像。
 
-每日数据库备份独立保留 `BACKUP_KEEP` 份，每周恢复到临时库，核对订单明细、支付、SKU、卡密、交付、会员和售后记录数。可通过 `.env.offsite` 启用每日数据库备份的加密异地副本。本地备份或异地同步失败时每小时重试，成功后恢复每日运行。运行状态见 `/api/health`、`docker compose logs worker` 和 `backups/status.json`。
+每日数据库备份独立保留 `BACKUP_KEEP` 份，每周恢复到临时库，核对订单明细、支付、SKU、卡密、交付、会员和售后记录数。可通过 `.env.offsite` 启用每日数据库备份的加密异地副本。本地轮转和异地同步按每日备份的时间戳文件名识别归档，像 `liteshop-manual.dump` 这样的手工恢复点会留在原处。本地备份或异地同步失败时每小时重试，成功后恢复每日运行。运行状态见 `/api/health`、`docker compose logs worker` 和 `backups/status.json`。

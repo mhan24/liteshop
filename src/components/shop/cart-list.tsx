@@ -40,11 +40,11 @@ export function CartList({ buyerId }: { buyerId?: number }) {
                   min={1}
                   max={99}
                   value={item.quantity}
-                  onChange={(e) => setQuantity(item.skuId, Number(e.target.value) || 1)}
+                  onChange={(e) => setQuantity(item, Number(e.target.value) || 1)}
                   aria-label={`${item.name} · ${item.skuName} 数量`}
                   className="data w-18"
                 />
-                <Button type="button" variant="ghost" onClick={() => remove(item.skuId)}>
+                <Button type="button" variant="ghost" onClick={() => remove(item)}>
                   移除
                 </Button>
               </div>

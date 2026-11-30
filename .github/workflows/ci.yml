@@ -91,6 +91,31 @@ jobs:
           done
           docker exec "$PG_CONTAINER" dropdb -U postgres liteshop_backup_fixture
 
+      - name: Offsite backup retention
+        run: |
+          docker run --rm -i --entrypoint sh -v "$PWD/ops:/ops:ro" \
+            -e RCLONE_CONFIG_OFFSITE_TYPE=alias -e OFFSITE_KEEP_DAYS=1 rclone/rclone:1 -se <<'SH'
+          BACKUP_DIR=$(mktemp -d)
+          target=$(mktemp -d)
+          export BACKUP_DIR RCLONE_CONFIG_OFFSITE_REMOTE="$target"
+          cd "$BACKUP_DIR"
+          old=liteshop-20200101-120000.dump
+          previous=liteshop-20200102-120000.ABC123.dump
+          latest=liteshop-20200102-120000_123456.abc456.dump
+          echo previous > "$previous"
+          echo latest > "$latest"
+          echo local > liteshop-manual.dump
+          echo remote > "$target/liteshop-before-restore.dump"
+          echo old > "$target/$old"
+          touch -t 202001010000 "$target"/*
+          sh /ops/offsite.sh --once
+          cmp "$previous" "$target/$previous"
+          cmp "$latest" "$target/$latest"
+          test ! -e "$target/$old"
+          test ! -e "$target/liteshop-manual.dump"
+          test "$(cat "$target/liteshop-before-restore.dump")" = remote
+          SH
+
       - name: Validate Compose configuration
         run: |
           cp .env.example .env

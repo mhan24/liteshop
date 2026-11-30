@@ -198,7 +198,7 @@ export const cards = pgTable(
   },
   (t) => [
     foreignKey({ columns: [t.skuId, t.batchId], foreignColumns: [cardBatches.skuId, cardBatches.id] }).onDelete("cascade"),
-    index("cards_sku_status_idx").on(t.skuId, t.status),
+    index("cards_sku_status_id_idx").on(t.skuId, t.status, t.id),
     index("cards_reserved_order_idx").on(t.reservedOrderId),
     // 同一商品下卡密内容唯一，防止重复导入
     uniqueIndex("cards_sku_content_uq").on(t.skuId, t.content),

@@ -71,14 +71,15 @@ export async function payOrderWithMock(orderNo: string): Promise<void> {
   if (!result.handled) throw new Error(`支付回调未处理: ${result.message}`);
 }
 
-export async function countCardReads([query, params]: readonly unknown[]) {
+export async function countCardReads([query, params]: readonly unknown[], connection: Pick<typeof pool, "query"> = pool) {
   if (!query || typeof query !== "object" || !("text" in query) || typeof query.text !== "string" || !Array.isArray(params)) {
     throw new Error("未捕获库存 SQL");
   }
-  const plan = await pool.query("EXPLAIN (ANALYZE, FORMAT JSON) " + query.text, params);
-  type Node = { "Relation Name"?: string; "Actual Rows": number; "Actual Loops": number; "Rows Removed by Filter"?: number; Plans?: Node[] };
+  const plan = await connection.query("EXPLAIN (ANALYZE, FORMAT JSON) " + query.text, params);
+  type Node = { "Node Type": string; "Relation Name"?: string; "Actual Rows": number; "Actual Loops": number; "Rows Removed by Filter"?: number; Plans?: Node[] };
   function cardReads(node: Node): number {
-    if (node["Relation Name"] === "cards") return (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"];
+    if (node["Relation Name"] === "cards" && node["Node Type"] !== "ModifyTable")
+      return (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"];
     return (node.Plans ?? []).reduce((total, child) => total + cardReads(child), 0);
   }
   return cardReads(plan.rows[0]["QUERY PLAN"][0].Plan);

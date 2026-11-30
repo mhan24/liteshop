@@ -19,6 +19,10 @@ try {
   await page.waitForURL(admin);
   await checkManualQueue(page, admin);
 
+  const productTab = await context.newPage();
+  await productTab.goto(`${admin}/products`);
+  const product = productTab.locator("details.desk-product").filter({ hasText: "demo-card-basic" });
+  await product.locator("summary").first().click();
   await page.goto(`${admin}/cards`);
   const batch = page.locator('form').filter({ has: page.locator('[name="content"]') });
   const content = batch.locator('[name="content"]');
@@ -33,6 +37,15 @@ try {
   await batch.getByRole("button").click();
   await batch.getByText(/已导入 101 条/).waitFor();
   assert.equal(await content.inputValue(), "", "成功后清空已导入的卡密");
+  productTab.once("dialog", dialog => dialog.accept());
+  await Promise.all([
+    productTab.waitForResponse(response => response.request().method() === "POST" && response.url() === admin + "/products"),
+    product.getByRole("button", { name: "删除商品" }).click(),
+  ]);
+  await page.reload();
+  assert.equal(await page.locator("#keys").getByText(codes.at(-1), { exact: true }).count(), 1, "旧确认必须保留新入库的卡");
+  await product.getByText(/已变更.*刷新/).waitFor({ timeout: 5000 });
+  await productTab.close();
   const keys = page.locator("#keys");
   assert.equal(await keys.getByText(codes[0], { exact: true }).count(), 0);
   await keys.getByRole("link", { name: "下一页" }).click({ timeout: 5000 });

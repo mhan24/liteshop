@@ -10,6 +10,7 @@ import { createContext, useCallback, useContext, useMemo, useSyncExternalStore }
 export interface CartItem {
   skuId: number;
   cartLineId?: string;
+  appliedReceipts?: string[];
   skuName: string;
   inputFields: string[];
   fulfillmentType: "auto" | "manual";
@@ -27,14 +28,17 @@ let cachedRaw: string | null = null;
 let memoryOnly = false;
 const listeners = new Set<() => void>();
 
-type PurchasedLine = Pick<CartItem, "skuId" | "quantity" | "cartLineId">;
-type NewItem = Omit<CartItem, "quantity" | "cartLineId">;
+type CartLine = Pick<CartItem, "skuId" | "cartLineId">;
+type PurchasedLine = CartLine & Pick<CartItem, "quantity">;
+type NewItem = Omit<CartItem, "quantity" | "cartLineId" | "appliedReceipts">;
 
 function isCartItem(value: unknown): value is CartItem {
   if (!value || typeof value !== "object") return false;
   const item = value as Partial<CartItem>;
   return typeof item.skuId === "number" && Number.isSafeInteger(item.skuId) && item.skuId > 0
     && (item.cartLineId === undefined || (typeof item.cartLineId === "string" && /^[0-9a-f]{32}$/.test(item.cartLineId)))
+    && (item.appliedReceipts === undefined || (Array.isArray(item.appliedReceipts)
+      && item.appliedReceipts.every((receipt) => typeof receipt === "string" && /^[0-9a-f]{64}$/.test(receipt))))
     && typeof item.skuName === "string" && (item.fulfillmentType === "auto" || item.fulfillmentType === "manual")
     && Array.isArray(item.inputFields) && item.inputFields.every((field) => typeof field === "string")
     && typeof item.slug === "string" && item.slug.length > 0 && typeof item.name === "string"
@@ -113,10 +117,10 @@ function getServerSnapshot(): CartItem[] {
 interface CartContextValue {
   items: CartItem[];
   add: (item: NewItem, quantity: number) => Promise<void>;
-  setQuantity: (skuId: number, quantity: number) => Promise<void>;
-  remove: (skuId: number) => Promise<void>;
+  setQuantity: (line: CartLine, quantity: number) => Promise<void>;
+  remove: (line: CartLine) => Promise<void>;
   clear: () => Promise<void>;
-  removePurchased: (lines: PurchasedLine[]) => Promise<void>;
+  removePurchased: (lines: PurchasedLine[], receiptDigest: string) => Promise<void>;
   count: number;
 }
 
@@ -135,22 +139,24 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const setQuantity = useCallback((skuId: number, quantity: number) =>
-    updateCart((items) => quantity <= 0
-      ? items.filter((i) => i.skuId !== skuId)
-      : items.map((i) => i.skuId === skuId ? { ...i, quantity: Math.min(99, Math.max(1, Math.trunc(quantity) || 1)) } : i)),
-  []);
+  const setQuantity = useCallback((line: CartLine, quantity: number) =>
+    updateCart((items) => items.flatMap((item) => {
+      if (item.skuId !== line.skuId || item.cartLineId !== line.cartLineId) return [item];
+      if (quantity <= 0) return [];
+      return [{ ...item, quantity: Math.min(99, Math.max(1, Math.trunc(quantity) || 1)) }];
+    })), []);
 
-  const remove = useCallback((skuId: number) => updateCart((items) => items.filter((i) => i.skuId !== skuId)), []);
+  const remove = useCallback((line: CartLine) => setQuantity(line, 0), [setQuantity]);
   const clear = useCallback(() => updateCart(() => []), []);
 
-  const removePurchased = useCallback((lines: PurchasedLine[]) => {
+  const removePurchased = useCallback((lines: PurchasedLine[], receiptDigest: string) => {
     const purchased = new Map(lines.map((line) => [line.skuId, line]));
     return updateCart((items) => items.flatMap((item) => {
       const line = purchased.get(item.skuId);
-      if (!line || line.cartLineId !== item.cartLineId) return [item];
+      if (!line || line.cartLineId !== item.cartLineId || item.appliedReceipts?.includes(receiptDigest)) return [item];
       const remaining = item.quantity - line.quantity;
-      return remaining > 0 ? [{ ...item, quantity: remaining }] : [];
+      // 复制过的结算标签可以收到同一回执。只有还留在车中的行需要记住已扣过的订单。
+      return remaining > 0 ? [{ ...item, quantity: remaining, appliedReceipts: [...(item.appliedReceipts ?? []), receiptDigest] }] : [];
     }));
   }, []);
 

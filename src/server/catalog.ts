@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, asc, eq, exists, inArray, ilike, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { cache } from "react";
 import { db } from "@/db";
@@ -20,6 +21,12 @@ export interface ProductView {
   categoryName: string | null;
   stock: number;
   skus: SkuView[];
+}
+
+/** 删除会级联到所有规格和卡密，两端均按规格 ID 升序读取。 */
+export function productDeletionVersion(editVersion: number, variants: Pick<SkuView, "id" | "editVersion">[]) {
+  const snapshot = [editVersion, variants.map(sku => [sku.id, sku.editVersion])];
+  return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
 }
 
 const cardStock = db

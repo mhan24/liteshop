@@ -8,6 +8,7 @@ import { encryptSecret } from "@/lib/secret-box";
 import { getLitepayConfig, isLitepayReady } from "@/server/payments/litepay";
 import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, resolveReconcilingAction, saveCategoryAction, saveLitepayAction, saveSkuAction, saveSmtpAction, saveTurnstileAction, updateProductAction } from "@/actions/admin";
 import { createOrder } from "@/server/orders";
+import { listAllProducts, productDeletionVersion } from "@/server/catalog";
 import { createOperator, revokeOperator } from "@/actions/operators";
 import { processWorkbenchAction } from "@/actions/workbench";
 import { reviewLatePayment } from "@/actions/review-payment";
@@ -33,6 +34,11 @@ vi.mock("next/headers", () => ({
     delete: (name: string) => cookiesJar.delete(name),
   }),
 }));
+
+async function deletionVersionFor(id: number) {
+  const product = (await listAllProducts()).find(product => product.id === id)!;
+  return productDeletionVersion(product.editVersion, product.skus);
+}
 
 /** 管理员登录、权限与会话撤销。 */
 describe("管理员鉴权", () => {
@@ -503,7 +509,7 @@ describe("管理员鉴权", () => {
     expect(await db.select().from(cardBatches)).toHaveLength(1);
     await db.update(cards).set({status:"sold", soldAt:new Date()}).where(eq(cards.content, "ONE"));
     form.set("id", String(auto!.productId));
-    form.set("editVersion", "1");
+    form.set("editVersion", await deletionVersionFor(auto!.productId));
     expect(await deleteProductAction(null, form)).toMatchObject({ok:false, message: expect.stringContaining("保留批次")});
     expect(await db.select().from(cardBatches)).toHaveLength(1);
   });
@@ -537,9 +543,57 @@ describe("管理员鉴权", () => {
       .toEqual(["A", "B", "FIRST", "SECOND"]);
   });
 
+  it("删除会重新核对新增规格和有效导入，重复导入不使确认过期", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { productId, skuId } = await seedAutoProduct("delete-restock", 0);
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: owner.csrf, id: String(productId), editVersion: await deletionVersionFor(productId),
+      productId: String(productId), skuName: "新增服务", code: "EXTRA", priceUsd: "1",
+      skuStatus: "on", fulfillmentType: "manual",
+    })) form.set(key, value);
+    expect((await saveSkuAction(null, form)).ok).toBe(true);
+    expect((await deleteProductAction(null, form)).ok).toBe(false);
+    form.set("editVersion", await deletionVersionFor(productId));
+    form.set("skuId", String(skuId));
+    form.set("label", "新批次");
+    form.set("content", "NEW-CARD");
+    expect((await importCardsAction(null, form)).ok).toBe(true);
+    expect((await deleteProductAction(null, form)).ok).toBe(false);
+    expect(await db.$count(cards)).toBe(1);
+    form.set("editVersion", await deletionVersionFor(productId));
+    expect(await importCardsAction(null, form)).toMatchObject({ ok: true, message: "已导入 0 条，跳过重复 1 条" });
+    expect((await deleteProductAction(null, form)).ok).toBe(true);
+    expect(await db.$count(products)).toBe(0);
+  });
+
+  it("删除等待在途补货时按提交后的规格版本核对，保留新卡", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { productId, skuId, batchId } = await seedAutoProduct("inflight-restock", 0);
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("id", String(productId));
+    form.set("editVersion", await deletionVersionFor(productId));
+    let pending!: ReturnType<typeof deleteProductAction>;
+    await db.transaction(async tx => {
+      await tx.update(skus).set({ editVersion: sql`${skus.editVersion} + 1` }).where(eq(skus.id, skuId));
+      await tx.insert(cards).values({ skuId, batchId, content: "RESTOCK" });
+      pending = deleteProductAction(null, form);
+      await vi.waitFor(async () => {
+        const blocked = await tx.execute(sql`SELECT EXISTS (SELECT 1 FROM pg_locks
+          WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`);
+        expect(blocked.rows[0]?.waiting).toBe(true);
+      });
+    });
+    expect(await pending).toMatchObject({ ok: false, message: expect.stringContaining("已变更") });
+    expect(await db.$count(cards)).toBe(1);
+    expect(await db.$count(auditLogs, eq(auditLogs.action, "product.delete"))).toBe(0);
+  });
+
   it("从旧页面保存介绍或删除商品都不能覆盖其他人的下架操作", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     const { productId } = await seedAutoProduct("listed-product", 1);
+    const deletionVersion = await deletionVersionFor(productId);
     const form = new FormData();
     for (const [key, value] of Object.entries({
       csrf: owner.csrf, id: String(productId), editVersion: "1", name: "上架商品", slug: "listed-product", status: "off",
@@ -548,10 +602,33 @@ describe("管理员鉴权", () => {
     form.set("description", "新介绍");
     form.set("status", "on");
     expect((await updateProductAction(null, form)).ok).toBe(false);
+    form.set("editVersion", deletionVersion);
     expect((await deleteProductAction(null, form)).ok).toBe(false);
     expect(await db.select({ status: products.status }).from(products)).toEqual([{ status: "off" }]);
     expect(await db.select().from(auditLogs).where(eq(auditLogs.action, "product.update"))).toHaveLength(1);
     form.set("editVersion", "2");
+    expect((await updateProductAction(null, form)).ok).toBe(true);
+  });
+
+  it("删除分类后，关联商品的旧表单须刷新，同页其他商品仍可编辑", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const [category] = await db.insert(categories).values({ name: "课程", slug: "courses" }).returning();
+    const { productId } = await seedAutoProduct("old-category", 0);
+    const other = await seedAutoProduct("other-category", 0);
+    await db.update(products).set({ categoryId: category!.id }).where(eq(products.id, productId));
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: owner.csrf, id: String(category!.id), editVersion: "1",
+    })) form.set(key, value);
+    expect((await deleteCategoryAction(null, form)).ok).toBe(true);
+    form.set("id", String(productId));
+    form.set("name", "原页面操作");
+    form.set("slug", "old-category");
+    expect((await updateProductAction(null, form)).ok).toBe(false);
+    const [changed] = await db.select().from(products).where(eq(products.id, productId));
+    expect(changed).toMatchObject({ categoryId: null, editVersion: 2 });
+    form.set("id", String(other.productId));
+    form.set("slug", "other-category");
     expect((await updateProductAction(null, form)).ok).toBe(true);
   });
 
@@ -670,7 +747,7 @@ describe("管理员鉴权", () => {
     const form = new FormData();
     form.set("csrf", (await getAdminSession())!.csrf);
     form.set("id", String(product!.id));
-    form.set("editVersion", String(product!.editVersion));
+    form.set("editVersion", productDeletionVersion(product!.editVersion, []));
     for (const status of ["pending", "reconciling", "paid"] as const) {
       await db.update(orders).set({ status }).where(eq(orders.id, order!.id));
       expect((await deleteProductAction(null, form)).ok).toBe(false);
