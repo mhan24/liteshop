@@ -5,12 +5,49 @@ import { queryPasswordFromBytes } from "../../src/lib/query-password.ts";
 import { hash } from "@node-rs/argon2";
 import { Pool } from "pg";
 
+export async function checkManualQueue(page, admin) {
+  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const prefix = "manual-" + randomUUID() + "-";
+  try {
+    await pool.query(`
+      WITH queued AS (
+        INSERT INTO orders (order_no, email, checkout_key_hash, checkout_fingerprint, query_password_hash, status, total_cents, paid_at)
+        SELECT $1 || i, 'manual@example.test', $1 || i, 'fixture', 'fixture', 'paid', 100,
+               TIMESTAMPTZ '2000-01-01' + i * interval '1 second'
+        FROM generate_series(1, 51) i RETURNING id
+      ) INSERT INTO order_items (order_id, product_name, sku_name, sku_code, fulfillment_type, unit_price_cents, quantity, line_total_cents)
+        SELECT id, '人工测试', '服务', 'manual', 'manual', 100, 1, 100 FROM queued`, [prefix]);
+    await page.goto(admin + "/workbench?tab=closed");
+    const queue = page.locator("#manual");
+    const pager = queue.getByRole("navigation", { name: "人工交付分页" });
+    assert.equal(await queue.getByText(prefix + "51", { exact: true }).count(), 0);
+    await pager.getByRole("link", { name: "下一页" }).click({ timeout: 5000 });
+    const card = queue.locator(".desk-case").filter({ hasText: prefix + "51" });
+    await card.locator("summary").click();
+    await card.getByLabel("交付给买家的内容").fill("人工交付已完成");
+    page.once("dialog", (dialog) => dialog.accept());
+    await card.getByRole("button", { name: "确认交付" }).click();
+    await queue.getByText("本页暂无待交付明细。").waitFor({ timeout: 5000 });
+    const { rows } = await pool.query("SELECT status FROM orders WHERE order_no=$1", [prefix + "51"]);
+    assert.deepEqual(rows, [{ status: "completed" }]);
+    await pager.getByRole("link", { name: "上一页" }).click();
+    await queue.getByText(prefix + "1", { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("tab"), "closed");
+  } finally {
+    try {
+      await pool.query("DELETE FROM orders WHERE order_no LIKE $1", [prefix + "%"]);
+    } finally {
+      await pool.end();
+    }
+  }
+}
+
 export async function checkBuyerFlows(browser, base) {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-  const context = await browser.newContext();
+  const context = await browser.newContext({ timezoneId: "Pacific/Honolulu" });
   const page = await context.newPage();
   const orderNo = "LS" + randomUUID();
-  const email = "browser@example.test";
+  const email = "browser-" + randomUUID() + "@example.test";
   const password = "ABCD2345";
   const content = "card-" + randomUUID();
   try {
@@ -81,7 +118,7 @@ export async function checkBuyerFlows(browser, base) {
     const key = randomUUID();
     const sha256 = (s) => createHash("sha256").update(s).digest("hex");
     const signature = sha256(checkoutRequestIdentity(null, email, "", [{
-      skuId: cart[0].skuId, quantity: 2, inputValues: { 服务账号: "browser" },
+      skuId: cart[0].skuId, cartLineId: cart[0].cartLineId, quantity: 2, inputValues: { 服务账号: "browser" },
     }]));
     const receiptPassword = queryPasswordFromBytes(createHmac("sha256", process.env.AUTH_SECRET)
       .update(`checkout-v3:${key}:${signature}`).digest());
@@ -126,10 +163,36 @@ export async function checkBuyerFlows(browser, base) {
     await page.getByText(orderNo, { exact: true }).waitFor();
     await page.waitForFunction((k) => sessionStorage.getItem(k) === null, storageKey);
     assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("liteshop_cart_v3"))), []);
+
+    const accountPassword = "browser-member-password";
+    await pool.query("INSERT INTO buyers (email, password_hash) VALUES ($1,$2)", [email, await hash(accountPassword)]);
+    const created = new Date("2026-05-04T23:45:00.000Z");
+    await pool.query("UPDATE orders SET created_at=$2 WHERE order_no=$1", [orderNo, created]);
+    await page.goto(base + "/account");
+    await page.getByLabel("邮箱", { exact: true }).fill(email);
+    await page.getByLabel("密码", { exact: true }).fill(accountPassword);
+    await page.getByRole("button", { name: "登录账户" }).click();
+    await page.getByLabel("订单号", { exact: true }).fill(orderNo);
+    await page.getByLabel("查单密码", { exact: true }).fill(receiptPassword);
+    await page.getByRole("button", { name: "认领订单" }).click();
+    await page.getByText("订单已添加到我的订单。").waitFor();
+
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const html = await (await page.goto(base + "/account/orders/" + orderNo)).text();
+    await page.getByRole("button", { name: "复制交付内容" }).click();
+    await page.getByRole("button", { name: /已复制|复制失败/ }).waitFor();
+    assert.deepEqual(errors, [], "外地买家打开会员订单详情时应能正常接管服务器渲染的页面");
+    const time = page.getByText("下单时间", { exact: true }).locator("..").locator("time");
+    assert.equal(await time.getAttribute("datetime"), created.toISOString());
+    const value = await time.innerText();
+    assert.ok(html.includes(value), "首次渲染与浏览器应展示同一商店时间");
+    assert.equal(value, "2026/5/5 07:45:00（北京时间）");
   } finally {
     await context.close();
     try {
       await pool.query("DELETE FROM orders WHERE order_no = $1", [orderNo]);
+      await pool.query("DELETE FROM buyers WHERE email = $1", [email]);
     } finally {
       await pool.end();
     }

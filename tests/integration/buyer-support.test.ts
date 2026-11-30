@@ -3,10 +3,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { requestSupportAction } from "@/actions/buyer";
+import { processWorkbenchAction } from "@/actions/workbench";
 import { buyerChallenges, buyers } from "@/db/identity";
-import { deliveries, orderItems, orders } from "@/db/schema";
+import { admins, adminSessions, auditLogs, deliveries, orderItems, orders } from "@/db/schema";
 import { supportCases, supportEvents } from "@/db/support";
 import { hashQueryPassword } from "@/lib/query-password";
+import { hashPassword } from "@/lib/admin-password";
+import { encryptSecret } from "@/lib/secret-box";
+import { loginAdmin } from "@/server/admin-auth";
 import {
   authenticateBuyer,
   claimGuestOrder,
@@ -17,15 +21,19 @@ import {
   type Purpose,
 } from "@/server/buyers";
 import type { Tx } from "@/server/db-tx";
-import { handleSupportCase, openSupportCase, workbenchData } from "@/server/support";
+import { handleSupportCase as handleCaseInTransaction, openSupportCase, workbenchData } from "@/server/support";
 import { queryOrder } from "@/server/order-query";
 import { updateConfig } from "@/server/settings";
 import { sendMail } from "@/server/mail";
 import { resetDb } from "../helpers";
 
+const cookieJar = vi.hoisted(() => new Map<string, string>());
 vi.mock("next/headers", () => ({
   headers: async () => new Headers(),
-  cookies: async () => ({ get: () => undefined }),
+  cookies: async () => ({
+    get: (key: string) => ({ value: cookieJar.get(key) }),
+    set: (key: string, value: string) => cookieJar.set(key, value),
+  }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/server/mail", async (original) => ({
@@ -39,9 +47,14 @@ const owner = { username: "owner", role: "owner" } as const;
 const operator = { username: "operator", role: "operator" } as const;
 
 beforeEach(async () => {
+  cookieJar.clear();
   await resetDb();
   vi.mocked(sendMail).mockClear();
 });
+
+function handleSupportCase(input: Parameters<typeof handleCaseInTransaction>[1]) {
+  return db.transaction((tx) => handleCaseInTransaction(tx, input));
+}
 
 function readCode(text: string) {
   return text.match(/\b[A-F0-9]{12}\b/)![0];
@@ -100,6 +113,17 @@ async function orderFixture() {
 }
 
 describe("买家身份和订单归属", () => {
+  it("SMTP 账号缺少密码时不签发验证码，补全后可重新申请", async () => {
+    await updateConfig({ smtpEnabled: true, smtpHost: "smtp.example.test", smtpFrom: "store@example.test", smtpUser: "store" });
+    expect((await requestBuyerCode(email, "register")).ok).toBe(false);
+    expect(await db.$count(buyerChallenges)).toBe(0);
+    expect(sendMail).not.toHaveBeenCalled();
+    await updateConfig({ smtpPassEnc: encryptSecret("test-smtp-password") });
+    expect((await requestBuyerCode(email, "register")).ok).toBe(true);
+    expect(await db.$count(buyerChallenges)).toBe(1);
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
   it("并发发送及失败重发均保留原验证码和到期时间", async () => {
     await updateConfig({ smtpEnabled: true, smtpHost: "smtp.example.test", smtpFrom: "shop@example.test" });
     const results = await Promise.all([requestBuyerCode(email, "register"), requestBuyerCode(email, "register")]);
@@ -184,6 +208,43 @@ describe("买家身份和订单归属", () => {
 });
 
 describe("逐行交付和售后", () => {
+  it.each(["fulfill", "reply", "refund"])("工作台 %s 等待订单锁时撤销会话会回滚整笔操作", async (kind) => {
+    const { order, second } = await orderFixture();
+    await openSupportCase(order.id, second.id, "请联系我", 0);
+    const [support] = await db.select().from(supportCases);
+    const username = "workbench-" + kind;
+    await db.insert(admins).values({ username, role: kind === "refund" ? "owner" : "operator", passwordHash: await hashPassword(password) });
+    const session = await loginAdmin(username, password);
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: session!.csrf, kind, orderNo: order.orderNo, id: String(kind === "fulfill" ? second.id : support!.id),
+      message: "买家可见内容", reference: "external-transfer", amount: "0.50", lastEventId: "0",
+    })) form.set(key, value);
+    let writing: ReturnType<typeof processWorkbenchAction> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, order.id)).for("update");
+      writing = processWorkbenchAction(null, form);
+      await waitForBlockedReader(tx);
+      await db.delete(adminSessions).where(eq(adminSessions.adminId, session!.id));
+    });
+    expect(await writing).toMatchObject({ ok: false });
+    expect(await db.$count(supportEvents)).toBe(0);
+    expect(await db.$count(deliveries, eq(deliveries.orderItemId, second.id))).toBe(0);
+    expect(await db.$count(auditLogs, eq(auditLogs.actor, username))).toBe(1); // 仅登录审计。
+  });
+
+  it("积压的人工明细可单独翻页，第 51 项仍能在工作台办理", async () => {
+    const { order, second } = await orderFixture();
+    const pending = await db.insert(orderItems).values(Array.from({ length: 52 }, (_, i) => ({
+      orderId: order.id, productName: "服务", skuName: "人工", skuCode: `queue-${i}`,
+      fulfillmentType: "manual" as const, unitPriceCents: 1, quantity: 1, lineTotalCents: 1,
+    }))).returning({ id: orderItems.id });
+    const firstPage = await workbenchData(false, 0, 0);
+    expect(firstPage.manual.map(({ item }) => item.id)).toEqual([second.id, ...pending.slice(0, 50).map((i) => i.id)]);
+    const nextPage = await workbenchData(true, 20, 50);
+    expect(nextPage.manual.map(({ item }) => item.id)).toEqual(pending.slice(49).map((i) => i.id));
+  });
+
   it("混合订单可见已交付行；补发保留首次交付并只处理一次", async () => {
     const { order, first, second } = await orderFixture();
     const other = await orderFixture();

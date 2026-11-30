@@ -42,6 +42,7 @@ const checkoutSchema = z.object({
   checkoutKey: z.string().uuid(),
   items: z
     .array(z.object({ skuId: z.number().int().positive(), unitPriceCents: z.number().int().nonnegative(), quantity: z.number().int().min(1).max(99),
+      cartLineId: z.string().regex(/^[0-9a-f]{32}$/).optional(),
       inputValues: z.record(z.string().min(1).max(50), z.string().trim().min(1).max(500)).optional(),
     }))
     .min(1)
@@ -50,7 +51,7 @@ const checkoutSchema = z.object({
 
 export interface CheckoutSuccess {
   recovered: boolean;
-  purchasedItems: { skuId: number; quantity: number }[];
+  purchasedItems: { skuId: number; quantity: number; cartLineId?: string }[];
   orderNo: string;
   queryPassword: string;
   totalDisplay: string;
@@ -130,7 +131,7 @@ async function checkout(formData: FormData): Promise<CheckoutResult> {
   }
 }
 
-function checkoutReceipt(result: CreateOrderResult, items?: { skuId: number; quantity: number }[]): CheckoutResult {
+function checkoutReceipt(result: CreateOrderResult, items?: CheckoutSuccess["purchasedItems"]): CheckoutResult {
   const closed = result.status === "closed";
   let message = items ? "订单已创建，请先保存查单密码" : "已取回订单回执，请保存查单密码";
   if (closed) message = "订单已关闭，请保存查单密码以便核对";
@@ -139,7 +140,7 @@ function checkoutReceipt(result: CreateOrderResult, items?: { skuId: number; qua
   else if (result.status === "paid" || result.status === "completed") message = "订单已付款，请保存查单密码";
   return { ok: true, message, data: {
     recovered: !items,
-    purchasedItems: closed || !items ? [] : items.map(({ skuId, quantity }) => ({ skuId, quantity })),
+    purchasedItems: closed || !items ? [] : items.map(({ skuId, quantity, cartLineId }) => ({ skuId, quantity, cartLineId })),
     orderNo: result.orderNo, queryPassword: result.queryPassword,
     totalDisplay: formatMoney(result.totalCents), paymentUrl: result.paymentUrl,
   } };

@@ -90,6 +90,7 @@ export function CheckoutClient({
         request.set("note", String(form.get("note") ?? ""));
         const lines = items.map((row) => ({
           skuId: row.skuId,
+          cartLineId: row.cartLineId,
           quantity: row.quantity,
           inputValues: Object.fromEntries(row.inputFields.map((field, i) => [
             field, String(form.get(`field-${row.skuId}-${i}`) ?? "").trim(),
@@ -165,7 +166,7 @@ export function CheckoutClient({
           </dl>
           <p className="text-sm text-muted">
             {d.recovered ? "已取回原订单回执，请核对购物车后再下单。" :
-              d.purchasedItems.length ? "本单商品已从购物车扣除。" : "本单商品已保留在购物车。"}
+              d.purchasedItems.length ? "已从购物车结算本单。移除后重新加购的商品会保留。" : "本单商品已保留在购物车。"}
           </p>
         </section>
         <aside className="counter-stub counter-summary">

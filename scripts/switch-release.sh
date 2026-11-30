@@ -6,10 +6,15 @@ stage=$2 repo=$3 sha=$4 env_before=$5
 exec 9>.deploy.lock
 flock -n 9 || { echo "另一项部署正在切换，请稍后重试" >&2; exit 1; }
 test "$env_before" = "$(sha256sum .env | cut -d' ' -f1)"
+revision_config="$sha $env_before"
+if [ -f .env.offsite ]; then
+  offsite=$(sha256sum .env.offsite)
+  revision_config="$revision_config ${offsite%% *}"
+fi
 
 # 第一行标识本次验收，第二行记录完成切换的版本和配置。
 mark_switched() {
-  printf '%s\n' "$stage" "$sha $env_before" > .deploy-attempt.tmp
+  printf '%s\n' "$stage" "$revision_config" > .deploy-attempt.tmp
   mv .deploy-attempt.tmp .deploy-attempt
 }
 
@@ -28,7 +33,25 @@ running_target() {
   done
 }
 
-if [ -f .deploy-attempt ] && [ "$(tail -n 1 .deploy-attempt)" = "$sha $env_before" ] && running_target; then
+if [ "${6:-switch}" = confirm ]; then
+  if [ ! -f .deploy-attempt ] || [ "$(head -n 1 .deploy-attempt)" != "$stage" ] ||
+     [ "$(tail -n 1 .deploy-attempt)" != "$revision_config" ] || ! running_target; then
+    echo "部署目标、配置或运行中的服务已变化，请重新执行部署" >&2
+    exit 1
+  fi
+  printf '%s\n' "$sha" > DEPLOYED_REVISION.tmp
+  mv DEPLOYED_REVISION.tmp DEPLOYED_REVISION
+  rm -f .deploy-attempt
+  exit 0
+fi
+
+# 先用目标镜像读取自己的迁移清单；回退到不兼容的旧版时，原容器继续接单。
+printf 'services:\n  app:\n    image: "%s"\n' "$repo:$sha" > "$stage/check-image.yml"
+docker compose --project-directory "$PWD" -f "$stage/docker-compose.yml" -f "$stage/check-image.yml" \
+  run --rm --no-deps -T -e PGOPTIONS=-cdefault_transaction_read_only=on \
+  --entrypoint node app --input-type=module - --check < "$stage/check-migrations.mjs"
+
+if [ -f .deploy-attempt ] && [ "$(tail -n 1 .deploy-attempt)" = "$revision_config" ] && running_target; then
   mark_switched
   echo "  上次切换已完成，继续公网验收"
   exit 0

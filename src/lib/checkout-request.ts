@@ -3,10 +3,11 @@ export function checkoutRequestIdentity(
   buyerId: number | null,
   email: string,
   note: string,
-  items: { skuId: number; quantity: number; inputValues: Record<string, string> }[],
+  items: { skuId: number; cartLineId?: string; quantity: number; inputValues: Record<string, string> }[],
 ) {
-  const requestedItems = items.map(({ skuId, quantity, inputValues }) => ({
+  const requestedItems = items.map(({ skuId, cartLineId, quantity, inputValues }) => ({
     skuId,
+    cartLineId,
     quantity,
     inputValues: Object.fromEntries(Object.keys(inputValues).sort().map((key) => [key, inputValues[key]])),
   })).sort((a, b) => a.skuId - b.skuId);

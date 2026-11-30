@@ -9,6 +9,7 @@ import { leaseAvailable, nextLease, readySince } from "./queue-lease";
 export interface SendResult {
   ok: boolean;
   error?: string;
+  authFailed?: boolean;
 }
 
 function createTransport(cfg: SmtpConfig) {
@@ -20,8 +21,8 @@ function createTransport(cfg: SmtpConfig) {
   });
 }
 
-function smtpReady(cfg: SmtpConfig) {
-  return cfg.enabled && !!cfg.host && !!cfg.from;
+export function smtpReady(cfg: SmtpConfig) {
+  return cfg.enabled && !!cfg.host && !!cfg.from && (!cfg.user || !!cfg.pass);
 }
 
 export async function sendMail(cfg: SmtpConfig, to: string, subject: string, text: string): Promise<SendResult> {
@@ -39,6 +40,8 @@ export async function sendMail(cfg: SmtpConfig, to: string, subject: string, tex
     });
     return { ok: true };
   } catch (err) {
+    if (err instanceof Error && "code" in err && err.code === "EAUTH")
+      return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据", authFailed: true };
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -98,7 +101,12 @@ export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Pro
     const result = claim.content.trim()
       ? await sendDeliveryEmail(row.orderNo, row.email, claim.content, cfg, config.siteName || "liteshop")
       : { ok: false, error: "交付内容为空" };
-    if (result.ok) {
+    if (result.authFailed) {
+      // 同组凭据供所有邮件使用，拒绝认证后保留整批的投递次数。
+      await db.update(deliveries).set({ emailLeaseUntil: row.leaseUntil, emailError: result.error }).where(owned);
+      failed++;
+      break;
+    } else if (result.ok) {
       await db.update(deliveries).set({ emailSentAt: new Date(), emailError: null, emailLeaseUntil: null })
         .where(and(id, isNull(deliveries.emailSentAt)));
       sent += 1;

@@ -31,8 +31,12 @@ try {
       throw new Error(`数据库第 ${index + 1} 条迁移与当前版本不符。请使用与该数据库匹配的镜像。`);
     }
   }
-  await migrate(drizzle(client), config);
-  console.info("[migrate] 完成");
+  if (process.argv.includes("--check")) {
+    console.info("[migrate] 迁移历史兼容");
+  } else {
+    await migrate(drizzle(client), config);
+    console.info("[migrate] 完成");
+  }
 } finally {
   client.release(true);
   await pool.end();

@@ -11,7 +11,7 @@ import { getLitepayConfig, toGatewayRuntime } from "@/server/payments/litepay";
 import { updateConfig } from "@/server/settings";
 import { buildMockNotifyBody } from "@/server/payments/mock";
 import { lipayTestHelpers } from "./litepay-fixture";
-import { resetDb, seedAutoProduct } from "../helpers";
+import { recordOrderAudit, resetDb, seedAutoProduct } from "../helpers";
 
 /**
  * 支付回调全流程：验签 → 金额核对 → 幂等 → 状态机 → 原子发卡。
@@ -226,7 +226,7 @@ describe("LitePay 渠道回调", () => {
       expect((await notify(second.orderNo, nextKey)).handled).toBe(true);
       expect(await db.select().from(deliveries)).toHaveLength(2);
       // LitePay authenticates a new cancellation request with its current API token.
-      expect(await adminCloseOrder(expired.orderNo, "staff")).toMatchObject({ ok: true, message: expect.stringContaining("已关闭") });
+      expect(await adminCloseOrder(expired.orderNo, recordOrderAudit)).toMatchObject({ ok: true, message: expect.stringContaining("已关闭") });
     } finally {
       active.mockRestore();
       request.mockRestore();

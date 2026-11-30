@@ -25,6 +25,15 @@ export function statusMeta(status: string) {
   return STATUS_META[status] ?? { label: status, tone: "neutral" as const };
 }
 
+const shopTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "numeric", day: "numeric",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
+function OrderTime({ value }: { value: Date }) {
+  return <time dateTime={value.toISOString()}>{`${shopTime.format(value)}（北京时间）`}</time>;
+}
+
 /** 订单查询表单 + 结果（订单号 + 邮箱 + 查单密码三因子） */
 export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
   const [cfToken, setCfToken] = useState("");
@@ -155,12 +164,12 @@ export function QueryResult({
         </div>
         <div className="flex justify-between gap-4">
           <dt className="text-muted">下单时间</dt>
-          <dd className="data">{order.createdAt.toLocaleString("zh-CN")}</dd>
+          <dd className="data"><OrderTime value={order.createdAt} /></dd>
         </div>
         {order.completedAt ? (
           <div className="flex justify-between gap-4">
             <dt className="text-muted">完成时间</dt>
-            <dd className="data">{order.completedAt.toLocaleString("zh-CN")}</dd>
+            <dd className="data"><OrderTime value={order.completedAt} /></dd>
           </div>
         ) : null}
       </dl>
@@ -212,7 +221,7 @@ export function QueryResult({
                         }[e.action]
                       }{" "}
                       {e.refundCents !== null && <span className="data">{formatMoney(e.refundCents)}</span>} ·{" "}
-                      {e.createdAt.toLocaleString("zh-CN")}
+                      <OrderTime value={e.createdAt} />
                     </p>
                     <p
                       className={

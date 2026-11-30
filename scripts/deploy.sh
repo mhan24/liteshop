@@ -95,6 +95,8 @@ STAGE="$(run_remote "mktemp -d /tmp/liteshop-deploy-$SHA.XXXXXX")"
 [[ "$STAGE" =~ ^/tmp/liteshop-deploy-[a-f0-9]+\.[a-zA-Z0-9]+$ ]] || { echo "暂存目录无效" >&2; exit 1; }
 trap 'run_remote "rm -rf $STAGE" >/dev/null || true' EXIT
 git archive "$SHA" docker-compose.yml Caddyfile ops | run_remote "tar -x -C $STAGE"
+# 回滚目标可能还没有只读检查参数。使用已推送的检查程序和目标镜像中的迁移清单。
+git show origin/main:scripts/db/migrate.mjs | run_remote "cat > $STAGE/check-migrations.mjs"
 remote_script "$REMOTE_DIR" "$STAGE" <<'REMOTE'
 set -eu
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" config -q
@@ -112,15 +114,5 @@ remote_script "$REMOTE_DIR" "$STAGE" "$REPO" "$SHA" "$ENV_BEFORE" < scripts/swit
 # ---- 5. 外部验收和确认 ----
 echo "▶ 从部署端验证 $SITE_URL"
 NODE_USE_ENV_PROXY=1 node scripts/check-health.mjs "${SITE_URL%/}/api/health" --retry
-remote_script "$REMOTE_DIR" "$STAGE" "$SHA" "$ENV_BEFORE" <<'REMOTE'
-set -eu
-cd "$1"
-exec 9>.deploy.lock
-flock -n 9 || { echo "另一项部署正在切换，本次验收已失效" >&2; exit 1; }
-[ "$(head -n 1 .deploy-attempt)" = "$2" ] || { echo "部署版本已被替换，本次验收已失效" >&2; exit 1; }
-[ "$4" = "$(sha256sum .env | cut -d' ' -f1)" ] || { echo "部署期间 .env 指纹发生变化" >&2; exit 1; }
-echo "$3" > DEPLOYED_REVISION.tmp
-mv DEPLOYED_REVISION.tmp DEPLOYED_REVISION
-rm -f .deploy-attempt
-REMOTE
+remote_script "$REMOTE_DIR" "$STAGE" "$REPO" "$SHA" "$ENV_BEFORE" confirm < scripts/switch-release.sh
 echo "✓ 部署完成：${SHA:0:12}"

@@ -63,14 +63,16 @@ export async function notifyLowStockCrossings(
   if (reserved.length === 0) return;
   const quantities = new Map<number, number>();
   for (const line of reserved) quantities.set(line.skuId, (quantities.get(line.skuId) ?? 0) + line.quantity);
+  // 达到阈值即无需提醒；关闭低库存提醒时仍需知道是否售罄。
+  const available = tx.select({ id: cards.id }).from(cards)
+    .where(and(eq(cards.skuId, skus.id), eq(cards.status, "available")))
+    .limit(Math.max(1, lowStockThreshold)).as("available");
   const rows = await tx
     .select({ id: skus.id, name: skus.code,
-      n: sql<number>`CASE WHEN ${skus.fulfillmentType} = 'manual' THEN ${skus.manualStock} ELSE count(${cards.id})::int END`,
+      n: sql<number>`CASE WHEN ${skus.fulfillmentType} = 'manual' THEN ${skus.manualStock} ELSE ${tx.$count(available)} END`,
     })
     .from(skus)
-    .leftJoin(cards, and(eq(cards.skuId, skus.id), eq(cards.status, "available")))
-    .where(inArray(skus.id, [...quantities.keys()]))
-    .groupBy(skus.id);
+    .where(inArray(skus.id, [...quantities.keys()]));
   for (const r of rows) {
     const after = Number(r.n);
     const before = after + (quantities.get(r.id) ?? 0);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chromium } from "playwright-core";
 import { checkCatalogCheckout } from "./catalog.mjs";
-import { checkBuyerFlows } from "./buyer.mjs";
+import { checkBuyerFlows, checkManualQueue } from "./buyer.mjs";
 
 const base = `http://127.0.0.1:${process.env.PORT}`;
 const admin = `${base}${process.env.ADMIN_PATH}`;
@@ -17,6 +17,7 @@ try {
   await page.locator('[name="password"]').fill(process.env.ADMIN_PASSWORD);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.waitForURL(admin);
+  await checkManualQueue(page, admin);
 
   await page.goto(`${admin}/cards`);
   const batch = page.locator('form').filter({ has: page.locator('[name="content"]') });

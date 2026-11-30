@@ -6,10 +6,10 @@ import { z } from "zod";
 import { isUniqueViolation } from "@/server/db-tx";
 import { db } from "@/db";
 import { categories, cards, cardBatches, orderItems, orders, products, skus } from "@/db/schema";
-import { adminFormError, auditOwnerWrite, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
+import { adminFormError, auditAdminWrite, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
 import { toMinorUnits } from "@/lib/money";
-import { encryptSecret } from "@/lib/secret-box";
+import { encryptSecret, revealSecret } from "@/lib/secret-box";
 import {
   audit,
   endAdminSession,
@@ -22,6 +22,7 @@ import {
   resolveReconcilingAsNotCreated,
   resolveReconcilingAsPaid,
   retryDelivery,
+  type RecordOrderAudit,
 } from "@/server/orders";
 import { sendTestEmail } from "@/server/mail";
 import { sendTestNotification } from "@/server/notify";
@@ -112,7 +113,7 @@ export async function saveCategoryAction(
         } else {
           await tx.insert(categories).values(values);
         }
-        await audit("category.save", slug, session.username, tx);
+        await auditAdminWrite(tx, session, "category.save", slug);
         return null;
       });
       if (error) return error;
@@ -137,7 +138,7 @@ export async function deleteCategoryAction(
         .where(and(eq(categories.id, id), eq(categories.editVersion, readEditVersion(formData))))
         .returning({ id: categories.id });
       if (!deleted) return { ok: false, message: "分类已变更或被删除，请刷新后核对。" };
-      await audit("category.delete", String(id), session.username, tx);
+      await auditAdminWrite(tx, session, "category.delete", String(id));
       return null;
     });
     if (error) return error;
@@ -190,7 +191,7 @@ export async function createProductAction(
       await db.transaction(async (tx) => {
         const [product] = await tx.insert(products).values(input).returning({ id: products.id });
         await tx.insert(skus).values({ ...sku, productId: product!.id });
-        await audit("product.create", input.slug, session.username, tx);
+        await auditAdminWrite(tx, session, "product.create", input.slug);
       });
     } catch (error) {
       if (isUniqueViolation(error, "products_slug_unique")) return { ok: false, message: "商品 URL 标识已被使用" };
@@ -219,7 +220,7 @@ export async function updateProductAction(
           .where(and(eq(products.id, id), eq(products.editVersion, readEditVersion(formData))))
           .returning({ id: products.id });
         if (!updated) return { ok: false, message: "商品已变更或被删除，请刷新后核对。" };
-        await audit("product.update", input.slug, session.username, tx);
+        await auditAdminWrite(tx, session, "product.update", input.slug);
         return null;
       });
       if (error) return error;
@@ -255,7 +256,7 @@ export async function deleteProductAction(
         .limit(1);
       if (openItem) return "该商品仍有关联的未完成订单，请先下架，待订单处理结束后再删除";
       await tx.delete(products).where(eq(products.id, id));
-      await audit("product.delete", String(id), session.username, tx);
+      await auditAdminWrite(tx, session, "product.delete", String(id));
       return null;
     });
     if (result) return { ok: false, message: result };
@@ -313,7 +314,7 @@ export async function saveSkuAction(_prev: AdminActionResult | null, form: FormD
         } else {
           await tx.insert(skus).values({ ...details, manualStock, productId });
         }
-        await audit("sku.save", sku.code, session.username, tx);
+        await auditAdminWrite(tx, session, "sku.save", sku.code);
         return null;
       });
       if (error) return error;
@@ -347,7 +348,7 @@ export async function importCardsAction(
       const result = await tx.insert(cards).values(lines.map((content) => ({ skuId, batchId: batch!.id, content })))
         .onConflictDoNothing().returning({ id: cards.id });
       if (!result.length) await tx.delete(cardBatches).where(eq(cardBatches.id, batch!.id));
-      await audit("cards.import", `${skuId} x${result.length}`, session.username, tx);
+      await auditAdminWrite(tx, session, "cards.import", `${skuId} x${result.length}`);
       return result.length;
     });
     if (inserted === null) return { ok: false, message: "请选择自动发卡规格" };
@@ -374,7 +375,7 @@ export async function deleteCardAction(
         .where(and(eq(cards.id, id), eq(cards.status, "available")))
         .returning({ id: cards.id });
       if (!deleted[0]) return { ok: false, message: "仅可删除可售状态的卡密，已锁定或已售出的不可删除" };
-      await audit("cards.delete", String(id), session.username, tx);
+      await auditAdminWrite(tx, session, "cards.delete", String(id));
       return null;
     });
     if (error) return error;
@@ -385,9 +386,9 @@ export async function deleteCardAction(
 
 /* ===== 订单操作 ===== */
 
-function withOrderUpdate(form: FormData, update: (orderNo: string, actor: string) => Promise<AdminActionResult>) {
+function withOrderUpdate(form: FormData, update: (orderNo: string, record: RecordOrderAudit) => Promise<AdminActionResult>) {
   return withAdmin(form, async (session) => {
-    const result = await update(String(form.get("orderNo") ?? ""), session.username);
+    const result = await update(String(form.get("orderNo") ?? ""), (tx, action, detail) => auditAdminWrite(tx, session, action, detail));
     // 核实或重试可能只完成部分明细，也要同步当前待办。
     revalidatePath("/admin", "layout");
     return result;
@@ -405,12 +406,12 @@ export async function resolveReconcilingAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  return withOrderUpdate(formData, async (orderNo, actor) => {
+  return withOrderUpdate(formData, async (orderNo, recordAudit) => {
     const decision = formData.get("asPaid");
     if (decision !== "1" && decision !== "0") return { ok: false, message: "请选择核实结果" };
     return decision === "1"
-      ? resolveReconcilingAsPaid(orderNo, actor)
-      : resolveReconcilingAsNotCreated(orderNo, actor);
+      ? resolveReconcilingAsPaid(orderNo, recordAudit)
+      : resolveReconcilingAsNotCreated(orderNo, recordAudit);
   });
 }
 
@@ -429,13 +430,14 @@ function saveSettingsGroup(form: FormData, group: ConfigGroup, owner: AdminSessi
     if (form.get("editVersion") !== configVersion(current, group))
       throw new AdminInputError("这组设置已更新，请刷新页面核对后再保存。");
     return patch(current);
-  }, (tx) => auditOwnerWrite(tx, owner, `settings.${group}`, detail));
+  }, (tx) => auditAdminWrite(tx, owner, `settings.${group}`, detail));
 }
 
 /** 凭据输入框语义：留空 = 保持原值；__CLEAR__ = 清除；其它 = 加密后替换 */
-function nextSecret(submitted: string, existing: string, requiredMessage?: string): string {
+function nextSecret(submitted: string, existing: string, requiredMessage?: string, changedDestination?: string): string {
+  if (!submitted && existing && changedDestination) throw new AdminInputError(changedDestination);
   const value = submitted === "__CLEAR__" ? "" : submitted === "" ? existing : encryptSecret(submitted);
-  if (!value && requiredMessage) throw new AdminInputError(requiredMessage);
+  if (requiredMessage && !revealSecret(value)) throw new AdminInputError(requiredMessage);
   return value;
 }
 
@@ -468,7 +470,8 @@ export async function saveLitepayAction(
     await saveSettingsGroup(formData, "litepay", session, `enabled=${enabled}`, (current) => ({
       litepayEnabled: enabled,
       litepayApiBase: apiBase,
-      litepayTokenEnc: nextSecret(submitted, current.litepayTokenEnc, enabled ? "启用网关前请填写接口令牌" : undefined),
+      litepayTokenEnc: nextSecret(submitted, current.litepayTokenEnc, enabled ? "启用网关前请填写有效的接口令牌" : undefined,
+        current.litepayApiBase !== apiBase ? "网关地址已更改，请填写该网关的接口令牌，或输入 __CLEAR__ 清除旧令牌。" : undefined),
       litepayTimeoutSeconds: timeoutSeconds,
       litepayCurrencies: currencies,
       litepayReselect: reselect,
@@ -527,7 +530,8 @@ export async function saveTurnstileAction(
     await saveSettingsGroup(formData, "turnstile", session, `enabled=${enabled} fallback=${fallback}`, (current) => ({
       turnstileEnabled: enabled,
       turnstileSiteKey: siteKey,
-      turnstileSecretEnc: nextSecret(submitted, current.turnstileSecretEnc, enabled ? "启用人机验证需填写 Secret Key" : undefined),
+      turnstileSecretEnc: nextSecret(submitted, current.turnstileSecretEnc, enabled ? "启用人机验证需填写有效的 Secret Key" : undefined,
+        current.turnstileSiteKey !== siteKey ? "Site Key 已更改，请填写配对的 Secret Key，或输入 __CLEAR__ 清除旧密钥。" : undefined),
       turnstileFallback: fallback,
     }));
     revalidateStorefront();
@@ -547,7 +551,8 @@ export async function saveSmtpAction(
     const port = Number(formData.get("smtpPort") ?? 465);
     const from = String(formData.get("smtpFrom") ?? "").trim();
     const user = String(formData.get("smtpUser") ?? "").trim();
-    const pass = String(formData.get("smtpPass") ?? "").trim();
+    const pass = String(formData.get("smtpPass") ?? "");
+    const secure = formData.get("smtpSecure") === "on";
     if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, message: "SMTP 端口无效，需为 1–65535 之间的整数" };
     if (enabled) {
       if (!host) return { ok: false, message: "启用邮件通知需填写 SMTP 服务器地址" };
@@ -559,9 +564,11 @@ export async function saveSmtpAction(
       smtpEnabled: enabled,
       smtpHost: host,
       smtpPort: port,
-      smtpSecure: String(formData.get("smtpSecure") ?? "") === "on",
+      smtpSecure: secure,
       smtpUser: user,
-      smtpPassEnc: nextSecret(pass, current.smtpPassEnc),
+      smtpPassEnc: nextSecret(pass, current.smtpPassEnc, enabled && user ? "启用 SMTP 认证需填写有效的密码。" : undefined,
+        current.smtpHost.toLowerCase() !== host.toLowerCase() || current.smtpPort !== port || current.smtpSecure !== secure || current.smtpUser !== user
+          ? "邮件服务器或认证设置已更改，请重新填写密码，或输入 __CLEAR__ 清除旧密码。" : undefined),
       smtpFrom: from,
     }));
     revalidatePath("/admin/settings");
@@ -635,7 +642,7 @@ export async function changeCredentialsAction(
     if (newPassword && newPassword.length < 8) return { ok: false, message: "新密码至少 8 位" };
 
     try {
-      if (!await changeAdminCredentials(session.id, currentPassword, newUsername, newPassword)) {
+      if (!await changeAdminCredentials(session, currentPassword, newUsername, newPassword)) {
         return { ok: false, message: "当前密码不正确" };
       }
     } catch (error) {

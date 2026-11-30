@@ -1,18 +1,20 @@
 import { and, asc, desc, eq, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db";
-import { auditLogs, orderItems, orders, payments } from "@/db/schema";
+import { orderItems, orders, payments } from "@/db/schema";
+import type { RecordOrderAudit } from "./db-tx";
 import { paymentLinkFields } from "./order-query";
 import { guestOrder } from "./buyers";
 import { deliverPaidLines } from "./fulfillment";
 import { assertTransition } from "./order-state";
 import { getActiveGateway } from "./payments";
-import { queueCancellation, syncCancellation, requestClose, closePendingInTx, markReconcilingInTx,
+import { queueCancellation, syncCancellation, requestClose, closePendingInTx, markReconcilingInTx, lockOrderByNo,
   startPaymentAttempt } from "./payments/attempt";
 import { getSiteUrl } from "./settings";
 import { notifyPaidUndelivered } from "./notify";
 
 export { createOrder, type CheckoutItemInput, type CreateOrderInput, type CreateOrderResult } from "./checkout";
 export { OrderError, assertTransition } from "./order-state";
+export type { RecordOrderAudit } from "./db-tx";
 export { manualFulfill } from "./fulfillment";
 export { handlePaymentWebhook, type WebhookResult } from "./payments/webhook";
 
@@ -107,23 +109,22 @@ export async function resumePayment(
 
 export async function adminCloseOrder(
   orderNo: string,
-  actor: string
+  recordAudit: RecordOrderAudit
 ): Promise<{ ok: boolean; message: string }> {
-  return requestClose(orderNo, actor);
+  return requestClose(orderNo, recordAudit);
 }
 
 /** 确认网关未建单（reconciling 订单的安全出口之一） */
 export async function resolveReconcilingAsNotCreated(
   orderNo: string,
-  actor: string
+  recordAudit: RecordOrderAudit
 ): Promise<{ ok: boolean; message: string }> {
   return db.transaction(async (tx) => {
-    const rows = await tx.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1).for("update");
-    const order = rows[0];
+    const order = await lockOrderByNo(tx, orderNo);
     if (!order) return { ok: false, message: "订单不存在" };
     if (order.status !== "reconciling") return { ok: false, message: "当前订单状态无需核实" };
     await closePendingInTx(tx, order);
-    await tx.insert(auditLogs).values({ actor, action: "order.reconcile_close", detail: orderNo });
+    await recordAudit(tx, "order.reconcile_close", orderNo);
     return { ok: true, message: "已确认网关无此交易，订单已关闭并退回卡密" };
   });
 }
@@ -131,11 +132,10 @@ export async function resolveReconcilingAsNotCreated(
 /** 管理员确认 reconciling 订单实际已到账 → 推进 paid 并交付 */
 export async function resolveReconcilingAsPaid(
   orderNo: string,
-  actor: string
+  recordAudit: RecordOrderAudit
 ): Promise<{ ok: boolean; message: string }> {
   return db.transaction(async (tx) => {
-    const rows = await tx.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1).for("update");
-    const order = rows[0];
+    const order = await lockOrderByNo(tx, orderNo);
     if (!order) return { ok: false, message: "订单不存在" };
     if (order.status !== "reconciling") return { ok: false, message: "当前订单状态无需核实" };
     assertTransition(order.status, "paid");
@@ -143,20 +143,11 @@ export async function resolveReconcilingAsPaid(
       .update(orders)
       .set({ status: "paid", paidAt: new Date(), cancelRequestedAt: null, expiresAt: null, updatedAt: new Date() })
       .where(eq(orders.id, order.id));
-    const current = await tx
-      .select()
-      .from(payments)
-      .where(and(eq(payments.orderId, order.id), eq(payments.isCurrent, true)))
-      .limit(1);
-    if (current[0]) {
-      await tx
-        .update(payments)
-        .set({ status: "confirmed", confirmedAt: new Date(), updatedAt: new Date() })
-        .where(eq(payments.id, current[0].id));
-    }
-    await tx.insert(auditLogs).values({ actor, action: "order.reconcile_paid", detail: orderNo });
+    await tx.update(payments).set({ status: "confirmed", confirmedAt: new Date(), updatedAt: new Date() })
+      .where(and(eq(payments.orderId, order.id), eq(payments.isCurrent, true)));
     const { shortStock } = await deliverPaidLines(tx, order.id);
     if (shortStock) await notifyPaidUndelivered(tx, orderNo);
+    await recordAudit(tx, "order.reconcile_paid", orderNo);
     return !shortStock
       ? { ok: true, message: "已确认到账并处理订单行" }
       : { ok: true, message: "已确认到账，但可用卡密不足，请补货后点击「重试发卡」" };
@@ -164,14 +155,13 @@ export async function resolveReconcilingAsPaid(
 }
 
 /** paid 订单重试发卡（例如补货后） */
-export async function retryDelivery(orderNo: string, actor: string): Promise<{ ok: boolean; message: string }> {
+export async function retryDelivery(orderNo: string, recordAudit: RecordOrderAudit): Promise<{ ok: boolean; message: string }> {
   return db.transaction(async (tx) => {
-    const rows = await tx.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1).for("update");
-    const order = rows[0];
+    const order = await lockOrderByNo(tx, orderNo);
     if (!order) return { ok: false, message: "订单不存在" };
     if (order.status !== "paid") return { ok: false, message: "当前订单状态无需重试发卡" };
     const { completed, shortStock } = await deliverPaidLines(tx, order.id);
-    await tx.insert(auditLogs).values({ actor, action: "order.retry_delivery", detail: orderNo });
+    await recordAudit(tx, "order.retry_delivery", orderNo);
     return !shortStock
       ? { ok: true, message: completed ? "订单已全部交付" : "自动交付已完成，余下规格等待人工交付" }
       : { ok: false, message: "可用卡密不足，请先导入卡密再重试" };

@@ -3,8 +3,8 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/db";
-import { auditLogs, payments } from "@/db/schema";
-import { type AdminActionResult, withAdmin } from "@/server/admin-form";
+import { payments } from "@/db/schema";
+import { auditAdminWrite, type AdminActionResult, withAdmin } from "@/server/admin-form";
 
 export async function reviewLatePayment(_prev: AdminActionResult | null, form: FormData) {
   return withAdmin(form, async (session) => {
@@ -18,7 +18,7 @@ export async function reviewLatePayment(_prev: AdminActionResult | null, form: F
         eq(payments.id, id), eq(payments.anomaly, "late"), isNull(payments.reviewedAt),
       )).returning({ id: payments.id });
       if (!payment) return false;
-      await tx.insert(auditLogs).values({ actor: session.username, action: "payment.review", detail: `#${id} ${resolution}` });
+      await auditAdminWrite(tx, session, "payment.review", `#${id} ${resolution}`);
       return true;
     });
     revalidatePath("/admin", "layout");

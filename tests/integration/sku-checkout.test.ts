@@ -13,7 +13,7 @@ import * as gateways from "@/server/payments";
 import { getLitepayConfig, litepayAdapter, toGatewayRuntime } from "@/server/payments/litepay";
 import { updateConfig } from "@/server/settings";
 import { lipayTestHelpers } from "./litepay-fixture";
-import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
+import { recordOrderAudit, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
 describe("SKU 结算与分行履约", () => {
   beforeEach(resetDb);
@@ -47,7 +47,7 @@ describe("SKU 结算与分行履约", () => {
     expect(receipt.totalCents).toBe(555);
     expect((await db.select().from(skus).where(eq(skus.id, manual!.id)))[0]!.manualStock).toBe(0);
     const [manualLine] = await db.select().from(orderItems).where(eq(orderItems.skuId, manual!.id));
-    const fulfill = () => manualFulfill(receipt.orderNo, manualLine!.id, "已为 owner 开通", "staff");
+    const fulfill = () => db.transaction((tx) => manualFulfill(tx, receipt.orderNo, manualLine!.id, "已为 owner 开通", "staff"));
     expect((await fulfill()).ok).toBe(false);
     await payOrderWithMock(receipt.orderNo);
     const details = () => queryOrder(input.email, receipt.orderNo, receipt.queryPassword);
@@ -72,7 +72,7 @@ describe("SKU 结算与分行履约", () => {
     const attempts = await Promise.allSettled([place(), place()]);
     expect(attempts.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     const [order] = await db.select().from(orders);
-    await Promise.all([adminCloseOrder(order!.orderNo, "staff"), adminCloseOrder(order!.orderNo, "staff")]);
+    await Promise.all([adminCloseOrder(order!.orderNo, recordOrderAudit), adminCloseOrder(order!.orderNo, recordOrderAudit)]);
     expect((await db.select().from(skus).where(eq(skus.id, manual!.id)))[0]!.manualStock).toBe(1);
   });
 
@@ -83,7 +83,7 @@ describe("SKU 结算与分行履约", () => {
       await payOrderWithMock(orderNo);
       return { ok: true, providerRef, message: "success" };
     });
-    await adminCloseOrder(orderNo, "staff");
+    await adminCloseOrder(orderNo, recordOrderAudit);
     expect((await db.select().from(orders))[0]).toMatchObject({ status: "completed", cancelRequestedAt: null });
     expect((await db.select().from(cards))[0]!.status).toBe("sold");
     expect(await db.select().from(deliveries)).toHaveLength(1);
@@ -118,7 +118,7 @@ describe("SKU 结算与分行履约", () => {
       status_code: 200, message: "success", data: { order_id: order.orderNo, trade_id: payment.providerRef },
     }));
     try {
-      expect((await adminCloseOrder(order.orderNo, "staff")).ok).toBe(true);
+      expect((await adminCloseOrder(order.orderNo, recordOrderAudit)).ok).toBe(true);
       expect(JSON.parse(String(request.mock.calls[0]![1]!.body))).toMatchObject({ order_id: order.orderNo });
       expect((await db.select().from(payments))[0]).toMatchObject({ providerRef: payment.providerRef, status: "expired" });
       expect((await db.select().from(cards))[0]?.status).toBe("available");
@@ -152,7 +152,7 @@ describe("SKU 结算与分行履约", () => {
       const { orderNo } = await createOrder({ email: "a@test.dev", checkoutKey: crypto.randomUUID(),
         items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
       await updateConfig({ litepayApiBase: second });
-      await adminCloseOrder(orderNo, "staff");
+      await adminCloseOrder(orderNo, recordOrderAudit);
       expect((await db.select().from(orders))[0]).toMatchObject({ status: "reconciling", cancelRequestedAt: null });
       expect((await db.select().from(cards))[0]!.status).toBe("reserved");
       await updateConfig({ litepayApiBase: first });
@@ -181,7 +181,7 @@ describe("SKU 结算与分行履约", () => {
     expect(cancel).not.toHaveBeenCalled();
     expect((await db.select().from(orders))[0]).toMatchObject({ status: "reconciling", cancelRequestedAt: null });
     expect((await listOperations("review", 1)).rows.map((o) => o.orderNo)).toEqual([order.orderNo]);
-    expect((await resolveReconcilingAsNotCreated(order.orderNo, "staff")).ok).toBe(true);
+    expect((await resolveReconcilingAsNotCreated(order.orderNo, recordOrderAudit)).ok).toBe(true);
     expect((await db.select().from(cards))[0]!.status).toBe("available");
   });
 
@@ -189,7 +189,7 @@ describe("SKU 结算与分行履约", () => {
     const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("cancel-retry", 1, 1);
     const cancel = vi.spyOn(litepayAdapter, "cancelPayment").mockRejectedValueOnce(new Error("timeout"))
       .mockResolvedValueOnce({ ok: true, providerRef: payment.providerRef, message: "success" });
-    await adminCloseOrder(order.orderNo, "staff");
+    await adminCloseOrder(order.orderNo, recordOrderAudit);
     expect((await db.select().from(orders))[0]).toMatchObject({ status: "reconciling", cancelRequestedAt: expect.any(Date) });
     expect((await db.select().from(cards))[0]!.status).toBe("reserved");
     expect((await sweepExpired()).closedOrders).toContain(order.orderNo);

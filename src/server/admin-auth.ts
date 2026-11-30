@@ -99,6 +99,15 @@ export async function getAdminSession(tx?: Tx): Promise<AdminSession | null> {
   return admin ? { ...admin, csrf: csrfFor(token) } : null;
 }
 
+export class AdminSessionExpired extends Error {}
+
+/** 与退出、改密及撤销账号争用同一会话行，直到本次写入提交。 */
+export async function assertAdminSession(tx: Tx, expected: AdminSession) {
+  const current = await getAdminSession(tx);
+  if (!current || current.csrf !== expected.csrf || current.role !== expected.role || current.id !== expected.id)
+    throw new AdminSessionExpired("后台会话已失效，请重新登录后再操作。");
+}
+
 /** RSC 布局与页面各自验证；同一次服务端渲染共用查询。 */
 export const requireAdminPageSession = cache(async () => {
   const session = await getAdminSession();
@@ -106,11 +115,11 @@ export const requireAdminPageSession = cache(async () => {
   return session;
 });
 
-export async function changeAdminCredentials(adminId: number, password: string, newUsername: string, newPassword: string): Promise<boolean> {
+export async function changeAdminCredentials(session: AdminSession, password: string, newUsername: string, newPassword: string): Promise<boolean> {
   const ip = clientIpFromHeaders(await headers());
   return db.transaction(async (tx) => {
     const [admin] = await tx.select().from(admins)
-      .where(and(eq(admins.id, adminId), eq(admins.role, "owner"))).for("update");
+      .where(and(eq(admins.id, session.id), eq(admins.role, "owner"))).for("update");
     if (!admin || !await verifyPassword(password, admin.passwordHash)) return false;
     await tx.update(admins).set({
       username: newUsername || admin.username,
@@ -119,6 +128,7 @@ export async function changeAdminCredentials(adminId: number, password: string, 
     }).where(eq(admins.id, admin.id));
     // 等待其他账号正在提交的登录，让改密前签发的所有会话同时失效。
     await tx.execute(sql`LOCK TABLE admin_sessions IN SHARE ROW EXCLUSIVE MODE`);
+    await assertAdminSession(tx, session);
     await tx.delete(adminSessions);
     await tx.insert(auditLogs).values({
       actor: admin.username, action: "admin.credentials", detail: newUsername || admin.username, ip,

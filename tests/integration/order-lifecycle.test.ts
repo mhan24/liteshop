@@ -15,7 +15,7 @@ import { guestOrder } from "@/server/buyers";
 import { queryOrder, readOrderView } from "@/server/order-query";
 import { listOperations } from "@/server/operations";
 import { deliverPaidLines } from "@/server/fulfillment";
-import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
+import { recordOrderAudit, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
 /** 查单密码验证、过期清扫、取消、对账与重试发卡 */
 describe("订单查询与生命周期", () => {
@@ -169,7 +169,7 @@ describe("订单查询与生命周期", () => {
     const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
     await db.update(orders).set({ status: "reconciling", expiresAt: null }).where(eq(orders.id, order.id));
 
-    const closed = await resolveReconcilingAsNotCreated(r.orderNo, "admin");
+    const closed = await resolveReconcilingAsNotCreated(r.orderNo, recordOrderAudit);
     expect(closed.ok).toBe(true);
     expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("closed");
     const cardRows = await db.select().from(cards).where(eq(cards.reservedOrderId, order.id));
@@ -182,7 +182,7 @@ describe("订单查询与生命周期", () => {
     const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
     await db.update(orders).set({ status: "reconciling", expiresAt: null }).where(eq(orders.id, order.id));
 
-    const paid = await resolveReconcilingAsPaid(r.orderNo, "admin");
+    const paid = await resolveReconcilingAsPaid(r.orderNo, recordOrderAudit);
     expect(paid.ok).toBe(true);
     expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("completed");
     expect(await db.select().from(deliveries).where(eq(deliveries.orderId, order.id))).toHaveLength(1);
@@ -202,7 +202,7 @@ describe("订单查询与生命周期", () => {
         .where(eq(payments.id, payment.id));
     });
 
-    const retry = await retryDelivery(r.orderNo, "admin");
+    const retry = await retryDelivery(r.orderNo, recordOrderAudit);
     expect(retry.ok).toBe(true);
     expect((await db.select().from(orders).where(eq(orders.id, order.id)))[0]!.status).toBe("completed");
     expect(await db.select().from(deliveries).where(eq(deliveries.orderId, order.id))).toHaveLength(1);

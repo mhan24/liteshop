@@ -25,8 +25,8 @@ export function ProductCard({ product }: { product: ProductView }) {
           {formatMoney(product.priceCents)}
           {variablePrice ? <small> 起</small> : null}
         </span>
-        <span className={product.inStock ? "stock-on" : "text-faint"}>
-          {product.inStock ? (
+        <span className={product.stock > 0 ? "stock-on" : "text-faint"}>
+          {product.stock > 0 ? (
             <>
               库存 <b className="data">{product.stock}</b>
             </>

@@ -143,8 +143,35 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     await page.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
     await page.goto(base + "/checkout");
     await page.getByLabel("下单邮箱").fill(retryEmail);
-    await submit.click();
+    const accepted = Promise.withResolvers();
+    const deliverReceipt = Promise.withResolvers();
+    const deadline = setTimeout(() => accepted.reject(new Error("等待新订单回执超时")), 15000);
+    await page.route("**/checkout", async (route) => {
+      if (!route.request().postDataBuffer()?.includes(Buffer.from(retryEmail))) return route.continue();
+      const response = await route.fetch();
+      accepted.resolve();
+      await deliverReceipt.promise;
+      await route.fulfill({ response });
+    });
+    const shopping = await context.newPage();
+    try {
+      await Promise.all([submit.click(), accepted.promise]);
+      await shopping.goto(base + "/cart");
+      await shopping.getByRole("button", { name: "清空购物车" }).click();
+      await shopping.getByRole("heading", { name: "购物车为空" }).waitFor();
+      await shopping.goto(productUrl);
+      await shopping.getByRole("button", { name: "加入购物车", exact: true }).click();
+      await shopping.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
+    } finally {
+      clearTimeout(deadline);
+      deliverReceipt.resolve();
+      await shopping.close();
+    }
     await page.getByRole("link", { name: /前往收银台/ }).waitFor();
+    await page.waitForFunction((slot) => sessionStorage.getItem(slot) === null, slot, { timeout: 5000 });
+    await page.unroute("**/checkout");
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("liteshop_cart_v3"))[0]?.quantity), 1,
+      "收到旧购物车的订单回执后，另一页重新加入的同款仍在");
     const { rows: laterOrders } = await ordersByEmail();
     assert.equal(laterOrders.length, 2);
     assert.notEqual(laterOrders[1].order_no, originalNo);

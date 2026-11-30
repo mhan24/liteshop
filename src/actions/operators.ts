@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/db";
 import { admins } from "@/db/schema";
 import { hashPassword } from "@/lib/admin-password";
-import { auditOwnerWrite, type AdminActionResult, withOwner } from "@/server/admin-form";
+import { auditAdminWrite, type AdminActionResult, withOwner } from "@/server/admin-form";
 
 export async function createOperator(_prev: AdminActionResult | null, form: FormData): Promise<AdminActionResult> {
   return withOwner(form, async (owner) => {
@@ -19,7 +19,7 @@ export async function createOperator(_prev: AdminActionResult | null, form: Form
       const rows = await tx.insert(admins).values({ role: "operator", username, passwordHash })
         .onConflictDoNothing().returning({ id: admins.id });
       if (!rows.length) return false;
-      await auditOwnerWrite(tx, owner, "operator.create", username);
+      await auditAdminWrite(tx, owner, "operator.create", username);
       return true;
     });
     revalidatePath("/admin/settings");
@@ -35,7 +35,7 @@ export async function revokeOperator(_prev: AdminActionResult | null, form: Form
       const [row] = await tx.delete(admins).where(and(eq(admins.id, id), eq(admins.role, "operator")))
         .returning({ username: admins.username });
       if (!row) return false;
-      await auditOwnerWrite(tx, owner, "operator.revoke", row.username);
+      await auditAdminWrite(tx, owner, "operator.revoke", row.username);
       return true;
     });
     revalidatePath("/admin/settings");

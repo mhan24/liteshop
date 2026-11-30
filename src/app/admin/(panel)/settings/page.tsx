@@ -118,8 +118,9 @@ export default async function AdminSettingsPage() {
                 name="litepayToken"
                 type="password"
                 autoComplete="off"
-                placeholder={gateway.hasToken ? "已保存，留空保持不变（输入 __CLEAR__ 清除）" : "未设置"}
+                placeholder={gateway.hasToken ? "已保存，更换网关地址时请重填" : "未设置"}
               />
+              <p className="text-xs text-muted">同一网关留空可沿用令牌，输入 __CLEAR__ 可清除。</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="lp-timeout">订单有效期（秒，120–86400）</Label>
@@ -206,8 +207,9 @@ export default async function AdminSettingsPage() {
                 name="smtpPass"
                 type="password"
                 autoComplete="off"
-                placeholder={c.smtpPassEnc !== "" ? "已保存，留空保持不变（输入 __CLEAR__ 清除）" : "未设置"}
+                placeholder={c.smtpPassEnc ? "已保存，更换服务器或认证设置时请重填" : "未设置"}
               />
+              <p className="text-xs text-muted">服务器、端口、TLS 和用户名均未变更时，留空可沿用密码。输入 __CLEAR__ 可清除。</p>
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="smtp-from">发件人</Label>
@@ -274,8 +276,9 @@ export default async function AdminSettingsPage() {
                 name="tsSecretKey"
                 type="password"
                 autoComplete="off"
-                placeholder={c.turnstileSecretEnc !== "" ? "已保存，留空保持不变（输入 __CLEAR__ 清除）" : "未设置"}
+                placeholder={c.turnstileSecretEnc ? "已保存，同一 Site Key 可留空" : "未设置"}
               />
+              <p className="text-xs text-muted">更换 Site Key 时请填写配对的新密钥，输入 __CLEAR__ 可清除。</p>
             </div>
             <label className="flex items-center gap-2 text-sm sm:col-span-2">
               <input

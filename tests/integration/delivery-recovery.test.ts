@@ -4,7 +4,7 @@ import { db } from "@/db";
 import { cards, deliveries, orders, payments } from "@/db/schema";
 import { adminCloseOrder, createOrder, handlePaymentWebhook, resumePayment, retryDelivery, sweepExpired } from "@/server/orders";
 import { buildMockNotifyBody, mockAdapter } from "@/server/payments/mock";
-import { orderWithPayment, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
+import { recordOrderAudit, orderWithPayment, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
 /** 审计回归：发卡补货重试、全有或全无、支付尝试异常安全、重新支付并发与认领 */
 describe("发卡恢复与支付尝试", () => {
@@ -36,7 +36,7 @@ describe("发卡恢复与支付尝试", () => {
 
     // 补货后重试：从 available 补锁并一次性交付两张
     await db.insert(cards).values({ skuId, batchId, content: "CARD-RESTOCK-1" });
-    const retry = await retryDelivery(r.orderNo, "admin");
+    const retry = await retryDelivery(r.orderNo, recordOrderAudit);
     expect(retry.ok).toBe(true);
     expect((await orderRow(r.orderNo)).status).toBe("completed");
     const delivery = (await db.select().from(deliveries).where(eq(deliveries.orderId, order.id)))[0]!;
@@ -91,7 +91,7 @@ describe("发卡恢复与支付尝试", () => {
     const creating = createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const no = await started;
     try {
-      expect((await adminCloseOrder(no, "admin")).ok).toBe(true);
+      expect((await adminCloseOrder(no, recordOrderAudit)).ok).toBe(true);
     } finally {
       resume();
     }
@@ -155,7 +155,7 @@ describe("发卡恢复与支付尝试", () => {
     const placing = createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
       items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const orderNo = await creating.promise;
-    const closing = adminCloseOrder(orderNo, "staff");
+    const closing = adminCloseOrder(orderNo, recordOrderAudit);
     try {
       await cancelled.promise;
       finishCreate.resolve();
@@ -270,7 +270,7 @@ describe("发卡恢复与支付尝试", () => {
     const creating = createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const orderNo = await entered.promise;
     try {
-      await adminCloseOrder(orderNo, "staff");
+      await adminCloseOrder(orderNo, recordOrderAudit);
       expect((await orderRow(orderNo)).status).toBe("reconciling");
       expect((await db.select().from(cards))[0]!.status).toBe("reserved");
     } finally {

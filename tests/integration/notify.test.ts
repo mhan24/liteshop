@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import pg from "pg";
 import { db } from "@/db";
 import { cards, notifications, orders, telegramCooldowns } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
 import { createOrder, handlePaymentWebhook, resolveReconcilingAsPaid, resumePayment } from "@/server/orders";
-import { flushNotifications, sendTestNotification } from "@/server/notify";
+import { flushNotifications, notifyLowStockCrossings, sendTestNotification } from "@/server/notify";
 import { updateConfig } from "@/server/settings";
 import { buildMockNotifyBody, mockAdapter } from "@/server/payments/mock";
-import { orderWithPayment, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
+import { countCardReads, recordOrderAudit, orderWithPayment, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
 const kinds = async () => (await db.select().from(notifications).orderBy(notifications.id)).map((n) => n.kind);
 
@@ -34,6 +35,23 @@ describe("运营通知", () => {
     expect(all[1]!.text).toContain("已售罄");
   });
 
+  it("高库存规格的预警检查只需找到阈值张可用卡密，阈值为零仍会提醒售罄", async () => {
+    const { skuId, batchId } = await seedAutoProduct("bulk-stock", 0);
+    await db.execute(sql`INSERT INTO cards(sku_id,batch_id,content) SELECT ${skuId}, ${batchId}, 'bulk-' || n FROM generate_series(1,1000) n`);
+    await db.execute(sql`ANALYZE cards, skus`);
+    await db.transaction(async (tx) => {
+      const capture = vi.spyOn(pg.Client.prototype, "query");
+      for (const threshold of [5, 0]) {
+        await notifyLowStockCrossings(tx, [{ skuId, quantity: 1 }], threshold);
+        expect(await countCardReads(capture.mock.lastCall!)).toBe(Math.max(1, threshold));
+      }
+      capture.mockRestore();
+      await tx.delete(cards);
+      await notifyLowStockCrossings(tx, [{ skuId, quantity: 1 }], 0);
+    });
+    expect(await kinds()).toEqual(["stock_low"]);
+  });
+
   it("网关结果未知 → 待核实通知（含原因）", async () => {
     const { skuId } = await seedAutoProduct("rc1", 20);
     vi.spyOn(mockAdapter, "createPayment").mockResolvedValueOnce({ kind: "unknown", message: "网关超时" });
@@ -57,7 +75,7 @@ describe("运营通知", () => {
     vi.spyOn(mockAdapter, "createPayment").mockResolvedValueOnce({ kind: "unknown", message: "x" });
     const r2 = await createOrder({ checkoutKey: crypto.randomUUID(), email: "a@test.dev", items: [{ skuId: secondSku, unitPriceCents: 100, quantity: 1 }] });
     await db.delete(cards);
-    await resolveReconcilingAsPaid(r2.orderNo, "admin");
+    await resolveReconcilingAsPaid(r2.orderNo, recordOrderAudit);
     expect((await kinds()).filter((k) => k === "paid_undelivered")).toHaveLength(2);
   });
 

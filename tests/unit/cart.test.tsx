@@ -30,6 +30,18 @@ afterEach(() => {
 });
 
 describe("购物车", () => {
+  it("清空或移除后重加同款，旧订单回执不会扣除新的一行", async () => {
+    let raw: string | null = null;
+    const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } });
+    await getCart().add(item, 1);
+    const submitted = getCart().items[0]!;
+    await getCart().clear();
+    await getCart().add(item, 1);
+    await getCart().removePurchased([submitted]);
+    expect(getCart().count).toBe(1);
+    expect(getCart().items[0]!.cartLineId).not.toBe(submitted.cartLineId);
+  });
+
   it("读取旧数据时过滤无效行，按实际订单扣除数量并保留其他标签页的加购", async () => {
     let raw = JSON.stringify([null, { ...item, quantity: 2 }, { ...item, quantity: "3" }]);
     const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } });

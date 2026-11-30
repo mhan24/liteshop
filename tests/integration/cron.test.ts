@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { db, pool } from "@/db";
 import { deliveries, notifications } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
+import { env } from "@/lib/env";
 import * as mail from "@/server/mail";
 import * as notify from "@/server/notify";
 import * as orderTasks from "@/server/orders";
@@ -94,6 +95,29 @@ describe("维护任务鉴权", () => {
     const { order } = await orderWithPayment(result.orderNo);
     const [delivery] = await db.select().from(deliveries).where(eq(deliveries.orderId, order.id));
     expect(delivery).toMatchObject({ emailAttempts: 0, emailSentAt: null });
+  });
+
+  it("SMTP 密码解不开或被服务器拒绝时保留整批交付邮件，修正后仍可发送", async () => {
+    await seedDeliveryQueues();
+    await updateConfig({ smtpUser: "shop", smtpPassEnc: encryptSecret("old-password") });
+    const secret = env.AUTH_SECRET;
+    smtpSend.mockReset().mockRejectedValue(Object.assign(new Error("535 Authentication failed"), { code: "EAUTH" }));
+    try {
+      env.AUTH_SECRET = "rotated-test-secret-abcdef0123456789";
+      expect(await mail.flushDeliveryEmails()).toEqual({ sent: 0, failed: 0 });
+      expect(smtpSend).not.toHaveBeenCalled();
+      await updateConfig({ smtpPassEnc: encryptSecret("wrong-password") });
+      for (let i = 0; i < 5; i++) {
+        expect(await mail.flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
+      }
+      expect(smtpSend).toHaveBeenCalledTimes(5);
+      expect((await db.select().from(deliveries)).every((d) => d.emailAttempts === 0 && !d.emailSentAt && !d.emailLeaseUntil)).toBe(true);
+      await updateConfig({ smtpPassEnc: encryptSecret("correct-password") });
+      smtpSend.mockResolvedValue(undefined);
+      expect(await mail.flushDeliveryEmails()).toEqual({ sent: 2, failed: 0 });
+    } finally {
+      env.AUTH_SECRET = secret;
+    }
   });
 
   it("扫单期间丢锁时不启动邮件或通知阶段", async () => {

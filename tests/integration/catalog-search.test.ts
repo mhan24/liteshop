@@ -5,7 +5,7 @@ import sitemap from "@/app/sitemap";
 import { categories, products, skus } from "@/db/schema";
 import { getCheckoutSkus, getProductBySlug, listAllProducts, listStoreProducts } from "@/server/catalog";
 import HomePage from "@/app/(shop)/page";
-import { resetDb, seedAutoProduct } from "../helpers";
+import { countCardReads, resetDb, seedAutoProduct } from "../helpers";
 
 beforeEach(resetDb);
 
@@ -76,17 +76,7 @@ it("单品库存查询只读取该商品规格的可用卡密", async () => {
   const capture = vi.spyOn(pool, "query");
   try {
     expect((await getProductBySlug("target"))?.stock).toBe(3);
-    const [query, params]: readonly unknown[] = capture.mock.lastCall!;
-    if (!query || typeof query !== "object" || !("text" in query) || typeof query.text !== "string" || !Array.isArray(params)) {
-      throw new Error("未捕获详情 SQL");
-    }
-    const plan = await pool.query("EXPLAIN (ANALYZE, FORMAT JSON) " + query.text, params);
-    type Node = { "Relation Name"?: string; "Actual Rows": number; "Actual Loops": number; "Rows Removed by Filter"?: number; Plans?: Node[] };
-    function cardReads(node: Node): number {
-      if (node["Relation Name"] === "cards") return (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"];
-      return (node.Plans ?? []).reduce((total, child) => total + cardReads(child), 0);
-    }
-    expect(cardReads(plan.rows[0]["QUERY PLAN"][0].Plan)).toBe(3);
+    expect(await countCardReads(capture.mock.lastCall!)).toBe(3);
   } finally {
     capture.mockRestore();
   }

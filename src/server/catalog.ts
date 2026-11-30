@@ -18,7 +18,6 @@ export interface ProductView {
   categoryId: number | null;
   categorySlug: string | null;
   categoryName: string | null;
-  inStock: boolean;
   stock: number;
   skus: SkuView[];
 }
@@ -50,7 +49,7 @@ async function selectProducts(conditions: SQL[], includeUnlisted = false): Promi
     if (!view) {
       view = {
         ...product, categoryName: category?.name ?? null, categorySlug: category?.slug ?? null,
-        skus: [], stock: 0, inStock: false, priceCents: 0,
+        skus: [], stock: 0, priceCents: 0,
       };
       grouped.set(product.id, view);
     }
@@ -58,7 +57,6 @@ async function selectProducts(conditions: SQL[], includeUnlisted = false): Promi
     view.skus.push({ id: sku.id, code: sku.code, name: sku.name, priceCents: sku.priceCents,
       status: sku.status, fulfillmentType: sku.fulfillmentType, inputFields: sku.inputFields, stock, ...(includeUnlisted && { editVersion: sku.editVersion }) });
     view.stock += stock;
-    view.inStock ||= stock > 0;
     view.priceCents = view.skus.length === 1 ? sku.priceCents : Math.min(view.priceCents, sku.priceCents);
   }
   return [...grouped.values()];

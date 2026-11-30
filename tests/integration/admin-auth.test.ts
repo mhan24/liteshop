@@ -6,7 +6,8 @@ import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
 import { getLitepayConfig, isLitepayReady } from "@/server/payments/litepay";
-import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveCategoryAction, saveLitepayAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
+import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, resolveReconcilingAction, saveCategoryAction, saveLitepayAction, saveSkuAction, saveSmtpAction, saveTurnstileAction, updateProductAction } from "@/actions/admin";
+import { createOrder } from "@/server/orders";
 import { createOperator, revokeOperator } from "@/actions/operators";
 import { processWorkbenchAction } from "@/actions/workbench";
 import { reviewLatePayment } from "@/actions/review-payment";
@@ -73,6 +74,58 @@ describe("管理员鉴权", () => {
     expect(session).toMatchObject({ role: "owner", username: "admin" });
   });
 
+  it("运营账号被撤销后，已提交但仍在等商品行锁的修改会回滚", async () => {
+    const { productId } = await seedAutoProduct("revoked-editor", 1);
+    const [staff] = await db.insert(admins).values({ username: "editor", passwordHash: await hashPassword("editor-password") }).returning();
+    const session = (await loginAdmin("editor", "editor-password"))!;
+    const form = new FormData();
+    for (const [key, value] of Object.entries({ csrf: session.csrf, id: String(productId), editVersion: "1",
+      name: "旧操作员提交", slug: "revoked-editor", status: "off" })) form.set(key, value);
+    let pending!: ReturnType<typeof updateProductAction>;
+    await db.transaction(async (tx) => {
+      await tx.select({ id: products.id }).from(products).where(eq(products.id, productId)).for("update");
+      pending = updateProductAction(null, form);
+      await vi.waitFor(async () => {
+        const blocked = await tx.execute(sql`SELECT EXISTS (SELECT 1 FROM pg_locks
+          WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`);
+        expect(blocked.rows[0]?.waiting).toBe(true);
+      });
+      await db.delete(admins).where(eq(admins.id, staff!.id));
+    });
+    expect((await pending).ok).toBe(false);
+    expect((await db.select().from(products).where(eq(products.id, productId)))[0]).toMatchObject({ status: "on", editVersion: 1 });
+    expect(await db.$count(auditLogs, eq(auditLogs.action, "product.update"))).toBe(0);
+  });
+
+  it("改密等待哈希时退出，原密码保留", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const oldCookie = cookiesJar.get("ls_admin")!;
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const hash = adminPassword.hashPassword;
+    const paused = vi.spyOn(adminPassword, "hashPassword").mockImplementationOnce(async (password) => {
+      entered.resolve();
+      await resume.promise;
+      return hash(password);
+    });
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("currentPassword", "super-secret-1");
+    form.set("newPassword", "revoked-new-password");
+    const change = changeCredentialsAction(null, form);
+    try {
+      await entered.promise;
+      await endAdminSession();
+      cookiesJar.set("ls_admin", oldCookie);
+    } finally {
+      resume.resolve();
+      paused.mockRestore();
+    }
+    expect((await change).ok).toBe(false);
+    expect(await db.$count(auditLogs, eq(auditLogs.action, "admin.credentials"))).toBe(0);
+    expect(await loginAdmin("admin", "super-secret-1")).toMatchObject({ id: owner.id });
+  });
+
   it("运营会话不能变更凭据，撤销运营账号即时终止会话", async () => {
     await db.insert(admins).values({ username: "staff", passwordHash: await hashPassword("staff-test-password") });
     await loginAdmin("staff", "staff-test-password");
@@ -118,6 +171,44 @@ describe("管理员鉴权", () => {
     expect(revalidatePath).toHaveBeenCalledWith("/admin", "layout");
   });
 
+  it.each(["到账发卡", "登记迟到款"])("运营等待交易锁期间被撤销，%s 不提交", async (operation) => {
+    const { skuId } = await seedAutoProduct("review-session", 1);
+    const receipt = await createOrder({ email: "buyer@example.test", checkoutKey: crypto.randomUUID(),
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    const [order] = await db.update(orders).set({ status: "reconciling" }).where(eq(orders.orderNo, receipt.orderNo)).returning();
+    const [payment] = await db.update(payments).set(operation === "登记迟到款" ? { anomaly: "late" } : { status: "pending" })
+      .where(eq(payments.orderId, order!.id)).returning();
+    const [staff] = await db.insert(admins).values({ username: "reviewer", passwordHash: await hashPassword("reviewer-password") }).returning();
+    const session = (await loginAdmin(staff!.username, "reviewer-password"))!;
+    const form = new FormData();
+    form.set("csrf", session.csrf);
+    form.set("orderNo", receipt.orderNo);
+    form.set("asPaid", "1");
+    form.set("paymentId", String(payment!.id));
+    form.set("resolution", "已线下核对");
+    let pending!: Promise<{ ok: boolean }>;
+    await db.transaction(async (tx) => {
+      if (operation === "到账发卡") {
+        await tx.select().from(orders).where(eq(orders.id, order!.id)).for("update");
+        pending = resolveReconcilingAction(null, form);
+      } else {
+        await tx.select().from(payments).where(eq(payments.id, payment!.id)).for("update");
+        pending = reviewLatePayment(null, form);
+      }
+      await vi.waitFor(async () => {
+        const waiting = await tx.execute(sql`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
+        expect(waiting.rows[0]?.blocked).toBe(true);
+      }, { timeout: 3000 });
+      await db.delete(admins).where(eq(admins.id, staff!.id));
+    });
+    expect((await pending).ok).toBe(false);
+    expect((await db.select().from(orders))[0]!.status).toBe("reconciling");
+    expect((await db.select().from(cards))[0]!.status).toBe("reserved");
+    expect((await db.select().from(payments))[0]!.reviewedAt).toBeNull();
+    expect(await db.$count(auditLogs, eq(auditLogs.action, operation === "到账发卡" ? "order.reconcile_paid" : "payment.review"))).toBe(0);
+  });
+
   it("核款审计失败会回滚核款标记，日志只记录 SQLSTATE", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     const [order] = await db.insert(orders).values({
@@ -147,6 +238,7 @@ describe("管理员鉴权", () => {
 
   it("改密撤销现有会话，先完成密码验证的并发登录也无法签发新会话", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const ownerCookie = cookiesJar.get("ls_admin")!;
     await db.insert(admins).values({ username: "operator", passwordHash: await hashPassword("operator-password") });
     await loginAdmin("operator", "operator-password");
     const checked = Promise.withResolvers<void>();
@@ -161,7 +253,8 @@ describe("管理员鉴权", () => {
     const inFlight = loginAdmin("admin", "super-secret-1");
     try {
       await checked.promise;
-      expect(await changeAdminCredentials(owner.id, "super-secret-1", "admin", "super-secret-2")).toBe(true);
+      cookiesJar.set("ls_admin", ownerCookie);
+      expect(await changeAdminCredentials(owner, "super-secret-1", "admin", "super-secret-2")).toBe(true);
       expect(await getAdminSession()).toBeNull();
     } finally {
       resume.resolve();
@@ -176,7 +269,7 @@ describe("管理员鉴权", () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     await db.execute(sql`ALTER TABLE audit_logs ADD CONSTRAINT test_block_credential_log CHECK (action <> 'admin.credentials')`);
     try {
-      await expect(changeAdminCredentials(owner.id, "super-secret-1", "admin", "super-secret-2")).rejects.toThrow();
+      await expect(changeAdminCredentials(owner, "super-secret-1", "admin", "super-secret-2")).rejects.toThrow();
       expect(await getAdminSession()).toEqual(owner);
       expect(await loginAdmin("admin", "super-secret-1")).toMatchObject({ id: owner.id });
     } finally {
@@ -298,9 +391,63 @@ describe("管理员鉴权", () => {
     expect((await saveSmtpAction(null, form)).ok).toBe(false);
     invalidateConfig();
     expect((await getSmtpConfig()).host).toBe("mail.example.test");
+    form.set("smtpHost", "mail.example.test");
+    form.set("smtpSecure", "on");
     form.set("editVersion", configVersion(await getConfig(), "smtp"));
     expect((await saveSmtpAction(null, form)).ok).toBe(true);
     expect((await getSmtpConfig()).pass).toBe("new-password");
+  });
+
+  it("更换收款地址或邮件账号须重新指定凭据，即使当前已停用", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await updateConfig({ litepayApiBase: "https://first.example.test", litepayTokenEnc: encryptSecret("first-token"),
+      smtpHost: "mail.example.test", smtpUser: "old-user", smtpPassEnc: encryptSecret("original-password") });
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("editVersion", configVersion(await getConfig(), "litepay"));
+    form.set("litepayApiBase", "https://second.example.test");
+    expect((await saveLitepayAction(null, form)).ok).toBe(false);
+    expect(await getLitepayConfig()).toMatchObject({ apiBase: "https://first.example.test", token: "first-token" });
+    form.set("litepayToken", "second-token");
+    expect((await saveLitepayAction(null, form)).ok).toBe(true);
+    expect(await getLitepayConfig()).toMatchObject({ apiBase: "https://second.example.test", token: "second-token" });
+    form.set("editVersion", configVersion(await getConfig(), "smtp"));
+    form.set("smtpHost", "mail.example.test");
+    form.set("smtpSecure", "on");
+    form.set("smtpUser", "new-user");
+    expect((await saveSmtpAction(null, form)).ok).toBe(false);
+    form.set("smtpUser", "old-user");
+    form.set("smtpHost", "new.example.test");
+    expect((await saveSmtpAction(null, form)).ok).toBe(false);
+    expect(await getSmtpConfig()).toMatchObject({ host: "mail.example.test", user: "old-user", pass: "original-password" });
+    form.set("smtpPass", "__CLEAR__");
+    expect((await saveSmtpAction(null, form)).ok).toBe(true);
+    expect(await getSmtpConfig()).toMatchObject({ host: "new.example.test", pass: "" });
+  });
+
+  it("启用渠道时拒绝不可读的密钥，更换人机验证公钥时要求配对密钥", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await updateConfig({ smtpHost: "mail.test", smtpUser: "sender", smtpPassEnc: "enc:v1:unreadable",
+      turnstileSiteKey: "first-site", turnstileSecretEnc: encryptSecret("first-key") });
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("smtpHost", "mail.test");
+    form.set("smtpSecure", "on");
+    form.set("smtpUser", "sender");
+    form.set("smtpFrom", "shop@example.test");
+    form.set("smtpEnabled", "on");
+    form.set("editVersion", configVersion(await getConfig(), "smtp"));
+    expect((await saveSmtpAction(null, form)).ok).toBe(false);
+    form.set("smtpPass", "  synthetic-password  ");
+    expect((await saveSmtpAction(null, form)).ok).toBe(true);
+    expect((await getSmtpConfig()).pass).toBe("  synthetic-password  ");
+    form.set("editVersion", configVersion(await getConfig(), "turnstile"));
+    form.set("tsSiteKey", "second-site");
+    form.set("tsEnabled", "on");
+    expect((await saveTurnstileAction(null, form)).ok).toBe(false);
+    expect((await getConfig()).turnstileSiteKey).toBe("first-site");
+    form.set("tsSecretKey", "second-secret");
+    expect((await saveTurnstileAction(null, form)).ok).toBe(true);
   });
 
   it("同一商品支持卡密批次去重与独立的人工规格库存", async () => {

@@ -163,6 +163,24 @@ describe("游客下单（createOrder）", () => {
     expect(await db.$count(payments)).toBe(1);
   });
 
+  it("清空后重加完全相同的规格，须先取回原订单", async () => {
+    const { skuId } = await seedAutoProduct("replaced-cart", 2);
+    const item = { skuId, unitPriceCents: 100, quantity: 1, cartLineId: "a".repeat(32) };
+    const form = new FormData();
+    form.set("buyerId", "");
+    form.set("email", "cart@example.test");
+    form.set("checkoutKey", crypto.randomUUID());
+    form.set("items", JSON.stringify([item]));
+    const original = await checkoutAction(form);
+    expect(original.data?.purchasedItems[0]).toMatchObject({ skuId, cartLineId: item.cartLineId });
+    form.set("items", JSON.stringify([{ ...item, cartLineId: "b".repeat(32) }]));
+    expect(await checkoutAction(form)).toMatchObject({ ok: false, message: expect.stringContaining("取回") });
+    form.set("intent", "recover");
+    expect(await checkoutAction(form)).toMatchObject({ ok: true, data: { orderNo: original.data!.orderNo, purchasedItems: [] } });
+    expect(await db.$count(orders)).toBe(1);
+    expect(await db.$count(cards, eq(cards.status, "available"))).toBe(1);
+  });
+
   it("同总价的规格改价也需逐项重新确认，之后改价或停用网关仍能取回原回执", async () => {
     const a = await seedAutoProduct("quote-a", 1, 110);
     const b = await seedAutoProduct("quote-b", 1, 90);

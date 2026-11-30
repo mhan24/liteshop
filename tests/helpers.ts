@@ -1,9 +1,14 @@
 import { sql } from "drizzle-orm";
-import { db } from "@/db";
-import { orders, payments } from "@/db/schema";
+import { db, pool } from "@/db";
+import { auditLogs, orders, payments } from "@/db/schema";
+import type { RecordOrderAudit } from "@/server/orders";
 import { buildMockNotifyBody } from "@/server/payments/mock";
 import { handlePaymentWebhook } from "@/server/orders";
 import { invalidateConfig } from "@/server/settings";
+
+export const recordOrderAudit: RecordOrderAudit = async (tx, action, detail) => {
+  await tx.insert(auditLogs).values({ actor: "staff", action, detail });
+};
 
 /** 清空业务表（保留结构）；每个集成测试用例前调用，保证用例独立 */
 export async function resetDb(): Promise<void> {
@@ -64,4 +69,17 @@ export async function payOrderWithMock(orderNo: string): Promise<void> {
     })
   );
   if (!result.handled) throw new Error(`支付回调未处理: ${result.message}`);
+}
+
+export async function countCardReads([query, params]: readonly unknown[]) {
+  if (!query || typeof query !== "object" || !("text" in query) || typeof query.text !== "string" || !Array.isArray(params)) {
+    throw new Error("未捕获库存 SQL");
+  }
+  const plan = await pool.query("EXPLAIN (ANALYZE, FORMAT JSON) " + query.text, params);
+  type Node = { "Relation Name"?: string; "Actual Rows": number; "Actual Loops": number; "Rows Removed by Filter"?: number; Plans?: Node[] };
+  function cardReads(node: Node): number {
+    if (node["Relation Name"] === "cards") return (node["Actual Rows"] + (node["Rows Removed by Filter"] ?? 0)) * node["Actual Loops"];
+    return (node.Plans ?? []).reduce((total, child) => total + cardReads(child), 0);
+  }
+  return cardReads(plan.rows[0]["QUERY PLAN"][0].Plan);
 }

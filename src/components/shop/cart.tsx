@@ -9,6 +9,7 @@ import { createContext, useCallback, useContext, useMemo, useSyncExternalStore }
 
 export interface CartItem {
   skuId: number;
+  cartLineId?: string;
   skuName: string;
   inputFields: string[];
   fulfillmentType: "auto" | "manual";
@@ -26,10 +27,14 @@ let cachedRaw: string | null = null;
 let memoryOnly = false;
 const listeners = new Set<() => void>();
 
+type PurchasedLine = Pick<CartItem, "skuId" | "quantity" | "cartLineId">;
+type NewItem = Omit<CartItem, "quantity" | "cartLineId">;
+
 function isCartItem(value: unknown): value is CartItem {
   if (!value || typeof value !== "object") return false;
   const item = value as Partial<CartItem>;
   return typeof item.skuId === "number" && Number.isSafeInteger(item.skuId) && item.skuId > 0
+    && (item.cartLineId === undefined || (typeof item.cartLineId === "string" && /^[0-9a-f]{32}$/.test(item.cartLineId)))
     && typeof item.skuName === "string" && (item.fulfillmentType === "auto" || item.fulfillmentType === "manual")
     && Array.isArray(item.inputFields) && item.inputFields.every((field) => typeof field === "string")
     && typeof item.slug === "string" && item.slug.length > 0 && typeof item.name === "string"
@@ -107,11 +112,11 @@ function getServerSnapshot(): CartItem[] {
 
 interface CartContextValue {
   items: CartItem[];
-  add: (item: Omit<CartItem, "quantity">, quantity: number) => Promise<void>;
+  add: (item: NewItem, quantity: number) => Promise<void>;
   setQuantity: (skuId: number, quantity: number) => Promise<void>;
   remove: (skuId: number) => Promise<void>;
   clear: () => Promise<void>;
-  removePurchased: (lines: { skuId: number; quantity: number }[]) => Promise<void>;
+  removePurchased: (lines: PurchasedLine[]) => Promise<void>;
   count: number;
 }
 
@@ -120,11 +125,14 @@ const CartContext = createContext<CartContextValue | null>(null);
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const items = useSyncExternalStore(subscribe, read, getServerSnapshot);
 
-  const add = useCallback((item: Omit<CartItem, "quantity">, quantity: number) => {
+  const add = useCallback((item: NewItem, quantity: number) => {
     quantity = Math.min(99, Math.max(1, Math.trunc(quantity) || 1));
-    return updateCart((items) => items.some((i) => i.skuId === item.skuId)
-      ? items.map((i) => i.skuId === item.skuId ? { ...item, quantity: Math.min(99, i.quantity + quantity) } : i)
-      : [...items, { ...item, quantity }]);
+    return updateCart((items) => {
+      if (items.some((i) => i.skuId === item.skuId))
+        return items.map((i) => i.skuId === item.skuId ? { ...i, ...item, quantity: Math.min(99, i.quantity + quantity) } : i);
+      const cartLineId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+      return [...items, { ...item, cartLineId, quantity }];
+    });
   }, []);
 
   const setQuantity = useCallback((skuId: number, quantity: number) =>
@@ -136,10 +144,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const remove = useCallback((skuId: number) => updateCart((items) => items.filter((i) => i.skuId !== skuId)), []);
   const clear = useCallback(() => updateCart(() => []), []);
 
-  const removePurchased = useCallback((lines: { skuId: number; quantity: number }[]) => {
-    const purchased = new Map(lines.map((line) => [line.skuId, line.quantity]));
+  const removePurchased = useCallback((lines: PurchasedLine[]) => {
+    const purchased = new Map(lines.map((line) => [line.skuId, line]));
     return updateCart((items) => items.flatMap((item) => {
-      const remaining = item.quantity - (purchased.get(item.skuId) ?? 0);
+      const line = purchased.get(item.skuId);
+      if (!line || line.cartLineId !== item.cartLineId) return [item];
+      const remaining = item.quantity - line.quantity;
       return remaining > 0 ? [{ ...item, quantity: remaining }] : [];
     }));
   }, []);

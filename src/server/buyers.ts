@@ -9,7 +9,7 @@ import { env } from "@/lib/env";
 import { verifyQueryPassword } from "@/lib/query-password";
 import type { Tx } from "./db-tx";
 import { getSmtpConfig } from "./settings";
-import { sendMail } from "./mail";
+import { sendMail, smtpReady } from "./mail";
 
 export type Purpose = "register" | "reset";
 export type Buyer = { id: number; email: string };
@@ -26,7 +26,7 @@ function challengeCode(email: string, purpose: Purpose, nonce: string) {
 
 export async function requestBuyerCode(email: string, purpose: Purpose) {
   const cfg = await getSmtpConfig();
-  if (!cfg.enabled || !cfg.host || !cfg.from)
+  if (!smtpReady(cfg))
     return { ok: false, message: "商店尚未开启邮箱验证，您仍可使用游客结算。" };
   // 并发重发共用同一挑战及到期时间。SMTP 在数据库语句提交后才开始。
   const active = gt(buyerChallenges.expiresAt, sql`statement_timestamp()`);

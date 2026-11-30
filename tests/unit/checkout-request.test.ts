@@ -10,4 +10,8 @@ it("刷新报价和显示顺序可复用结算凭据，修改订单内容或账�
   expect(checkoutRequestIdentity(1, "a@test.dev", "hello", [first, second])).not.toBe(key);
   expect(checkoutRequestIdentity(null, "a@test.dev", "hello", [first, { ...second, quantity: 1 }])).not.toBe(key);
   expect(checkoutRequestIdentity(null, "a@test.dev", "hello", [{ ...first, inputValues: { region: "west", account: "shop" } }, second])).not.toBe(key);
+  const initialCart = { ...first, cartLineId: "a".repeat(32) };
+  const replacedCart = { ...first, cartLineId: "b".repeat(32) };
+  expect(checkoutRequestIdentity(null, "a@test.dev", "hello", [initialCart]))
+    .not.toBe(checkoutRequestIdentity(null, "a@test.dev", "hello", [replacedCart]));
 });

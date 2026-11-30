@@ -1,5 +1,4 @@
 import { and, asc, eq } from "drizzle-orm";
-import { db } from "@/db";
 import { auditLogs, deliveries, orderItems, orders } from "@/db/schema";
 import type { Tx } from "./db-tx";
 import { sellLineCards } from "./inventory";
@@ -41,20 +40,18 @@ export async function deliverPaidLines(tx: Tx, orderId: string) {
   return { completed: await completeIfDelivered(tx, orderId), shortStock };
 }
 
-export async function manualFulfill(orderNo: string, itemId: number, content: string, actor: string) {
+export async function manualFulfill(tx: Tx, orderNo: string, itemId: number, content: string, actor: string) {
   const value = content.trim();
   if (!value || value.length > 10000) return { ok: false, message: "交付内容须为 1 至 10000 个字符" };
-  return db.transaction(async (tx) => {
-    const [order] = await tx.select().from(orders).where(eq(orders.orderNo, orderNo)).for("update");
-    if (!order || order.status !== "paid") return { ok: false, message: "仅可交付已付款且未完成的订单" };
-    const [item] = await tx.select().from(orderItems).where(and(
-      eq(orderItems.orderId, order.id), eq(orderItems.id, itemId),
-      eq(orderItems.fulfillmentType, "manual"), eq(orderItems.fulfillmentStatus, "pending"),
-    ));
-    if (!item) return { ok: false, message: "此订单行无需人工交付" };
-    await recordDelivery(tx, item, value, []);
-    await completeIfDelivered(tx, order.id);
-    await tx.insert(auditLogs).values({ actor, action: "order.manual_fulfill", detail: `${orderNo}/${itemId}` });
-    return { ok: true, message: "已交付，买家可以查看交付内容" };
-  });
+  const [order] = await tx.select().from(orders).where(eq(orders.orderNo, orderNo)).for("update");
+  if (!order || order.status !== "paid") return { ok: false, message: "仅可交付已付款且未完成的订单" };
+  const [item] = await tx.select().from(orderItems).where(and(
+    eq(orderItems.orderId, order.id), eq(orderItems.id, itemId),
+    eq(orderItems.fulfillmentType, "manual"), eq(orderItems.fulfillmentStatus, "pending"),
+  ));
+  if (!item) return { ok: false, message: "此订单行无需人工交付" };
+  await recordDelivery(tx, item, value, []);
+  await completeIfDelivered(tx, order.id);
+  await tx.insert(auditLogs).values({ actor, action: "order.manual_fulfill", detail: `${orderNo}/${itemId}` });
+  return { ok: true, message: "已交付，买家可以查看交付内容" };
 }

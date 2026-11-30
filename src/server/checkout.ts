@@ -20,6 +20,7 @@ import { isUniqueViolation, type Tx } from "./db-tx";
 
 export interface CheckoutItemInput {
   skuId: number;
+  cartLineId?: string;
   unitPriceCents: number;
   quantity: number;
   inputValues?: Record<string, string>;
@@ -85,7 +86,7 @@ export async function recoverCheckout(key: string, email: string, memberId?: num
 function normalizeItems(items: CheckoutItemInput[]) {
   if (!Array.isArray(items) || items.length < 1 || items.length > 20)
     throw new OrderError("INVALID_INPUT", "购物车须包含 1 至 20 项规格");
-  const merged = new Map<number, Required<CheckoutItemInput>>();
+  const merged = new Map<number, CheckoutItemInput & { inputValues: Record<string, string> }>();
   for (const item of items) {
     if (!Number.isSafeInteger(item.skuId) || item.skuId < 1 || !Number.isInteger(item.quantity) ||
         item.quantity < 1 || item.quantity > 99) throw new OrderError("INVALID_INPUT", "请检查规格和数量");
@@ -98,6 +99,8 @@ function normalizeItems(items: CheckoutItemInput[]) {
         typeof v !== "string" || !v.trim() || v.length > 500)) throw new OrderError("INVALID_INPUT", "交付资料格式有误");
     const inputValues = Object.fromEntries(fields.map(([k, v]) => [k, v.trim()]));
     const prev = merged.get(item.skuId);
+    if ((item.cartLineId !== undefined && !/^[0-9a-f]{32}$/.test(item.cartLineId)) || (prev && prev.cartLineId !== item.cartLineId))
+      throw new OrderError("INVALID_INPUT", "购物车条目已变动，请重新核对。");
     if (prev && prev.unitPriceCents !== item.unitPriceCents)
       throw new OrderError("INVALID_INPUT", "同一规格的单价须一致");
     if (prev && JSON.stringify(inputValues) !== JSON.stringify(prev.inputValues)) {
@@ -105,7 +108,7 @@ function normalizeItems(items: CheckoutItemInput[]) {
     }
     const quantity = item.quantity + (prev?.quantity ?? 0);
     if (quantity > 99) throw new OrderError("INVALID_INPUT", "同一规格限购 99 件");
-    merged.set(item.skuId, { skuId: item.skuId, unitPriceCents: item.unitPriceCents, quantity, inputValues });
+    merged.set(item.skuId, { skuId: item.skuId, cartLineId: item.cartLineId, unitPriceCents: item.unitPriceCents, quantity, inputValues });
   }
   return [...merged.values()].sort((a, b) => a.skuId - b.skuId);
 }
@@ -130,7 +133,8 @@ async function readLines(tx: Tx, items: ReturnType<typeof normalizeItems>) {
         sku.inputFields.some((key) => !Object.hasOwn(item.inputValues, key)))
       throw new OrderError("FIELDS_CHANGED", "请核对该规格当前所需的交付资料，补全后再次提交。");
     return {
-      ...item, skuName: sku.name, skuCode: sku.code, productId: product.id, productName: product.name,
+      skuId: sku.id, quantity: item.quantity, inputValues: item.inputValues,
+      skuName: sku.name, skuCode: sku.code, productId: product.id, productName: product.name,
       fulfillmentType: sku.fulfillmentType, unitPriceCents: sku.priceCents,
       lineTotalCents: item.quantity * sku.priceCents,
     };

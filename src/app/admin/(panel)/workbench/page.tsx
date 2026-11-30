@@ -78,14 +78,24 @@ function Operation({
 export default async function WorkbenchPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; page?: string }>;
+  searchParams: Promise<{ tab?: string; page?: string; manualPage?: string }>;
 }) {
   const session = await requireAdminPageSession();
   const query = await searchParams;
   const closed = query.tab === "closed";
-  const page = Math.max(1, Math.min(100000, Math.floor(Number(query.page) || 1)));
-  const { manual, cases } = await workbenchData(closed, (page - 1) * 20);
+  const pageNumber = (value?: string) => Math.max(1, Math.min(100000, Math.floor(Number(value) || 1)));
+  const page = pageNumber(query.page);
+  const manualPage = pageNumber(query.manualPage);
+  const { manual, cases } = await workbenchData(closed, (page - 1) * 20, (manualPage - 1) * 50);
   const path = `${env.ADMIN_PATH}/workbench`;
+  function queueUrl(section: "support" | "manual", next: number, tabClosed = closed) {
+    const params = new URLSearchParams({
+      tab: tabClosed ? "closed" : "open",
+      page: String(section === "support" ? next : page),
+      manualPage: String(section === "manual" ? next : manualPage),
+    });
+    return `${path}?${params}#${section}`;
+  }
   return (
     <div className="desk-page">
       <DeskHeading title="交付与售后" />
@@ -96,8 +106,8 @@ export default async function WorkbenchPage({
       <div className="desk-queues">
         <section id="manual" className="desk-queue">
           <h2 className="text-lg font-semibold">待人工交付</h2>
-          {!manual.length && <p className="desk-empty">所有已付款的人工明细都已交付。</p>}
-          {manual.map(({ orderNo, item }) => (
+          {!manual.length && <p className="desk-empty">{manualPage > 1 ? "本页暂无待交付明细。" : "所有已付款的人工明细都已交付。"}</p>}
+          {manual.slice(0, 50).map(({ orderNo, item }) => (
             <Card key={item.id} className="desk-case space-y-2">
               <p className="data text-sm text-muted">{orderNo}</p>
               <h3 className="font-semibold">
@@ -111,14 +121,20 @@ export default async function WorkbenchPage({
               <Operation action="fulfill" id={item.id} orderNo={orderNo} csrf={session.csrf} />
             </Card>
           ))}
+          {(manualPage > 1 || manual.length > 50) && (
+            <nav className="desk-pager" aria-label="人工交付分页">
+              {manualPage > 1 && <Link href={queueUrl("manual", manualPage - 1)}>上一页</Link>}
+              {manual.length > 50 && <Link href={queueUrl("manual", manualPage + 1)}>下一页</Link>}
+            </nav>
+          )}
         </section>
         <section id="support" className="desk-queue">
           <h2 className="text-lg font-semibold">售后工单</h2>
           <nav className="desk-tabs" aria-label="售后状态">
-            <Link href={path} aria-current={!closed ? "page" : undefined}>
+            <Link href={queueUrl("support", 1, false)} aria-current={!closed ? "page" : undefined}>
               待处理
             </Link>
-            <Link href={path + "?tab=closed"} aria-current={closed ? "page" : undefined}>
+            <Link href={queueUrl("support", 1, true)} aria-current={closed ? "page" : undefined}>
               已关闭
             </Link>
           </nav>
@@ -158,10 +174,10 @@ export default async function WorkbenchPage({
           ))}
           <nav className="desk-pager" aria-label="工单分页">
             {page > 1 && (
-              <Link href={`${path}?tab=${closed ? "closed" : "open"}&page=${page - 1}`}>上一页</Link>
+              <Link href={queueUrl("support", page - 1)}>上一页</Link>
             )}
             {cases.length > 20 && (
-              <Link href={`${path}?tab=${closed ? "closed" : "open"}&page=${page + 1}`}>下一页</Link>
+              <Link href={queueUrl("support", page + 1)}>下一页</Link>
             )}
           </nav>
         </section>

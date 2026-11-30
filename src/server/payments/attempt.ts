@@ -1,10 +1,10 @@
 import { errorCategory } from "@/lib/error-category";
 import { and, eq, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
-import { orders, payments, notifyLogs, auditLogs } from "@/db/schema";
+import { orders, payments, notifyLogs } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
 import { sha256Hex } from "@/lib/litepay-sign";
-import { isUniqueViolation, type Tx } from "../db-tx";
+import { isUniqueViolation, type RecordOrderAudit, type Tx } from "../db-tx";
 import { releaseStock } from "../inventory";
 import { assertTransition } from "../order-state";
 import { notifyReconciling } from "../notify";
@@ -294,12 +294,12 @@ export async function syncCancellation(orderNo: string, signal?: AbortSignal) {
   });
 }
 
-export async function requestClose(orderNo: string, actor?: string) {
+export async function requestClose(orderNo: string, recordAudit?: RecordOrderAudit) {
   const accepted = await db.transaction(async (tx) => {
     const order = await lockOrderByNo(tx, orderNo);
     if (order?.status !== "pending") return false;
     await queueCancellation(tx, order.id);
-    if (actor) await tx.insert(auditLogs).values({ actor, action: "order.close", detail: orderNo });
+    await recordAudit?.(tx, "order.close", orderNo);
     return true;
   });
   if (!accepted) return { ok: false, message: "当前状态不可直接关单，请核对订单" };

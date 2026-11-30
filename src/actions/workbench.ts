@@ -1,6 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { db } from "@/db";
+import { assertAdminSession } from "@/server/admin-auth";
 import { type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { env } from "@/lib/env";
 import { toMinorUnits } from "@/lib/money";
@@ -15,30 +17,26 @@ export async function processWorkbenchAction(_: AdminActionResult | null, form: 
     if (!message || message.length > 8000) return { ok: false, message: "请填写不超过 8000 字的处理内容。" };
     const id = Number(form.get("id"));
     if (!Number.isSafeInteger(id) || id <= 0) return { ok: false, message: "记录编号无效。" };
-    let result: AdminActionResult;
-    if (action === "fulfill") {
-      result = await manualFulfill(String(form.get("orderNo")), id, message, session.username);
-    } else {
-      if (action !== "reply" && action !== "supplement" && action !== "refund" && action !== "close")
-        return { ok: false, message: "处理方式无效。" };
-      let refundCents: number | undefined;
-      if (action === "refund") {
-        try {
-          refundCents = toMinorUnits(String(form.get("amount") ?? ""));
-        } catch {
-          return { ok: false, message: "请输入有效的美元金额，精确至美分。" };
-        }
+    if (action !== "fulfill" && action !== "reply" && action !== "supplement" && action !== "refund" && action !== "close")
+      return { ok: false, message: "处理方式无效。" };
+    let refundCents: number | undefined;
+    if (action === "refund") {
+      try {
+        refundCents = toMinorUnits(String(form.get("amount") ?? ""));
+      } catch {
+        return { ok: false, message: "请输入有效的美元金额，精确至美分。" };
       }
-      result = await handleSupportCase({
-        caseId: id,
-        lastEventId: Number(form.get("lastEventId") ?? NaN),
-        actor: session,
-        action,
-        message,
-        refundCents,
-        refundRef: String(form.get("reference") ?? ""),
-      });
     }
+    const result = await db.transaction(async (tx) => {
+      const saved = action === "fulfill"
+        ? await manualFulfill(tx, String(form.get("orderNo")), id, message, session.username)
+        : await handleSupportCase(tx, {
+          caseId: id, lastEventId: Number(form.get("lastEventId") ?? NaN),
+          actor: session, action, message, refundCents, refundRef: String(form.get("reference") ?? ""),
+        });
+      if (saved.ok) await assertAdminSession(tx, session);
+      return saved;
+    });
     if (result.ok) {
       revalidatePath(`${env.ADMIN_PATH}/workbench`);
       revalidatePath("/admin/workbench");

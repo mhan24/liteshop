@@ -3,7 +3,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { headers } from "next/headers";
 import { env } from "@/lib/env";
 import { errorCategory } from "@/lib/error-category";
-import { audit, getAdminSession, type AdminSession } from "./admin-auth";
+import { AdminSessionExpired, assertAdminSession, audit, getAdminSession, type AdminSession } from "./admin-auth";
 import type { Tx } from "./db-tx";
 
 export interface AdminActionResult {
@@ -13,18 +13,15 @@ export interface AdminActionResult {
 
 export class AdminInputError extends Error {}
 
-/** 创建、撤销运营账号或保存配置时，与退出及改密争用当前会话行直到提交。 */
-export async function auditOwnerWrite(tx: Tx, owner: AdminSession, action: string, detail: string) {
-  const current = await getAdminSession(tx);
-  if (current?.role !== "owner" || current.csrf !== owner.csrf)
-    throw new AdminInputError("店主会话已失效，请重新登录后再操作。");
-  await audit(action, detail, current.username, tx);
+export async function auditAdminWrite(tx: Tx, session: AdminSession, action: string, detail: string) {
+  await assertAdminSession(tx, session);
+  await audit(action, detail, session.username, tx);
 }
 
 type Operation = (session: AdminSession) => Promise<AdminActionResult>;
 
 export function adminFormError(error: unknown): AdminActionResult {
-  if (error instanceof AdminInputError) return { ok: false, message: error.message };
+  if (error instanceof AdminInputError || error instanceof AdminSessionExpired) return { ok: false, message: error.message };
   if (error instanceof DrizzleQueryError) {
     console.error("[admin] 数据库操作失败", errorCategory(error));
     return { ok: false, message: "数据库操作失败，请刷新后重试" };
