@@ -6,6 +6,7 @@ import { getOrderWithItems } from "@/server/orders";
 import { formatMoney } from "@/lib/money";
 import { Badge } from "@/components/ui/input";
 import { CounterHeader, CounterPage } from "@/components/shop/counter";
+import { OrderTime } from "@/components/shop/order-time";
 import { PayStatusActions } from "@/components/shop/pay-status";
 
 export const metadata: Metadata = {
@@ -54,7 +55,7 @@ export default async function PayPage({ params }: { params: Promise<{ orderNo: s
             {order.expiresAt && order.status === "pending" && (
               <div>
                 <dt>付款截止</dt>
-                <dd className="data">{order.expiresAt.toLocaleString("zh-CN")}</dd>
+                <dd className="data"><OrderTime value={order.expiresAt} /></dd>
               </div>
             )}
           </dl>

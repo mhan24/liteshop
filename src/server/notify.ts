@@ -97,6 +97,7 @@ export interface TelegramResult {
   error?: string;
   rateLimited?: boolean;
   targetUnavailable?: boolean;
+  serviceUnavailable?: boolean;
 }
 
 function rateLimited(retryAt: Date): TelegramResult {
@@ -124,7 +125,12 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
     json = await res.json().catch(() => null);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: msg.replaceAll(token, "***") };
+    const cause = err instanceof Error ? err.cause : undefined;
+    const code = cause instanceof Error && "code" in cause ? cause.code : undefined;
+    // 连接未建立时，这一批可原样重试。发送后的超时或断线仍按单条计次。
+    const serviceUnavailable = typeof code === "string" &&
+      ["ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "ENOTFOUND", "EAI_AGAIN", "UND_ERR_CONNECT_TIMEOUT"].includes(code);
+    return { ok: false, error: msg.replaceAll(token, "***"), serviceUnavailable };
   }
   if (res.status === 429 || json?.error_code === 429) {
     const header = res.headers.get("Retry-After");
@@ -142,6 +148,7 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
   const detail = typeof json?.description === "string" ? json.description.replaceAll(token, "***").slice(0, 500) : "";
   const error = `HTTP ${res.status} ${detail}`.trim();
   const code = res.ok ? json?.error_code : res.status;
+  if (code === 502 || code === 503 || code === 504) return { ok: false, error, serviceUnavailable: true };
   const migratedTo = json?.parameters?.migrate_to_chat_id;
   if (code === 400 && Number.isSafeInteger(migratedTo))
     return { ok: false, error: `Telegram 群组已迁移，请将 Chat ID 更新为 ${migratedTo}`, targetUnavailable: true };
@@ -204,10 +211,11 @@ export async function flushNotifications(limit = 20, signal?: AbortSignal): Prom
     } else {
       await db
         .update(notifications)
-        .set({ attempts: sql`${notifications.attempts} + 1`, lastError: (r.error ?? "unknown").slice(0, 500),
+        .set({ attempts: r.serviceUnavailable ? undefined : sql`${notifications.attempts} + 1`, lastError: (r.error ?? "unknown").slice(0, 500),
           leaseUntil: sql`statement_timestamp()` })
         .where(owned);
       failed += 1;
+      if (r.serviceUnavailable) break;
     }
   }
   return { sent, failed, skipped: false };

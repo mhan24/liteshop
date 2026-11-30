@@ -5,6 +5,7 @@ import { queryOrderAction, type ActionResult, type QuerySuccess } from "@/action
 import { TurnstileWidget } from "./turnstile-widget";
 import Link from "next/link";
 import { CounterHeader } from "./counter";
+import { OrderTime } from "./order-time";
 import { BuyerForm } from "./buyer-form";
 import { requestSupportAction } from "@/actions/buyer";
 import { Button } from "@/components/ui/button";
@@ -23,15 +24,6 @@ const STATUS_META: Record<string, { label: string; tone: "neutral" | "green" | "
 
 export function statusMeta(status: string) {
   return STATUS_META[status] ?? { label: status, tone: "neutral" as const };
-}
-
-const shopTime = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai", year: "numeric", month: "numeric", day: "numeric",
-  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-});
-
-function OrderTime({ value }: { value: Date }) {
-  return <time dateTime={value.toISOString()}>{`${shopTime.format(value)}（北京时间）`}</time>;
 }
 
 /** 订单查询表单 + 结果（订单号 + 邮箱 + 查单密码三因子） */

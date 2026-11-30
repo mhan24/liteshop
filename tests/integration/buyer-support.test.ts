@@ -6,14 +6,14 @@ import { db } from "@/db";
 import { claimOrderAction, requestSupportAction } from "@/actions/buyer";
 import { checkoutAction } from "@/actions/shop";
 import { processWorkbenchAction } from "@/actions/workbench";
-import { buyerChallenges, buyers, orderOwners } from "@/db/identity";
+import { buyerChallenges, buyers, buyerSessions, orderOwners } from "@/db/identity";
 import { admins, adminSessions, auditLogs, cards, deliveries, orderItems, orders, payments, skus } from "@/db/schema";
 import { supportCases, supportEvents } from "@/db/support";
 import { hashQueryPassword } from "@/lib/query-password";
 import { resetRateLimit } from "@/lib/rate-limit";
 import { hashPassword } from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
-import { loginAdmin } from "@/server/admin-auth";
+import { getAdminSession, loginAdmin } from "@/server/admin-auth";
 import {
   authenticateBuyer,
   claimGuestOrder,
@@ -260,7 +260,8 @@ describe("买家身份和订单归属", () => {
     expect((await requestBuyerCode(email, "register")).ok).toBe(false);
     expect(await db.$count(buyerChallenges)).toBe(0);
     expect(sendMail).not.toHaveBeenCalled();
-    await updateConfig({ smtpPassEnc: encryptSecret("test-smtp-password") });
+    const credential = encryptSecret("test-smtp-password");
+    await db.execute(sql`UPDATE app_config SET data = data || jsonb_build_object('smtpPassEnc', ${credential}::text) WHERE id = 1`);
     expect((await requestBuyerCode(email, "register")).ok).toBe(true);
     expect(await db.$count(buyerChallenges)).toBe(1);
     expect(sendMail).toHaveBeenCalledTimes(1);
@@ -279,6 +280,56 @@ describe("买家身份和订单归属", () => {
     expect((await requestBuyerCode(email, "register")).ok).toBe(false);
     expect(await db.select().from(buyerChallenges)).toEqual(original);
     expect(await finishBuyerChallenge(email, "register", first!, password)).toBe(true);
+  });
+
+  it.each(["register", "reset"] as const)("等待签发 %s 验证码期间更新 SMTP，发信前读取最新开关及服务器", async (purpose) => {
+    await codeFor(purpose);
+    const sent = vi.mocked(sendMail);
+    sent.mockClear();
+    const disabling = purpose === "reset";
+    if (disabling) {
+      await updateConfig({ smtpHost: "127.0.0.1", smtpPort: 1 });
+      sent.mockImplementationOnce((await vi.importActual<typeof import("@/server/mail")>("@/server/mail")).sendMail);
+    }
+    let sending!: ReturnType<typeof requestBuyerCode>;
+    await db.transaction(async (tx) => {
+      await tx.select().from(buyerChallenges).for("update");
+      sending = requestBuyerCode(email, purpose);
+      await waitForBlockedReader(tx);
+      const patch = disabling ? { smtpEnabled: false } : { smtpHost: "next.example.test" };
+      // 与发信请求独立的数据库连接提交，模拟另一个 Web 进程保存配置。
+      await tx.execute(sql`UPDATE app_config SET data = data || ${JSON.stringify(patch)}::jsonb WHERE id = 1`);
+    });
+    expect((await sending).ok).toBe(!disabling);
+    expect(sent.mock.calls.map(([cfg]) => [cfg.enabled, cfg.host]))
+      .toEqual([disabling ? [false, "127.0.0.1"] : [true, "next.example.test"]]);
+    if (disabling) expect(await sent.mock.results[0]!.value).toMatchObject({ error: "SMTP 未启用或配置不完整" });
+  });
+
+  it("后台与会员会话在等待行锁期间自然到期，事务复核时均已失效", async () => {
+    await db.insert(admins).values({ username: "owner", role: "owner", passwordHash: await hashPassword(password) });
+    await loginAdmin("owner", password);
+    await db.insert(buyers).values({ email, passwordHash: await hash(password) });
+    const token = await loginBuyer();
+    const expiry = sql`clock_timestamp() + interval '1 second'`;
+    await db.update(adminSessions).set({ expiresAt: expiry });
+    await db.update(buyerSessions).set({ expiresAt: expiry });
+    let adminRead!: ReturnType<typeof getAdminSession>;
+    let buyerRead!: ReturnType<typeof resolveBuyerSession>;
+    await db.transaction(async (tx) => {
+      await tx.select().from(adminSessions).for("update");
+      await tx.select().from(buyerSessions).for("update");
+      adminRead = db.transaction((reader) => getAdminSession(reader));
+      buyerRead = db.transaction((reader) => resolveBuyerSession(token, reader));
+      await vi.waitFor(async () => {
+        const waiting = await tx.execute(sql`SELECT count(DISTINCT pid)::int AS count FROM pg_locks
+          WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`);
+        expect(waiting.rows[0]?.count).toBe(2);
+      });
+      await tx.execute(sql`SELECT pg_sleep_until(greatest((SELECT expires_at FROM buyer_sessions),
+        (SELECT expires_at FROM admin_sessions)))`);
+    });
+    expect(await Promise.all([adminRead, buyerRead])).toEqual([null, null]);
   });
 
   it("重发在等待行锁时过期，应发送新验证码并重新计算有效期", async () => {

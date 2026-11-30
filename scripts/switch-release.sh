@@ -8,6 +8,12 @@ image="liteshop:$sha"
 exec 9>.deploy.lock
 flock -n 9 || { echo "另一项部署正在切换，请稍后重试" >&2; exit 1; }
 test "$env_before" = "$(sha256sum .env | cut -d' ' -f1)"
+# 先保护现有覆盖文件管理的服务，再让本次发布的所有 Compose 操作使用核对过的文件。
+effective=$(docker compose --profile '*' config --no-interpolate --no-env-resolution --format json)
+export COMPOSE_FILE="$PWD/docker-compose.yml"
+declared=$(docker compose --profile '*' config --no-interpolate --no-env-resolution --format json)
+[ "$effective" = "$declared" ] || { echo "当前 Compose 覆盖配置与发布编排不同，请核对后重试" >&2; exit 1; }
+unset effective declared
 # 经典 Docker 与 containerd 对同一归档可能给出不同的 image ID。传输按原始归档校验，
 # 后续切换与验收使用服务器自己的 ID，独立于重新导出时归档元数据的变化。
 if [ "${6:-switch}" != confirm ]; then
@@ -24,11 +30,11 @@ if [ -f .env.offsite ]; then
   revision_config="$revision_config ${offsite%% *}"
 fi
 
-# 第一行在切换完成后填写，第三行保留首次尝试前的数据库和配置。
+# 第一行在切换完成后填写，第三行保留首次尝试前的恢复点，后面记录已启动的容器。
 anchor=
 if [ -f .deploy-attempt ]; then anchor=$(sed -n '3p' .deploy-attempt); fi
 record_attempt() {
-  printf '%s\n' "$1" "$revision_config" "$anchor" > .deploy-attempt.tmp
+  printf '%s\n' "$1" "$revision_config" "$anchor" "${2:-}" > .deploy-attempt.tmp
   mv .deploy-attempt.tmp .deploy-attempt
 }
 
@@ -65,18 +71,25 @@ running_target() {
   latest=$(docker image inspect --format '{{.Id}}' liteshop:latest) || return 1
   [ "$latest" = "$image_id" ] || return 1
   services=$(docker compose config --services) || return 1
-  for service in $services; do
+  for service in $(printf '%s\n' "$services" | sort); do
     id=$(docker compose ps --status running -q "$service") || return 1
     [ -n "$id" ] || return 1
     state=$(docker inspect --format '{{.Image}} {{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id") || return 1
     case "${state##* }" in running|healthy) ;; *) return 1;; esac
     case "$service" in app|worker) [ "${state% *}" = "$image_id" ] || return 1;; esac
+    printf '%s %s\n' "$service" "$id"
   done
+}
+
+attempt_matches() {
+  [ "$(sed -n '2p' .deploy-attempt)" = "$revision_config" ] && complete_backup "$anchor" || return 1
+  instances=$(running_target) || return 1
+  [ -n "$instances" ] && [ "$instances" = "$(sed -n '4,$p' .deploy-attempt)" ]
 }
 
 if [ "${6:-switch}" = confirm ]; then
   if [ ! -f .deploy-attempt ] || [ "$(head -n 1 .deploy-attempt)" != "$stage" ] ||
-     [ "$(sed -n '2p' .deploy-attempt)" != "$revision_config" ] || ! complete_backup "$anchor" || ! running_target; then
+     ! attempt_matches; then
     echo "部署目标、配置或运行中的服务已变化，请重新执行部署" >&2
     exit 1
   fi
@@ -94,8 +107,8 @@ docker compose --project-directory "$PWD" -f "$stage/docker-compose.yml" -f "$st
   --entrypoint node app --input-type=module - --check < "$stage/check-migrations.mjs"
 
 if [ -s .deploy-attempt ] && [ -n "$(head -n 1 .deploy-attempt)" ] &&
-   [ "$(sed -n '2p' .deploy-attempt)" = "$revision_config" ] && complete_backup "$anchor" && running_target; then
-  record_attempt "$stage"
+   attempt_matches; then
+  record_attempt "$stage" "$instances"
   echo "  上次切换已完成，继续公网验收"
   exit 0
 fi
@@ -170,4 +183,5 @@ for service in backup offsite; do
   fi
   rm -f "$marker"
 done
-record_attempt "$stage"
+instances=$(running_target) || { echo "运行中的服务未通过切换检查" >&2; exit 1; }
+record_attempt "$stage" "$instances"

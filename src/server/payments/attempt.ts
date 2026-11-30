@@ -21,8 +21,8 @@ export async function markReconcilingInTx(tx: Tx, order: typeof orders.$inferSel
 }
 
 type AttemptOutcome =
-  | { kind: "inactive"; status: string; message: string }
-  | { kind: "created"; payment: { paymentUrl: string | null; expiresAt: Date | null } };
+  | { kind: "inactive"; message: string }
+  | { kind: "created"; paymentUrl: string | null };
 
 /**
  * 为订单发起一次支付尝试（新建订单或重新支付共用）。
@@ -46,7 +46,7 @@ export async function startPaymentAttempt(input: {
     const rows = await tx.select().from(orders).where(eq(orders.id, input.orderId)).limit(1).for("update");
     const order = rows[0];
     if (!order || order.status !== "pending" || (order.expiresAt && order.expiresAt.getTime() <= Date.now())) {
-      return { kind: "inactive" as const, status: order?.status ?? "closed", message: "订单已结束付款" };
+      return { kind: "inactive" as const, message: "订单已结束付款" };
     }
     // LitePay 以商户订单号幂等建单。撤销后再发同一个订单号仍会得到原交易。
     const [existing] = await tx.select().from(payments).where(and(
@@ -54,17 +54,17 @@ export async function startPaymentAttempt(input: {
     )).limit(1);
     // A callback for an attempt without a known trade ID may only be claimed by that attempt.
     if (existing && !existing.providerRef)
-      return { kind: "inactive" as const, status: order.status, message: "正在确认收银台结果，请稍后查看订单" };
+      return { kind: "inactive" as const, message: "正在确认收银台结果，请稍后查看订单" };
     if (existing?.channel === "litepay") {
       const paymentUrl = activePaymentUrl(order, existing);
       if (paymentUrl) {
-        return { kind: "created" as const, payment: { paymentUrl, expiresAt: existing.expiresAt } };
+        return { kind: "created" as const, paymentUrl };
       }
-      return { kind: "inactive" as const, status: order.status, message: "付款链接暂不可用，请查看订单状态" };
+      return { kind: "inactive" as const, message: "付款链接暂不可用，请查看订单状态" };
     }
     const gateway = input.gateway;
     if (!gateway || !gateway.runtime.token?.trim())
-      return { kind: "inactive" as const, status: order.status, message: "支付网关未配置或已停用" };
+      return { kind: "inactive" as const, message: "支付网关未配置或已停用" };
     const superseded = await tx
       .update(payments)
       .set({ isCurrent: false, status: "expired", updatedAt: new Date() })
@@ -145,13 +145,13 @@ export async function startPaymentAttempt(input: {
         if (created.providerRef && (state.status === "closed" || !state.current)) {
           cancelAtGateway(gateway.type, gateway.runtime.apiBase, created.providerRef, input.orderNo, "closed-during-create");
         }
-        return { kind: "inactive", status: state.status, message: "订单状态已更新，请查看订单" };
+        return { kind: "inactive", message: "订单状态已更新，请查看订单" };
       }
     } catch (err) {
       console.error("[payment] 网关已建单但回填失败，转对账", errorCategory(err));
       return finishUnsuccessfulAttempt(input.orderNo, attempt.paymentId, { kind: "unknown", message: "网关已建单但本地记录失败" });
     }
-    return { kind: "created", payment: { paymentUrl: created.paymentUrl, expiresAt: created.expiresAt } };
+    return { kind: "created", paymentUrl: created.paymentUrl };
   }
 
   if (outcome.kind === "closed") {
@@ -165,7 +165,7 @@ export async function startPaymentAttempt(input: {
       await closePendingInTx(tx, order);
       return "closed";
     });
-    return { kind: "inactive", status, message: status === "reconciling" ? "收银台结果待核实，请勿重复付款" : outcome.message };
+    return { kind: "inactive", message: status === "reconciling" ? "收银台结果待核实，请勿重复付款" : outcome.message };
   }
 
   return finishUnsuccessfulAttempt(input.orderNo, attempt.paymentId, outcome);
@@ -180,11 +180,11 @@ async function finishUnsuccessfulAttempt(orderNo: string, paymentId: number,
       eq(payments.id, paymentId), eq(payments.isCurrent, true), eq(payments.status, "pending"),
     ));
     if (!order || !payment || (order.status !== "pending" && order.status !== "reconciling")) {
-      return { kind: "inactive", status: order?.status ?? "closed", message: "订单状态已更新，请查看订单" };
+      return { kind: "inactive", message: "订单状态已更新，请查看订单" };
     }
     if (outcome.kind === "unknown") {
       if (order.status === "pending") await markReconcilingInTx(tx, order, outcome.message);
-      return { kind: "inactive", status: "reconciling", message: "收银台结果待核实，请勿重复付款" };
+      return { kind: "inactive", message: "收银台结果待核实，请勿重复付款" };
     }
     await tx.update(payments).set({ status: "failed", updatedAt: new Date() }).where(eq(payments.id, paymentId));
     await closePendingInTx(tx, order);
@@ -193,7 +193,7 @@ async function finishUnsuccessfulAttempt(orderNo: string, paymentId: number,
       payloadHash: sha256Hex(`rejected:${orderNo}:${paymentId}`),
       payload: `网关建单被拒绝，订单已关闭并释放库存：${outcome.message}`.slice(0, 2000),
     });
-    return { kind: "inactive", status: "closed", message: "收款通道未受理，订单已关闭" };
+    return { kind: "inactive", message: "收款通道未受理，订单已关闭" };
   });
 }
 

@@ -136,7 +136,7 @@ describe("运营通知", () => {
     let requests = 0;
     const server = createServer((_req, res) => {
       requests++;
-      res.writeHead(reply?.status ?? 200, { "Content-Type": "application/json" });
+      res.writeHead(reply?.status ?? 200, { "Content-Type": "application/json", Connection: "close" });
       res.end(JSON.stringify(reply ? { ok: false, error_code: reply.status, description: reply.description, parameters: reply.parameters } : { ok: true }));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -159,12 +159,28 @@ describe("运营通知", () => {
       expect(rows[1]).toMatchObject({ sentAt: null, leaseUntil: null, lastError: null });
       await updateConfig({ telegramBotTokenEnc: encryptSecret("NEW-TOKEN"), telegramChatId: "456" });
       reply = undefined;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      expect(await flushNotifications()).toEqual({ sent: 0, failed: 1, skipped: false });
+      expect((await db.select().from(notifications)).map(row => row.attempts)).toEqual([4, 4]);
+      await new Promise<void>((resolve) => server.listen(Number(new URL(url).port), "127.0.0.1", resolve));
       expect(await flushNotifications()).toEqual({ sent: 2, failed: 0, skipped: false });
       expect(requests).toBe(7);
       expect((await db.select().from(notifications)).every((row) => row.sentAt && row.attempts === 4 && row.lastError === null)).toBe(true);
     } finally {
-      await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+      if (server.listening) await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
     }
+  });
+
+  it("Telegram 服务暂不可用时每轮暂停，恢复后补发所有尚未过期的通知", async () => {
+    await updateConfig({ telegramEnabled: true, telegramBotTokenEnc: encryptSecret("TEST"), telegramChatId: "123" });
+    await db.insert(notifications).values(["a", "b"].map(text => ({ kind: "test" as const, text, attempts: 4 })));
+    const post = vi.fn(async () => new Response("Service unavailable", { status: 503 }));
+    vi.stubGlobal("fetch", post);
+    for (let i = 0; i < 5; i++) await flushNotifications();
+    expect((await db.select().from(notifications)).map(row => row.attempts)).toEqual([4, 4]);
+    expect(post).toHaveBeenCalledTimes(5);
+    post.mockImplementation(async () => Response.json({ ok: true }));
+    expect(await flushNotifications()).toEqual({ sent: 2, failed: 0, skipped: false });
   });
 
   it("Telegram 慢响应耗尽时间预算后，余下通知留待下一轮", async () => {

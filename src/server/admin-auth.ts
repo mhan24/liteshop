@@ -92,10 +92,14 @@ export async function endAdminSession(): Promise<void> {
 export async function getAdminSession(tx?: Tx): Promise<AdminSession | null> {
   const token = (await cookies()).get(COOKIE_NAME)?.value;
   if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
-  const query = (tx ?? db).select({ id: admins.id, username: admins.username, role: admins.role })
+  const connection = tx ?? db;
+  const query = connection.select({ id: admins.id, username: admins.username, role: admins.role, expiresAt: adminSessions.expiresAt })
     .from(adminSessions).innerJoin(admins, eq(admins.id, adminSessions.adminId))
-    .where(and(eq(adminSessions.tokenHash, tokenDigest(token)), gt(adminSessions.expiresAt, sql`clock_timestamp()`)));
-  const [admin] = tx ? await query.for("share", { of: adminSessions }) : await query;
+    .where(eq(adminSessions.tokenHash, tokenDigest(token)));
+  // 有锁的 CTE 先取得会话行；在外层按实际取得锁后的数据库时间判断到期。
+  const session = connection.$with("session").as(tx ? query.for("share", { of: adminSessions }) : query);
+  const [admin] = await connection.with(session).select({ id: session.id, username: session.username, role: session.role })
+    .from(session).where(gt(session.expiresAt, sql`clock_timestamp()`));
   return admin ? { ...admin, csrf: csrfFor(token) } : null;
 }
 

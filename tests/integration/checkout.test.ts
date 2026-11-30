@@ -12,7 +12,7 @@ import * as orderNumbers from "@/lib/order-no";
 import { cancelOrderAction, checkoutAction, queryOrderAction, resumePaymentAction } from "@/actions/shop";
 import { mockAdapter } from "@/server/payments/mock";
 import { resetRateLimit } from "@/lib/rate-limit";
-import { verifyQueryPassword } from "@/lib/query-password";
+import * as queryPasswords from "@/lib/query-password";
 import { env } from "@/lib/env";
 import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
@@ -47,7 +47,7 @@ describe("游客下单（createOrder）", () => {
     const order = orderRows[0]!;
     expect(order.status).toBe("pending");
     expect(order.queryPasswordHash).not.toContain(result.queryPassword);
-    await expect(verifyQueryPassword(order.queryPasswordHash, result.queryPassword)).resolves.toBe(true);
+    await expect(queryPasswords.verifyQueryPassword(order.queryPasswordHash, result.queryPassword)).resolves.toBe(true);
 
     const payRows = await db.select().from(payments).where(eq(payments.orderId, order.id));
     expect(payRows).toHaveLength(1);
@@ -171,6 +171,57 @@ describe("游客下单（createOrder）", () => {
     expect(await db.$count(payments)).toBe(1);
   });
 
+  it.each(["recover", "replay"] as const)("校验游客回执期间订单被认领，%s 在返回前复核当前归属", async (intent) => {
+    const { skuId } = await seedAutoProduct("claim-in-flight", 1);
+    const input = { email: "claim-in-flight@example.test", checkoutKey: crypto.randomUUID(),
+      items: [{ skuId, quantity: 1, unitPriceCents: 100 }] };
+    const original = await createOrder(input);
+    const password = "MemberForInFlightClaim";
+    const [buyer] = await db.insert(buyers).values({ email: input.email, passwordHash: await hash(password) }).returning();
+    const session = await buyerSessions.authenticateBuyer(input.email, password);
+    const verify = queryPasswords.verifyQueryPassword;
+    const check = vi.spyOn(queryPasswords, "verifyQueryPassword").mockImplementationOnce(async (...args) => {
+      const valid = await verify(...args);
+      cookieJar.set("ls_buyer_session", { value: session!.token });
+      expect(await buyerSessions.claimGuestOrder(buyer!, original.orderNo, original.queryPassword)).toBe(true);
+      cookieJar.clear();
+      return valid;
+    });
+    try {
+      const result = intent === "recover" ? recoverCheckout(input.checkoutKey, input.email) : createOrder(input);
+      await expect(result).rejects.toMatchObject({ code: "CHECKOUT_OWNER_CHANGED" });
+    } finally {
+      check.mockRestore();
+    }
+    expect(await db.$count(orders)).toBe(1);
+    expect(await db.$count(payments)).toBe(1);
+  });
+
+  it("首次下单等待收银台时，认领成功的订单回执只能由会员取回", async () => {
+    const { skuId } = await seedAutoProduct("claim-before-cashier", 1);
+    const input = { email: "waiting@example.test", checkoutKey: crypto.randomUUID(),
+      items: [{ skuId, quantity: 1, unitPriceCents: 100 }] };
+    const password = "MemberForCashierWait";
+    const [buyer] = await db.insert(buyers).values({ email: input.email, passwordHash: await hash(password) }).returning();
+    const session = await buyerSessions.authenticateBuyer(input.email, password);
+    const create = mockAdapter.createPayment.bind(mockAdapter);
+    const gateway = vi.spyOn(mockAdapter, "createPayment").mockImplementationOnce(async (...args) => {
+      const receipt = await recoverCheckout(input.checkoutKey, input.email);
+      cookieJar.set("ls_buyer_session", { value: session!.token });
+      expect(await buyerSessions.claimGuestOrder(buyer!, receipt!.orderNo, receipt!.queryPassword)).toBe(true);
+      cookieJar.clear();
+      return create(...args);
+    });
+    try {
+      await expect(createOrder(input)).rejects.toMatchObject({ code: "CHECKOUT_OWNER_CHANGED" });
+      cookieJar.set("ls_buyer_session", { value: session!.token });
+      expect(await recoverCheckout(input.checkoutKey, input.email, buyer!.id)).toMatchObject({ status: "pending", paymentUrl: expect.any(String) });
+      expect(await db.$count(payments)).toBe(1);
+    } finally {
+      gateway.mockRestore();
+    }
+  });
+
   it("清空后重加完全相同的规格，须先取回原订单", async () => {
     const { skuId } = await seedAutoProduct("replaced-cart", 2);
     const item = { skuId, unitPriceCents: 100, quantity: 1, cartLineId: "a".repeat(32) };
@@ -264,7 +315,7 @@ describe("游客下单（createOrder）", () => {
         return value;
       });
       try {
-        expect(await createOrder(input)).toMatchObject({ orderNo, status: "pending", paymentUrl: original.paymentUrl });
+        expect(await createOrder(input)).toMatchObject({ orderNo, status: "completed", paymentUrl: null });
       } finally {
         hook.mockRestore();
       }

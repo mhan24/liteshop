@@ -10,7 +10,7 @@ import { leaseAvailable, nextLease, readySince } from "./queue-lease";
 export interface SendResult {
   ok: boolean;
   error?: string;
-  authFailed?: boolean;
+  channelUnavailable?: boolean;
 }
 
 function createTransport(cfg: SmtpConfig) {
@@ -33,6 +33,13 @@ export function smtpReady(cfg: SmtpConfig) {
   return cfg.enabled && !!cfg.host && validSmtpSender(cfg.from) && (!cfg.user || !!cfg.pass);
 }
 
+// Nodemailer 用 ESOCKET 包装直接 TLS 的握手错误；正文提交后的断线仍按单封计算。
+const smtpSetupErrors = new Set([
+  "ECONNREFUSED", "ERR_SSL_WRONG_VERSION_NUMBER", "ERR_TLS_CERT_ALTNAME_INVALID",
+  "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID", "DEPTH_ZERO_SELF_SIGNED_CERT", "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+]);
+
 export async function sendMail(cfg: SmtpConfig, to: string, subject: string, text: string): Promise<SendResult> {
   if (!smtpReady(cfg)) {
     return { ok: false, error: "SMTP 未启用或配置不完整" };
@@ -48,8 +55,12 @@ export async function sendMail(cfg: SmtpConfig, to: string, subject: string, tex
     });
     return { ok: true };
   } catch (err) {
-    if (err instanceof Error && "code" in err && err.code === "EAUTH")
-      return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据", authFailed: true };
+    if (err instanceof Error) {
+      const { code, originalCode, responseCode } = err as Error & { code?: string; originalCode?: string; responseCode?: number };
+      if (code === "EAUTH") return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据", channelUnavailable: true };
+      if (responseCode === 421 || code === "EDNS" || code === "ETLS" || (originalCode && smtpSetupErrors.has(originalCode)))
+        return { ok: false, error: "无法连接 SMTP 服务，请检查邮件服务器和连接设置", channelUnavailable: true };
+    }
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
@@ -109,8 +120,8 @@ export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Pro
     const result = claim.content.trim()
       ? await sendDeliveryEmail(row.orderNo, row.email, claim.content, cfg, config.siteName || "liteshop")
       : { ok: false, error: "交付内容为空" };
-    if (result.authFailed) {
-      // 同组凭据供所有邮件使用，拒绝认证后保留整批的投递次数。
+    if (result.channelUnavailable) {
+      // 同一通道的故障等下一轮再试，保留每个收件人的投递次数。
       await db.update(deliveries).set({ emailLeaseUntil: row.leaseUntil, emailError: result.error }).where(owned);
       failed++;
       break;

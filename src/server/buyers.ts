@@ -25,8 +25,7 @@ function challengeCode(email: string, purpose: Purpose, nonce: string) {
 }
 
 export async function requestBuyerCode(email: string, purpose: Purpose) {
-  const cfg = await getSmtpConfig();
-  if (!smtpReady(cfg))
+  if (!smtpReady(await getSmtpConfig()))
     return { ok: false, message: "商店尚未开启邮箱验证，您仍可使用游客结算。" };
   const fields = { nonce: buyerChallenges.nonce, expiresAt: buyerChallenges.expiresAt };
   const challenge = await db.transaction(async (tx) => {
@@ -44,7 +43,7 @@ export async function requestBuyerCode(email: string, purpose: Purpose) {
   const expires = challenge.expiresAt.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
   const label = purpose === "register" ? "注册账户" : "重置密码";
   const sent = await sendMail(
-    cfg,
+    await getSmtpConfig(),
     email,
     `商店${label}验证码`,
     `您的${label}验证码是 ${code}。请在北京时间 ${expires} 前填写。如非本人申请，请忽略此邮件。`
@@ -127,12 +126,15 @@ export async function setBuyerCookie(session: { token: string; expiresAt: Date }
 
 export async function resolveBuyerSession(token: string, tx?: Tx): Promise<Buyer | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
-  const query = (tx ?? db)
-    .select({ id: buyers.id, email: buyers.email })
+  const connection = tx ?? db;
+  const query = connection
+    .select({ id: buyers.id, email: buyers.email, expiresAt: buyerSessions.expiresAt })
     .from(buyerSessions)
     .innerJoin(buyers, eq(buyers.id, buyerSessions.buyerId))
-    .where(and(eq(buyerSessions.tokenHash, sessionDigest(token)), gt(buyerSessions.expiresAt, sql`clock_timestamp()`)));
-  const [buyer] = tx ? await query.for("share", { of: buyerSessions }) : await query;
+    .where(eq(buyerSessions.tokenHash, sessionDigest(token)));
+  const session = connection.$with("session").as(tx ? query.for("share", { of: buyerSessions }) : query);
+  const [buyer] = await connection.with(session).select({ id: session.id, email: session.email })
+    .from(session).where(gt(session.expiresAt, sql`clock_timestamp()`));
   return buyer ?? null;
 }
 

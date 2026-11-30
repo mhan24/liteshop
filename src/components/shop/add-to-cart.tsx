@@ -10,17 +10,23 @@ import type { SkuView } from "@/server/catalog";
 
 export function AddToCart({ slug, name, skus }: { slug: string; name: string; skus: SkuView[] }) {
   const { add } = useCart();
-  const [skuId, setSkuId] = useState((skus.find((sku) => sku.stock > 0) ?? skus[0])?.id);
+  const firstSku = skus.find((sku) => sku.stock > 0) ?? skus[0];
+  const [skuId, setSkuId] = useState(firstSku?.id);
   const [quantity, setQuantity] = useState(1);
-  const [added, setAdded] = useState(false);
-  const sku = skus.find((row) => row.id === skuId);
+  const [addedSkuId, setAddedSkuId] = useState<number>();
+  const sku = skus.find((row) => row.id === skuId) ?? firstSku;
   if (!sku) return <p className="text-sm text-muted">暂无在售规格</p>;
   const max = Math.min(sku.stock, 99);
 
   function selectSku(id: number) {
     setSkuId(id);
     setQuantity(1);
-    setAdded(false);
+    setAddedSkuId(undefined);
+  }
+  if (skuId !== sku.id) selectSku(sku.id);
+  else if (quantity > Math.max(1, max)) {
+    setQuantity(Math.max(1, max));
+    setAddedSkuId(undefined);
   }
   return (
     <div className="space-y-5">
@@ -100,10 +106,10 @@ export function AddToCart({ slug, name, skus }: { slug: string; name: string; sk
               },
               quantity
             );
-            setAdded(true);
+            setAddedSkuId(sku.id);
           }}
         >
-          {max === 0 ? "暂时缺货" : added ? "已加入购物车" : "加入购物车"}
+          {max === 0 ? "暂时缺货" : addedSkuId === sku.id ? "已加入购物车" : "加入购物车"}
         </Button>
       </div>
       <Link

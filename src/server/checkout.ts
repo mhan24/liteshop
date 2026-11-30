@@ -57,31 +57,37 @@ function assertCheckoutOwner(ownerId: number | null, memberId: number | undefine
     throw new OrderError("CHECKOUT_OWNER_CHANGED", "这笔订单的归属与当前登录状态不符，请核对所属账户或使用已保存的凭据查单。");
 }
 
-async function recoverReceiptPassword(key: string, order: Pick<typeof orders.$inferSelect,
-  "orderNo" | "checkoutFingerprint" | "queryPasswordHash">, memberId?: number) {
-  const password = receiptPassword(key, order.checkoutFingerprint);
-  const valid = await verifyQueryPassword(order.queryPasswordHash, password);
-  if (memberId !== undefined) await assertBuyerSession(memberId);
-  if (!valid) throw new ReceiptUnavailable(order.orderNo);
-  return password;
-}
-
-export async function recoverCheckout(key: string, email: string, memberId?: number) {
-  key = key.toLowerCase();
+// Gateway calls and password verification can outlive a claim or a payment. Read the receipt after both.
+async function readCheckoutReceipt(orderId: string, queryPassword: string | null, memberId?: number): Promise<CreateOrderResult> {
   const [row] = await db.select({
     orderNo: orders.orderNo, status: orders.status, totalCents: orders.totalCents, expiresAt: orders.expiresAt,
-    checkoutFingerprint: orders.checkoutFingerprint, queryPasswordHash: orders.queryPasswordHash,
     ownerId: orderOwners.buyerId, payment: paymentLinkFields,
   }).from(orders).leftJoin(orderOwners, eq(orderOwners.orderId, orders.id))
     .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true)))
-    .where(and(eq(orders.checkoutKeyHash, sha256Hex(key)), eq(orders.email, email.trim().toLowerCase())));
-  if (!row) return null;
+    .where(eq(orders.id, orderId));
+  if (!row) throw new OrderError("ORDER_NOT_FOUND", "订单不存在，请重新核对。");
   assertCheckoutOwner(row.ownerId, memberId);
-  const queryPassword = await recoverReceiptPassword(key, row, memberId);
+  if (memberId !== undefined) await assertBuyerSession(memberId);
+  if (!queryPassword) throw new ReceiptUnavailable(row.orderNo);
   return {
     orderNo: row.orderNo, status: row.status, totalCents: row.totalCents, queryPassword,
     paymentUrl: activePaymentUrl(row, row.payment),
   };
+}
+
+async function recoverReceipt(key: string, order: Pick<typeof orders.$inferSelect,
+  "id" | "checkoutFingerprint" | "queryPasswordHash">, memberId?: number) {
+  const password = receiptPassword(key, order.checkoutFingerprint);
+  const valid = await verifyQueryPassword(order.queryPasswordHash, password);
+  return readCheckoutReceipt(order.id, valid ? password : null, memberId);
+}
+
+export async function recoverCheckout(key: string, email: string, memberId?: number) {
+  key = key.toLowerCase();
+  const [order] = await db.select({
+    id: orders.id, checkoutFingerprint: orders.checkoutFingerprint, queryPasswordHash: orders.queryPasswordHash,
+  }).from(orders).where(and(eq(orders.checkoutKeyHash, sha256Hex(key)), eq(orders.email, email.trim().toLowerCase())));
+  return order ? recoverReceipt(key, order, memberId) : null;
 }
 
 function normalizeItems(items: CheckoutItemInput[]) {
@@ -162,9 +168,8 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
 
   const place = () => db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${checkoutKeyHash}, 0))`);
-    const [existing] = await tx.select({ order: orders, ownerId: orderOwners.buyerId, payment: paymentLinkFields }).from(orders)
+    const [existing] = await tx.select({ order: orders, ownerId: orderOwners.buyerId }).from(orders)
       .leftJoin(orderOwners, eq(orderOwners.orderId, orders.id))
-      .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true)))
       .where(eq(orders.checkoutKeyHash, checkoutKeyHash));
     if (existing) {
       if (existing.order.email === email) {
@@ -204,15 +209,9 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
   }
   if (!result) throw new OrderError("ORDER_NO_COLLISION", "订单号生成失败");
   const { order } = result;
-  if (result.replay) {
-    return { orderNo: order.orderNo, queryPassword: await recoverReceiptPassword(key, order, memberId),
-      totalCents: order.totalCents, status: order.status, paymentUrl: activePaymentUrl(order, result.payment) };
-  }
-  const outcome = await startPaymentAttempt({
+  if (result.replay) return recoverReceipt(key, order, memberId);
+  await startPaymentAttempt({
     gateway, siteUrl, orderId: order.id, orderNo: order.orderNo, amountCents: order.totalCents, subject: result.subject,
   });
-  if (memberId !== undefined) await assertBuyerSession(memberId);
-  return { orderNo: order.orderNo, queryPassword, totalCents: order.totalCents,
-    status: outcome.kind === "inactive" ? outcome.status : order.status,
-    paymentUrl: outcome.kind === "inactive" ? null : outcome.payment.paymentUrl };
+  return readCheckoutReceipt(order.id, queryPassword, memberId);
 }

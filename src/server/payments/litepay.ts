@@ -2,7 +2,7 @@ import { normalizeHttpUrl } from "@/lib/http-url";
 import { litepaySign, safeEqualHex } from "@/lib/litepay-sign";
 import { minorToNumber, SITE_CURRENCY, toMinorUnits } from "@/lib/money";
 import { revealSecret } from "@/lib/secret-box";
-import { getConfig } from "@/server/settings";
+import { readConfig } from "@/server/settings";
 import type {
   CreateOutcome,
   CreatePaymentInput,
@@ -76,7 +76,8 @@ export function litepayCashierUrl(raw: string | null, tradeId: string | null, ap
 
 /** 读取网关配置（令牌解密后仅存在于服务端内存） */
 export async function getLitepayConfig(): Promise<LitepayConfig> {
-  const c = await getConfig();
+  // Worker 与保存配置的 Web 进程各自缓存设置，撤销交易时需使用最新的地址和令牌。
+  const c = await readConfig();
   // AUTH_SECRET 变更后旧密文解不开：视为未配置，等后台重新录入令牌
   const rawToken = revealSecret(c.litepayTokenEnc);
   const token = rawToken?.trim() ? rawToken : null;

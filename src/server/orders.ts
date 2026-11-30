@@ -100,7 +100,7 @@ export async function resumePayment(
     subject: items.map((i) => i.productName).join(" + "),
   });
   if (outcome.kind === "created") {
-    return { ok: true, message: "请继续付款", data: { paymentUrl: outcome.payment.paymentUrl } };
+    return { ok: true, message: "请继续付款", data: { paymentUrl: outcome.paymentUrl } };
   }
   return { ok: false, message: outcome.message };
 }

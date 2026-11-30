@@ -159,7 +159,7 @@ export function smtpConfig(c: AppConfig): SmtpConfig {
 }
 
 export async function getSmtpConfig(): Promise<SmtpConfig> {
-  return smtpConfig(await getConfig());
+  return smtpConfig(await readConfig());
 }
 
 /* ===== Turnstile 人机验证（下单与查单两个公开入口共用） ===== */

@@ -11,7 +11,7 @@ function ticketSlot(email) {
 
 export async function checkCatalogCheckout(browser, settingsPage, base) {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-  const context = await browser.newContext();
+  const context = await browser.newContext({ timezoneId: "Pacific/Honolulu" });
   const page = await context.newPage();
   const gateway = createServer(async (request, response) => {
     const { order_id: orderNo, amount } = await json(request);
@@ -40,8 +40,29 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
       [product.id, sku, JSON.stringify(["服务账号"])],
     );
     const productUrl = base + "/products/" + sku;
+    const extraCode = sku + "-extra";
+    await pool.query("INSERT INTO skus(product_id, code, name, price_cents, fulfillment_type, manual_stock) VALUES ($1,$2,'加购规格',200,'manual',8)", [product.id, extraCode]);
     await page.goto(productUrl);
     const add = page.getByRole("button", { name: "加入购物车", exact: true });
+    const quantity = page.getByRole("spinbutton", { name: "购买数量" });
+    await page.getByRole("radio", { name: /加购规格/ }).check();
+    await quantity.fill("8");
+    await pool.query("UPDATE skus SET manual_stock=2 WHERE code=$1", [extraCode]);
+    await page.evaluate(() => window.next.router.refresh());
+    await page.waitForFunction(() => document.querySelector('[aria-label="购买数量"]')?.max === "2");
+    assert.equal(await quantity.inputValue(), "2", "库存减少后，加购数量应与新的上限一致");
+    await add.click();
+    await page.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("liteshop_cart_v3"))[0].quantity), 2);
+    await pool.query("UPDATE skus SET status='off' WHERE code=$1", [extraCode]);
+    await page.evaluate(() => window.next.router.refresh());
+    await page.getByRole("radio", { name: /加购规格/ }).waitFor({ state: "detached" });
+    assert.ok(await page.getByRole("radio").isChecked(), "原规格下架后应选中仍在售的规格");
+    assert.equal(await quantity.inputValue(), "1");
+    await page.goto(base + "/cart");
+    await page.getByRole("button", { name: "清空购物车" }).click();
+    await page.getByRole("heading", { name: "购物车为空" }).waitFor();
+    await page.goto(productUrl);
     await add.click();
     await page.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
     await page.goto(base + "/checkout");
@@ -177,7 +198,12 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     assert.notEqual(laterOrders[1].order_no, originalNo);
     await page.getByText(laterOrders[1].order_no, { exact: true }).waitFor();
 
+    const expiresAt = new Date("2099-12-31T18:12:34.000Z");
+    await pool.query("UPDATE orders SET expires_at=$2 WHERE order_no=$1", [originalNo, expiresAt]);
     await page.goto(base + "/pay/" + originalNo);
+    const cutoff = page.getByText("付款截止", { exact: true }).locator("..").locator("dd");
+    assert.equal(await cutoff.innerText(), "2100/1/1 02:12:34（北京时间）");
+    assert.equal(await cutoff.locator("time").getAttribute("datetime"), expiresAt.toISOString());
     await page.getByText("遇到支付问题或取消订单").click();
     for (const id of ["pay", "cancel"]) {
       assert.equal(await page.locator("#" + id + "-password").getAttribute("type"), "password");

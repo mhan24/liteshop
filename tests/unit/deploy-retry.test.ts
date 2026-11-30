@@ -14,6 +14,8 @@ function releaseFixture() {
   writeFileSync(join(bin, "flock"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   writeFileSync(join(bin, "docker"), `#!/bin/sh
     case "$*" in
+      "compose --profile * config --no-interpolate --no-env-resolution --format json")
+        if [ -z "$COMPOSE_FILE" ] && [ -f override-drift ]; then echo override; else echo declared; fi;;
       "image load -i "*) case "$(cat "$4")" in valid|repacked) ;; *) exit 44;; esac;;
       "image inspect --format {{.Os}}/"*" liteshop:current") echo "$PLATFORM current image-id";;
       "tag legacy-image liteshop:previous") echo legacy-image > previous-image;;
@@ -33,11 +35,12 @@ function releaseFixture() {
       "compose exec -T backup sh -c "*) echo "$TEST_KEEP";;
       "compose ps -q backup") echo backup-id;;
       "compose ps -q offsite") cat offsite-id;;
-      "compose up "*) echo switch >> switches; [ "$FAIL_UP" = no ] || exit 2
+      "compose up "*) [ "$COMPOSE_FILE" = "$PWD/docker-compose.yml" ] || exit 98
+        echo switch >> switches; [ "$FAIL_UP" = no ] || exit 2
         echo replacement-id > offsite-id; echo image-id > worker-image; cp latest-image app-image;;
       "compose config --services") printf 'app\nworker\nbackup\n';;
       "compose ps --status running -q app") echo app-id;;
-      "compose ps --status running -q worker") echo worker-id;;
+      "compose ps --status running -q worker") if [ -f worker-id ]; then cat worker-id; else echo worker-id; fi;;
       "compose ps --status running -q backup") echo backup-id;;
       "inspect --format "*app-id) echo "image-id healthy";;
       "inspect --format "*worker-id) echo "$(cat worker-image) running";;
@@ -112,6 +115,30 @@ it("公网验收期间更改异地目标，应用新配置后才登记成功", (
   expect(readFileSync(join(live, "switches"), "utf8").trim().split("\n")).toHaveLength(2);
   expect(run("new-location", "confirm").status).toBe(0);
   expect(readFileSync(join(live, "DEPLOYED_REVISION"), "utf8").trim()).toBe("current");
+});
+
+it("公网验收期间用同一镜像重建的 Worker 必须重新应用发布配置", () => {
+  const { live, run } = releaseFixture();
+  expect(run("first").status).toBe(0);
+  writeFileSync(join(live, "worker-id"), "another-worker-id");
+  expect(run("first", "confirm").status).toBe(1);
+  expect(readFileSync(join(live, "DEPLOYED_REVISION"), "utf8")).toBe("previous");
+  expect(run("repair").status).toBe(0);
+  expect(readFileSync(join(live, "switches"), "utf8")).toBe("switch\nswitch\n");
+  expect(run("repair", "confirm").status).toBe(0);
+});
+
+it("服务器的生效覆盖编排与发布编排不符时保留现有服务及恢复点", () => {
+  const { live, run } = releaseFixture();
+  writeFileSync(join(live, "override-drift"), "自定义服务");
+  expect(run("first").status).toBe(1);
+  expect(existsSync(join(live, "switches"))).toBe(false);
+  expect(existsSync(join(live, "backups"))).toBe(false);
+  rmSync(join(live, "override-drift"));
+  expect(run("retry").status).toBe(0);
+  writeFileSync(join(live, "override-drift"), "新增覆盖");
+  expect(run("retry", "confirm").status).toBe(1);
+  expect(readFileSync(join(live, "DEPLOYED_REVISION"), "utf8")).toBe("previous");
 });
 
 it("公网验收成功后，按份数轮转完整的发布前备份和配套配置", () => {

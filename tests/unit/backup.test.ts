@@ -4,6 +4,8 @@ import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { getTableName } from "drizzle-orm";
+import * as schema from "../../src/db/schema";
 
 let dir: string;
 beforeEach(() => {
@@ -58,6 +60,35 @@ it("空库归档虽可完整解码，缺少商城表时仍保留旧备份", () =
   expect(run("backup", ["--once"], { BACKUP_KEEP: "1" }).status).toBe(1);
   expect(JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).message).toBe("备份缺少商城业务表");
   expect(readdirSync(dir).filter(name => name.endsWith(".dump"))).toEqual([original]);
+});
+
+it("日常归档逐表核对所有商城表，周恢复演练同时核对每张表的行数", () => {
+  stub("date", 'case "$1" in +%u) echo 1;; *) exec /bin/date "$@";; esac');
+  stub("psql", 'cat >/dev/null; printf "%s\\n" "$@" > "$BACKUP_DIR/psql-args"; echo 20261130-120000_000000 > snapshot-time; echo archive > archive; touch dump-complete');
+  stub("pg_restore", 'printf "%s\\n" "$*" >> "$BACKUP_DIR/restore-args"');
+  expect(run("backup", ["--once"], { FORCE_DRILL: "0" }).status).toBe(0);
+  const counts = readFileSync(join(dir, "psql-args"), "utf8");
+  const restore = readFileSync(join(dir, "restore-args"), "utf8").split("\n");
+  const tables = Object.values(schema).map(getTableName).sort();
+  const selected = restore.find(line => line.includes("-n public "))!;
+  expect(Array.from(selected.matchAll(/-t (\w+)/g), match => match[1]).sort()).toEqual(tables);
+  expect(Array.from(counts.matchAll(/count\(\*\) FROM public\.(\w+)/g), match => match[1]).sort()).toEqual(tables);
+  expect(restore.some(line => line.includes("-n drizzle -t __drizzle_migrations "))).toBe(true);
+});
+
+it("周日按计划演练，单次运行可显式选择日常归档", () => {
+  stub("date", 'case "$1" in +%u) echo 7;; *) exec /bin/date "$@";; esac');
+  stub("pg_dump", 'for file do :; done; echo archive > "$file"; echo 1 > counts');
+  stub("psql", 'case " $* " in *" -c "*) echo 1;; *) cat >/dev/null; echo 20261129-120000_000000 > snapshot-time; pg_dump -Fc -f archive && touch dump-complete;; esac');
+  for (const tool of ["createdb", "dropdb", "pg_restore"]) stub(tool, "exit 0");
+  stub("sleep", 'test "$1" = 86400 && exit 17; exit 18');
+  function status() { return JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).message; }
+  expect(run("backup", ["--once"], { FORCE_DRILL: "" }).status).toBe(0);
+  expect(status()).toContain("恢复演练通过");
+  expect(run("backup", [], { FORCE_DRILL: "0" }).status).toBe(17);
+  expect(status()).toContain("恢复演练通过");
+  expect(run("backup", ["--once"], { FORCE_DRILL: "0" }).status).toBe(0);
+  expect(status()).not.toContain("恢复演练");
 });
 
 it("未配置异地备份时单次同步立即报告失败", () => {

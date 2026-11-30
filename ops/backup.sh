@@ -18,7 +18,12 @@ status() {
     mv "$work/status" status.json
 }
 
-counts_sql='SELECT (SELECT count(*) FROM public.orders), (SELECT count(*) FROM public.cards), (SELECT count(*) FROM public.deliveries), (SELECT count(*) FROM public.order_items), (SELECT count(*) FROM public.payments), (SELECT count(*) FROM public.skus), (SELECT count(*) FROM public.buyers), (SELECT count(*) FROM public.support_cases), (SELECT count(*) FROM public.support_events), (SELECT count(*) FROM public.app_config), (SELECT count(*) FROM drizzle.__drizzle_migrations)'
+public_tables='admin_sessions admins app_config audit_logs buyer_challenges buyer_sessions buyers card_batches cards categories
+deliveries notifications notify_logs order_items order_owners orders payments products skus support_cases support_events telegram_cooldowns'
+counts_sql='SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations)'
+for table in $public_tables; do
+  counts_sql="$counts_sql, (SELECT count(*) FROM public.$table)"
+done
 
 dump_snapshot() (
   cd "$work" || exit 1
@@ -61,7 +66,9 @@ run_once() (
   work=$(mktemp -d ".liteshop.XXXXXX") || exit 1
   trap 'rm -rf "$work"' EXIT
   drill=0
-  if [ "$(date +%u)" = 7 ] || [ "${FORCE_DRILL:-0}" = 1 ]; then drill=1; fi
+  if [ "${FORCE_DRILL:-}" = 1 ] || { [ "${1:-}" != 0 ] && [ "$(date +%u)" = 7 ]; }; then
+    drill=1
+  fi
   dump_snapshot || { status fail "快照备份失败"; exit 1; }
   ts=$(cat "$work/snapshot-time") || exit 1
   file="liteshop-$ts.${work##*.}.dump"
@@ -73,9 +80,10 @@ run_once() (
     result="${result}，恢复演练通过"
   else
     pg_restore --file=/dev/null "$work/archive" || { status fail "备份文件损坏"; exit 1; }
-    # 确认归档包含恢复演练核对的商城表后再参与轮转。
-    pg_restore --list --strict-names -n public -n drizzle -t orders -t cards -t deliveries -t order_items \
-      -t payments -t skus -t buyers -t support_cases -t support_events -t app_config -t __drizzle_migrations "$work/archive" >/dev/null || {
+    set --
+    for table in $public_tables; do set -- "$@" -t "$table"; done
+    pg_restore --list --strict-names -n public "$@" "$work/archive" >/dev/null &&
+      pg_restore --list --strict-names -n drizzle -t __drizzle_migrations "$work/archive" >/dev/null || {
       status fail "备份缺少商城业务表"; exit 1;
     }
   fi
@@ -99,7 +107,8 @@ run_once() (
 )
 
 if [ "${1:-}" = "--once" ]; then
-  run_once
+  # 单次运行可显式选 0 跳过演练，常驻调度仍在周日做完整恢复。
+  run_once "${FORCE_DRILL:-}"
   exit $?
 fi
 while true; do

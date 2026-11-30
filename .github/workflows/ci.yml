@@ -83,16 +83,18 @@ jobs:
           remaining=$(docker exec "$PG_CONTAINER" psql -U postgres -d postgres -Atc \
             "SELECT count(*) FROM pg_database WHERE datname LIKE 'liteshop_restore_%'")
           test "$remaining" = 0
-          docker exec "$PG_CONTAINER" createdb -U postgres -T liteshop_test liteshop_backup_fixture
           original=$(docker exec "$PG_CONTAINER" sh -ec 'cd "$1"; sha256sum *.dump' sh "$directory")
-          for sql in 'TRUNCATE drizzle.__drizzle_migrations' 'DROP TABLE drizzle.__drizzle_migrations'; do
+          for sql in 'TRUNCATE drizzle.__drizzle_migrations' 'DROP TABLE drizzle.__drizzle_migrations' 'DROP TABLE order_owners'; do
+            docker exec "$PG_CONTAINER" createdb -U postgres -T liteshop_test liteshop_backup_fixture
             docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d liteshop_backup_fixture -c "$sql"
-            if docker exec -i -e BACKUP_KEEP=1 -e BACKUP_DIR="$directory" -e DB_HOST=127.0.0.1 \
-              -e DB_USER=postgres -e DB_NAME=liteshop_backup_fixture -e PGPASSWORD=liteshop-test \
-              "$PG_CONTAINER" sh -s -- --once < ops/backup.sh; then exit 1; fi
-            test "$(docker exec "$PG_CONTAINER" sh -ec 'cd "$1"; sha256sum *.dump' sh "$directory")" = "$original"
+            for drill in 0 1; do
+              if docker exec -i -e FORCE_DRILL="$drill" -e BACKUP_KEEP=1 -e BACKUP_DIR="$directory" -e DB_HOST=127.0.0.1 \
+                -e DB_USER=postgres -e DB_NAME=liteshop_backup_fixture -e PGPASSWORD=liteshop-test \
+                "$PG_CONTAINER" sh -s -- --once < ops/backup.sh; then exit 1; fi
+              test "$(docker exec "$PG_CONTAINER" sh -ec 'cd "$1"; sha256sum *.dump' sh "$directory")" = "$original"
+            done
+            docker exec "$PG_CONTAINER" dropdb -U postgres liteshop_backup_fixture
           done
-          docker exec "$PG_CONTAINER" dropdb -U postgres liteshop_backup_fixture
 
       - name: Offsite backup retention
         run: |

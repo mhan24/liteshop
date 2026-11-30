@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { json } from "node:stream/consumers";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { cards, deliveries, notifications, orderItems, orders, payments, skus } from "@/db/schema";
+import { appConfig, cards, deliveries, notifications, orderItems, orders, payments, skus } from "@/db/schema";
 import { createOrder, adminCloseOrder, handlePaymentWebhook, manualFulfill, resolveReconcilingAsNotCreated, sweepExpired } from "@/server/orders";
 import { listOperations } from "@/server/operations";
 import { queryOrder } from "@/server/order-query";
@@ -195,6 +195,37 @@ describe("SKU 结算与分行履约", () => {
       expect((await db.select().from(cards))[0]!.status).toBe("sold");
     } finally {
       await Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+    }
+  });
+
+  it("同一轮清扫中运营切换收款网关，尚未发出的撤销保留给运营核款", async () => {
+    const received: string[] = [];
+    const server = createServer(async (req, res) => {
+      const body = await json(req) as { order_id: string; trade_id: string };
+      received.push(body.order_id);
+      if (received.length === 4) {
+        // 独立 Web 进程保存了设置，无法清除当前 Worker 内存里的配置。
+        await db.update(appConfig).set({ data: sql`jsonb_set(${appConfig.data}, '{litepayApiBase}', '"http://127.0.0.1:1"')` });
+      }
+      res.end(JSON.stringify({ status_code: 200, message: "success", data: body }));
+    });
+    try {
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      for (let i = 0; i < 5; i++) await lipayTestHelpers.prepareLitepayOrder(`rotate-while-closing-${i}`, 1, 1);
+      const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+      await updateConfig({ litepayApiBase: origin });
+      await db.update(payments).set({ gatewayOrigin: origin });
+      await db.update(orders).set({ expiresAt: new Date(0) });
+
+      const result = await sweepExpired();
+      expect(received).toHaveLength(4);
+      expect(result.closedOrders.sort()).toEqual(received.sort());
+      expect(await db.$count(cards, eq(cards.status, "reserved"))).toBe(1);
+      const [held] = await db.select().from(orders).where(eq(orders.status, "reconciling"));
+      expect(held?.cancelRequestedAt).toBeNull();
+      expect((await listOperations("review", 1)).rows.map(row => row.orderNo)).toEqual([held!.orderNo]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 
