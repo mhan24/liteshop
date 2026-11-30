@@ -10,6 +10,7 @@ import { db } from "@/db";
 import { orders } from "@/db/schema";
 import { rateLimit, clientIpFromHeaders } from "@/lib/rate-limit";
 import { formatMoney } from "@/lib/money";
+import { textFormError } from "@/lib/form-data";
 import { checkoutKeyPattern } from "@/lib/checkout-request";
 import { env } from "@/lib/env";
 import {
@@ -86,9 +87,10 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
 }
 
 async function checkout(formData: FormData): Promise<CheckoutResult> {
-  const intents = formData.getAll("intent");
-  const intent = intents[0] ?? "create";
-  if (intents.length > 1 || (intent !== "create" && intent !== "recover"))
+  const formError = textFormError(formData);
+  if (formError) return rejectedCheckout(formError);
+  const intent = formData.get("intent") ?? "create";
+  if (intent !== "create" && intent !== "recover")
     return rejectedCheckout("结算操作无效，请刷新页面后重试。");
   const limited = rateLimit(`checkout:${await clientIp()}`, 10, 10 * 60_000);
   if (!limited.ok) {

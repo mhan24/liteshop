@@ -3,11 +3,15 @@
  * 用于任何会拼进 fetch() 或渲染为 <a href> 的外部 URL。
  */
 
+import { BlockList, isIP } from "node:net";
+
 const BLOCKED_HOSTS = new Set([
   "metadata.google.internal",
   "instance-data.ec2.internal",
-  "100.100.100.200",
 ]);
+const blockedAddresses = new BlockList();
+blockedAddresses.addAddress("100.100.100.200");
+blockedAddresses.addSubnet("169.254.0.0", 16);
 
 export function normalizeHttpUrl(raw: string | undefined | null): string | null {
   if (!raw) return null;
@@ -21,10 +25,11 @@ export function normalizeHttpUrl(raw: string | undefined | null): string | null 
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
   if (url.username || url.password) return null;
-  const host = url.hostname.toLowerCase();
-  if (BLOCKED_HOSTS.has(host)) return null;
-  // 云元数据地址（169.254.169.254 等）
-  if (/^169\.254\./.test(host)) return null;
+  const host = url.hostname;
+  if (BLOCKED_HOSTS.has(host.replace(/\.$/, ""))) return null;
+  const address = host.startsWith("[") ? host.slice(1, -1) : host;
+  const family = isIP(address);
+  if (family && blockedAddresses.check(address, family === 6 ? "ipv6" : "ipv4")) return null;
   return url.toString();
 }
 

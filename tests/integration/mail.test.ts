@@ -16,13 +16,14 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
     await payOrderWithMock(order.orderNo);
   }
   await db.update(deliveries).set({ emailAttempts: 4 });
-  let mode: "unavailable" | "greeting-only" | "auth-required" | "bad-sender" | "sender-outage" | "ready" = "unavailable";
+  let mode: "unavailable" | "greeting-only" | "deny-greeting" | "deny-hello" | "auth-required" | "bad-sender" | "sender-outage" | "ready" = "unavailable";
   let accepted = 0;
   let unconfirmed = 0;
   let connections = 0;
   const smtp = createServer(socket => {
     connections++;
     if (mode === "unavailable") { socket.end("421 Service temporarily unavailable\r\n"); return; }
+    if (mode === "deny-greeting") { socket.end("554 No SMTP service here\r\n"); return; }
     socket.write("220 localhost ready\r\n");
     if (mode === "greeting-only") { socket.resume(); return; }
     let data = false;
@@ -34,7 +35,8 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
         if (dropAfterData) { unconfirmed++; socket.destroy(); return; }
         accepted++;
         socket.write("250 queued\r\n");
-      } else if (mode === "auth-required" && line.startsWith("MAIL FROM:")) socket.write("530 5.7.0 Authentication required\r\n");
+      } else if (mode === "deny-hello" && /^(EHLO|HELO) /.test(line)) socket.write("550 Client not permitted\r\n");
+      else if (mode === "auth-required" && line.startsWith("MAIL FROM:")) socket.write("530 5.7.0 Authentication required\r\n");
       else if (mode === "bad-sender" && line.startsWith("MAIL FROM:")) socket.write("550 5.1.8 Bad sender's system address\r\n");
       else if (mode === "sender-outage" && line.startsWith("MAIL FROM:")) socket.write("451 4.3.0 Temporary mail system failure\r\n");
       else if (line.startsWith("RCPT TO:<gone@")) socket.write("550 No such mailbox\r\n");
@@ -71,6 +73,12 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
     expect(await flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
     expect(connections - beforeOutage).toBe(1);
     expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
+    for (mode of ["deny-greeting", "deny-hello"] as const) {
+      const before = connections;
+      expect(await flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
+      expect(connections - before).toBe(1);
+      expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
+    }
     mode = "ready";
     expect(await flushDeliveryEmails()).toEqual({ sent: 1, failed: 2 });
     expect(accepted).toBe(1);

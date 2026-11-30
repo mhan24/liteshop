@@ -298,6 +298,9 @@ describe("发卡恢复与支付尝试", () => {
     expect(late.handled).toBe(false);
     expect((await db.select().from(payments).where(eq(payments.id, first.id)))[0]!.status).toBe("late");
     expect((await orderRow(r.orderNo)).status).toBe("pending");
+    await payOrderWithMock(r.orderNo);
+    expect((await orderRow(r.orderNo)).status).toBe("completed");
+    expect(await db.$count(deliveries, eq(deliveries.orderId, order.id))).toBe(1);
   });
 
   it.each(["rejected", "unknown"] as const)("前一笔网关调用仍在途时继续支付不会创建新尝试：%s", async (kind) => {

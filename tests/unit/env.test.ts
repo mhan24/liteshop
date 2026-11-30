@@ -38,6 +38,15 @@ describe("环境变量校验", () => {
     }
   });
 
+  it("站点地址按主机名或 IP 匹配元数据地址，保留普通域名与本机网关", () => {
+    for (const host of ["metadata.google.internal.", "instance-data.ec2.internal.", "169.254.1.2", "[::ffff:169.254.1.2]", "[::ffff:100.100.100.200]"]) {
+      expect(() => parseEnv({ ...base, SITE_URL: `http://${host}` })).toThrow(/SITE_URL/);
+    }
+    for (const host of ["169.254.shop.example", "litepay", "[::1]"]) {
+      expect(parseEnv({ ...base, SITE_URL: `http://${host}` }).SITE_URL).toBe(`http://${host}`);
+    }
+  });
+
   it("ADMIN_PATH 规范化，且不能占用 /api、/_next", () => {
     expect(parseEnv({ ...base, ADMIN_PATH: "/secret/" }).ADMIN_PATH).toBe("/secret");
     expect(parseEnv(base).ADMIN_PATH).toBe("/admin");

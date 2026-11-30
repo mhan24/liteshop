@@ -109,9 +109,13 @@ export function toGatewayRuntime(cfg: LitepayConfig): GatewayRuntime {
   };
 }
 
-/** 网关是否可用（启用 + 地址 + 令牌齐备） */
+export function validLitepayCurrencies(value: string | null): boolean {
+  return Buffer.byteLength(value ?? "", "utf8") <= 64;
+}
+
+/** 按网关的字节限制检查已保存的配置，避免锁库存后才发现建单参数无效。 */
 export function isLitepayReady(cfg: LitepayConfig): boolean {
-  return cfg.enabled && cfg.apiBase !== null && cfg.token !== null;
+  return cfg.enabled && cfg.apiBase !== null && cfg.token !== null && validLitepayCurrencies(cfg.currencies);
 }
 
 interface CreateOrderResponse {

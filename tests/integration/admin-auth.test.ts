@@ -442,6 +442,25 @@ describe("管理员鉴权", () => {
     expect(isLitepayReady(await getLitepayConfig())).toBe(false);
   });
 
+  it("收银台币种按 64 字节校验，超限配置不会截断保存或用于新交易", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const config = await updateConfig({ litepayEnabled: true, litepayApiBase: "https://pay.example.test",
+      litepayTokenEnc: encryptSecret("test-token"), litepayCurrencies: "USDT" });
+    const form = new FormData();
+    for (const [key, value] of Object.entries({ csrf: owner.csrf, editVersion: configVersion(config, "litepay"),
+      litepayEnabled: "on", litepayApiBase: config.litepayApiBase })) form.set(key, value);
+    for (const value of ["A".repeat(65), "币".repeat(22)]) {
+      form.set("litepayCurrencies", value);
+      expect((await saveLitepayAction(null, form)).ok).toBe(false);
+      expect((await getLitepayConfig()).currencies).toBe("USDT");
+    }
+    form.set("litepayCurrencies", "A".repeat(64));
+    expect((await saveLitepayAction(null, form)).ok).toBe(true);
+    expect(isLitepayReady(await getLitepayConfig())).toBe(true);
+    await updateConfig({ litepayCurrencies: "币".repeat(22) });
+    expect(isLitepayReady(await getLitepayConfig())).toBe(false);
+  });
+
   it("两次保存同一版支付设置只接受一次，并且其他组的更新不妨碍保存", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     const version = configVersion(await getConfig(), "litepay");
@@ -819,6 +838,26 @@ describe("管理员鉴权", () => {
     expect((await saveSkuAction(null, form)).ok).toBe(true);
     const [row] = await db.select().from(skus).where(eq(skus.id, sku!.id));
     expect(row!.manualStock).toBe(6);
+  });
+
+  it("调整人工库存时保留未提交的交付字段，显式提交空值可以清除", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { productId } = await seedAutoProduct("manual-fields", 0);
+    const [sku] = await db.insert(skus).values({ productId, code: "manual-fields-service", name: "服务",
+      priceCents: 100, fulfillmentType: "manual", manualStock: 1, inputFields: ["服务账号"] }).returning();
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: owner.csrf, productId: String(productId), skuId: String(sku!.id), editVersion: "1",
+      code: sku!.code, skuName: sku!.name, skuStatus: "on", fulfillmentType: "manual", priceUsd: "1.00", stockDelta: "2",
+    })) form.set(key, value);
+    expect((await saveSkuAction(null, form)).ok).toBe(true);
+    const read = () => db.select({ fields: skus.inputFields, stock: skus.manualStock }).from(skus).where(eq(skus.id, sku!.id));
+    expect(await read()).toEqual([{ fields: ["服务账号"], stock: 3 }]);
+    form.set("editVersion", "2");
+    form.set("stockDelta", "0");
+    form.set("inputFields", "  ");
+    expect((await saveSkuAction(null, form)).ok).toBe(true);
+    expect(await read()).toEqual([{ fields: [], stock: 3 }]);
   });
 
   it("两个编辑页提交同一库存调整时只生效一次，实际售出数量仍按增量计算", async () => {

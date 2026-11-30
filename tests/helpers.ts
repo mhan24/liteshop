@@ -1,4 +1,4 @@
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db, pool } from "@/db";
 import { auditLogs, orders, payments } from "@/db/schema";
 import type { RecordOrderAudit } from "@/server/orders";
@@ -50,9 +50,9 @@ export async function seedAutoProduct(
 
 /** 取订单与其当前支付记录 */
 export async function orderWithPayment(orderNo: string) {
-  const orderRows = await db.select().from(orders).where(sql`${orders.orderNo} = ${orderNo}`).limit(1);
+  const orderRows = await db.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1);
   const order = orderRows[0]!;
-  const payRows = await db.select().from(payments).where(sql`${payments.orderId} = ${order.id}`);
+  const payRows = await db.select().from(payments).where(and(eq(payments.orderId, order.id), eq(payments.isCurrent, true)));
   return { order, payment: payRows[0]! };
 }
 

@@ -60,6 +60,23 @@ describe("游客下单（createOrder）", () => {
     expect((await db.select({ status: cards.status }).from(cards))).toEqual([{ status: "available" }]);
   });
 
+  it("收件邮箱、购物车或结算凭据不唯一时拒单，修正后只按确认的内容下单", async () => {
+    const { skuId } = await seedAutoProduct("ambiguous-cart", 2);
+    const items = (quantity: number) => JSON.stringify([{ skuId, unitPriceCents: 100, quantity }]);
+    const fields = { buyerId: "", email: "buyer@test.dev", items: items(1), checkoutKey: crypto.randomUUID() };
+    const form = new FormData();
+    for (const [key, value] of Object.entries(fields)) form.set(key, value);
+    for (const [key, extra] of [["email", "other@test.dev"], ["items", items(2)], ["checkoutKey", crypto.randomUUID()]] as const) {
+      form.append(key, extra);
+      expect(await checkoutAction(form)).toMatchObject({ ok: false, submissionRejected: true });
+      form.set(key, fields[key]);
+    }
+    expect(await db.$count(orders)).toBe(0);
+    expect(await db.$count(payments)).toBe(0);
+    expect(await db.$count(cards, eq(cards.status, "available"))).toBe(2);
+    expect(await checkoutAction(form)).toMatchObject({ ok: true, data: { totalDisplay: "$1.00" } });
+  });
+
   it("成功下单：锁定卡密、金额按服务端价格计算、返回一次性查单密码", async () => {
     const { skuId } = await seedAutoProduct("p1", 5, 990);
     const result = await createOrder({

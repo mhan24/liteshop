@@ -32,6 +32,7 @@ import {
   DEFAULT_TIMEOUT_SECONDS,
   MAX_TIMEOUT_SECONDS,
   MIN_TIMEOUT_SECONDS,
+  validLitepayCurrencies,
 } from "@/server/payments/litepay";
 import { configVersion, updateConfig, type AppConfig, type ConfigGroup } from "@/server/settings";
 
@@ -308,7 +309,10 @@ export async function saveSkuAction(_prev: AdminActionResult | null, form: FormD
             return { ok: false, message: "库存调整量须为整数，绝对值不超过 100 万" };
           }
           const [updated] = await tx.update(skus).set({
-            ...details, editVersion: sql`${skus.editVersion} + 1`, ...(details.fulfillmentType === "manual" ? { manualStock: sql`${skus.manualStock} + ${delta}` } : {}),
+            ...details,
+            inputFields: form.has("inputFields") ? details.inputFields : undefined,
+            editVersion: sql`${skus.editVersion} + 1`,
+            manualStock: details.fulfillmentType === "manual" ? sql`${skus.manualStock} + ${delta}` : undefined,
           }).where(and(eq(skus.id, id), eq(skus.productId, productId), eq(skus.editVersion, version),
             eq(skus.fulfillmentType, sku.fulfillmentType), sql`${skus.manualStock} + ${delta} >= 0`)).returning({id: skus.id});
           if (!updated) return { ok: false, message: "规格已变更或可售库存不足，请刷新后核对" };
@@ -462,10 +466,11 @@ export async function saveLitepayAction(
     const apiBaseRaw = String(formData.get("litepayApiBase") ?? "").trim();
     const submitted = String(formData.get("litepayToken") ?? "").trim();
     const timeoutSeconds = Number(formData.get("litepayTimeout") ?? DEFAULT_TIMEOUT_SECONDS);
-    const currencies = String(formData.get("litepayCurrencies") ?? "").trim().slice(0, 64);
+    const currencies = String(formData.get("litepayCurrencies") ?? "").trim();
     const reselect = String(formData.get("litepayReselect") ?? "") === "on";
 
     const apiBase = apiBaseRaw === "" ? "" : normalizeSiteOrigin(apiBaseRaw);
+    if (!validLitepayCurrencies(currencies)) return { ok: false, message: "收银台币种列表最多 64 个 UTF-8 字节，请缩短后保存。" };
     if (apiBase === null) return { ok: false, message: "网关地址请只填 http(s) 协议、域名与可选端口" };
     if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < MIN_TIMEOUT_SECONDS || timeoutSeconds > MAX_TIMEOUT_SECONDS) {
       return { ok: false, message: `订单有效期需为 ${MIN_TIMEOUT_SECONDS}–${MAX_TIMEOUT_SECONDS} 秒之间的整数` };
