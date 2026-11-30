@@ -3,11 +3,21 @@ import { sql } from "drizzle-orm";
 import { db, pool } from "@/db";
 import sitemap from "@/app/sitemap";
 import { categories, products, skus } from "@/db/schema";
-import { getCheckoutSkus, getProductBySlug, listAllProducts, listStoreProducts } from "@/server/catalog";
+import { getCategoryBySlug, getCheckoutSkus, getProductBySlug, listAllProducts, listStoreProducts } from "@/server/catalog";
 import HomePage from "@/app/(shop)/page";
 import { countCardReads, resetDb, seedAutoProduct } from "../helpers";
 
 beforeEach(resetDb);
+
+it("目录遇到无法存入数据库的搜索词或路径时返回无匹配结果", async () => {
+  await seedAutoProduct("visible", 1);
+  for (const input of ["复制\0内容", "\ud800"]) {
+    expect(await listStoreProducts({ q: input })).toEqual([]);
+    expect(await listStoreProducts({ categorySlug: input })).toEqual([]);
+    expect(await getCategoryBySlug(input)).toBeNull();
+    expect(await getProductBySlug(input)).toBeNull();
+  }
+});
 
 it("把商品名里的百分号、下划线与反斜杠当作普通搜索字符", async () => {
   const rows = await db.insert(products).values([

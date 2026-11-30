@@ -6,11 +6,15 @@ import { Pool } from "pg";
 if (!process.env.DATABASE_URL) throw new Error("缺少 DATABASE_URL");
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
 const client = await pool.connect();
+const checkOnly = process.argv.includes("--check");
 try {
+  if (checkOnly) await client.query("SET default_transaction_read_only = on");
   await client.query("SELECT pg_advisory_lock(hashtextextended('liteshop:migrate', 0))");
   const { rows: [tables] } = await client.query(
-    "SELECT to_regclass('drizzle.__drizzle_migrations') AS journal, EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') AS populated"
+    `SELECT current_schema() AS schema, to_regclass('drizzle.__drizzle_migrations') AS journal,
+            EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') AS populated`
   );
+  if (tables.schema !== "public") throw new Error("迁移与应用需要 public 作为默认 schema。请核对数据库连接的 search_path。");
   const applied = tables.journal ? (await client.query(
     "SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id"
   )).rows : [];
@@ -42,7 +46,7 @@ try {
     );
     if (missing.length) throw new Error(`迁移记录对应的业务表缺失，请核对数据库恢复状态：${missing.map(row => row.name).join("、")}`);
   }
-  if (process.argv.includes("--check")) {
+  if (checkOnly) {
     console.info("[migrate] 迁移历史兼容");
   } else {
     await migrate(drizzle(client), config);

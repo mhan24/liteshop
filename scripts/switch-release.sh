@@ -103,7 +103,7 @@ fi
 # 先用目标镜像读取自己的迁移清单；回退到不兼容的旧版时，原容器继续接单。
 printf 'services:\n  app:\n    image: "%s"\n' "$image" > "$stage/check-image.yml"
 docker compose --project-directory "$PWD" -f "$stage/docker-compose.yml" -f "$stage/check-image.yml" \
-  run --rm --no-deps --pull never -T -e PGOPTIONS=-cdefault_transaction_read_only=on \
+  run --rm --no-deps --pull never -T \
   --entrypoint node app --input-type=module - --check < "$stage/check-migrations.mjs"
 
 if [ -s .deploy-attempt ] && [ -n "$(head -n 1 .deploy-attempt)" ] &&

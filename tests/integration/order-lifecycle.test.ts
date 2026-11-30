@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { cards, deliveries, orders, payments } from "@/db/schema";
+import { db, pool } from "@/db";
+import { cards, deliveries, orderItems, orders, payments, skus } from "@/db/schema";
 import {
   cancelPendingOrder,
   createOrder,
@@ -13,7 +13,7 @@ import {
 import * as support from "@/server/support";
 import { guestOrder } from "@/server/buyers";
 import { queryOrder, readOrderView } from "@/server/order-query";
-import { listOperations } from "@/server/operations";
+import { listOperations, operationCounts } from "@/server/operations";
 import { deliverPaidLines } from "@/server/fulfillment";
 import { recordOrderAudit, payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
@@ -30,6 +30,28 @@ describe("订单查询与生命周期", () => {
     const order = (await db.select().from(orders).where(eq(orders.orderNo, r.orderNo)))[0]!;
     return { r, order };
   }
+
+  it("待办计数在同一条查询中统计明细、订单与工单，空库也返回零", async () => {
+    expect(await operationCounts()).toEqual({ manual: 0, review: 0, stock: 0, support: 0 });
+    const { productId, skuId } = await seedAutoProduct("dashboard", 1);
+    const [manual] = await db.insert(skus).values({ productId, name: "人工服务", code: "work", priceCents: 100,
+      fulfillmentType: "manual", manualStock: 2 }).returning({ id: skus.id });
+    const input = { email: "ops@test.dev", checkoutKey: crypto.randomUUID(), items: [
+      { skuId, unitPriceCents: 100, quantity: 1 }, { skuId: manual!.id, unitPriceCents: 100, quantity: 2 },
+    ] };
+    const receipt = await createOrder(input);
+    const [order] = await db.update(orders).set({ status: "paid" }).where(eq(orders.orderNo, receipt.orderNo)).returning();
+    await db.update(payments).set({ anomaly: "late" }).where(eq(payments.orderId, order!.id));
+    const lines = await db.select().from(orderItems).where(eq(orderItems.orderId, order!.id));
+    for (const line of lines) expect((await support.openSupportCase(order!.id, line.id, "进度", 0)).ok).toBe(true);
+    const reads = vi.spyOn(pool, "query");
+    try {
+      expect(await operationCounts()).toEqual({ manual: 1, review: 1, stock: 1, support: 2 });
+      expect(reads).toHaveBeenCalledTimes(1);
+    } finally {
+      reads.mockRestore();
+    }
+  });
 
   it("查询：三因子正确返回交付内容；任一因子错误返回 null", async () => {
     const { r } = await setupCompletedOrder("q1");

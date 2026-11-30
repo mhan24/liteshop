@@ -3,6 +3,7 @@ import { and, asc, eq, exists, inArray, ilike, or, sql, type SQL, type SQLWrappe
 import { cache } from "react";
 import { db } from "@/db";
 import { cards, categories, products, skus } from "@/db/schema";
+import { isPostgresText } from "@/lib/postgres-text";
 
 export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "priceCents" | "status" | "fulfillmentType" | "inputFields"> & { stock: number; editVersion?: number };
 
@@ -70,6 +71,7 @@ async function selectProducts(conditions: SQL[], includeUnlisted = false): Promi
 }
 
 export async function listStoreProducts(filter?: { categorySlug?: string; q?: string }): Promise<ProductView[]> {
+  if (!isPostgresText(filter?.categorySlug ?? "") || !isPostgresText(filter?.q ?? "")) return [];
   const conditions: SQL[] = [];
   if (filter?.categorySlug) conditions.push(eq(categories.slug, filter.categorySlug));
   if (filter?.q) {
@@ -85,12 +87,14 @@ export async function listCategories() {
   return db.select().from(categories).orderBy(asc(categories.sortOrder), asc(categories.id));
 }
 
-export async function getCategoryBySlug(slug: string) {
+export const getCategoryBySlug = cache(async (slug: string) => {
+  if (!isPostgresText(slug)) return null;
   const [category] = await db.select().from(categories).where(eq(categories.slug, slug)).limit(1);
   return category ?? null;
-}
+});
 
 export const getProductBySlug = cache(async (slug: string): Promise<ProductView | null> => {
+  if (!isPostgresText(slug)) return null;
   const [product] = await selectProducts([eq(products.slug, slug)]);
   return product ?? null;
 });

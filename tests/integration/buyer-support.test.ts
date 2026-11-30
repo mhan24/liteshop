@@ -3,7 +3,7 @@ import { hash } from "@node-rs/argon2";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { claimOrderAction, requestSupportAction } from "@/actions/buyer";
+import { accountAction, claimOrderAction, requestSupportAction } from "@/actions/buyer";
 import { checkoutAction } from "@/actions/shop";
 import { processWorkbenchAction } from "@/actions/workbench";
 import { buyerChallenges, buyers, buyerSessions, orderOwners } from "@/db/identity";
@@ -146,6 +146,16 @@ async function orderFixture() {
 }
 
 describe("买家身份和订单归属", () => {
+  it("损坏的账户密码记录返回普通登录失败，经邮箱重置后可重新登录", async () => {
+    await db.insert(buyers).values({ email, passwordHash: "incomplete" });
+    const form = new FormData();
+    for (const [name, value] of Object.entries({ email, password, purpose: "login" })) form.set(name, value);
+    expect(await accountAction(null, form)).toMatchObject({ ok: false, message: "邮箱或密码有误。" });
+    expect(await db.$count(buyerSessions)).toBe(0);
+    expect(await finishBuyerChallenge(email, "reset", await codeFor("reset"), password)).toBe(true);
+    expect(await authenticateBuyer(email, password)).toBeTruthy();
+  });
+
   it.each([
     ["claim", "reset"], ["claim", "logout"], ["support", "reset"], ["support", "logout"],
   ])("会员 %s 等待写入期间 %s，旧会话的操作回滚，重新登录可重试", async (kind, revoke) => {

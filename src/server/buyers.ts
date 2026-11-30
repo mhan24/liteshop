@@ -18,6 +18,10 @@ const sessionLifetime = 14 * 24 * 3600 * 1000;
 const hashOptions = { memoryCost: 19456, timeCost: 2, parallelism: 1 };
 let dummyPassword: Promise<string> | undefined;
 
+function dummyPasswordHash() {
+  return dummyPassword ??= hash(randomBytes(24).toString("hex"), hashOptions);
+}
+
 function challengeCode(email: string, purpose: Purpose, nonce: string) {
   return createHmac("sha256", env.AUTH_SECRET)
     .update(JSON.stringify(["buyer-code", email, purpose, nonce]))
@@ -93,9 +97,15 @@ function sessionDigest(token: string) {
 export async function authenticateBuyer(email: string, password: string) {
   if (password.length > 128) return null;
   const [buyer] = await db.select().from(buyers).where(eq(buyers.email, email));
-  const target =
-    buyer?.passwordHash ?? (await (dummyPassword ??= hash(randomBytes(24).toString("hex"), hashOptions)));
-  if (!(await verify(target, password)) || !buyer) return null;
+  const target = buyer?.passwordHash ?? await dummyPasswordHash();
+  try {
+    if (!(await verify(target, password)) || !buyer) return null;
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "InvalidArg")) throw error;
+    // 损坏的哈希解析时即失败，仍按一次普通密码验证的开销结束登录。
+    await verify(await dummyPasswordHash(), password);
+    return null;
+  }
   const token = randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + sessionLifetime);
   return db.transaction(async (tx) => {

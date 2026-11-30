@@ -1,4 +1,4 @@
-import { and, desc, eq, exists, inArray, isNull, or } from "drizzle-orm";
+import { and, count, desc, eq, exists, inArray, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import { cardBatches, cards, deliveries, orders, orderItems, payments, supportCases } from "@/db/schema";
 
@@ -15,13 +15,12 @@ const needsReview = or(eq(orders.status, "reconciling"), exists(db.select({ id: 
 const missingStock = and(eq(orders.status, "paid"), pendingLines("auto"));
 
 export async function operationCounts() {
-  const [manual, review, stock, support] = await Promise.all([
-    db.$count(orderItems, and(eq(orderItems.fulfillmentType, "manual"), eq(orderItems.fulfillmentStatus, "pending"),
-      exists(db.select({ id: orders.id }).from(orders).where(and(eq(orders.id, orderItems.orderId), eq(orders.status, "paid")))))),
-    db.$count(orders, needsReview), db.$count(orders, missingStock),
-    db.$count(supportCases, eq(supportCases.status, "open")),
-  ]);
-  return { manual, review, stock, support };
+  const [counts] = await db.select({
+    manual: count(), review: db.$count(orders, needsReview), stock: db.$count(orders, missingStock),
+    support: db.$count(supportCases, eq(supportCases.status, "open")),
+  }).from(orderItems).innerJoin(orders, eq(orders.id, orderItems.orderId))
+    .where(and(eq(orderItems.fulfillmentType, "manual"), eq(orderItems.fulfillmentStatus, "pending"), eq(orders.status, "paid")));
+  return counts!;
 }
 
 export async function listOperations(filter: string, page: number) {
@@ -48,18 +47,20 @@ export async function listOperations(filter: string, page: number) {
       .innerJoin(cardBatches, eq(cards.batchId, cardBatches.id))
       .where(and(eq(cards.status, "sold"), inArray(cards.reservedOrderId, ids)));
     const batchesByCard = new Map(soldCards.map((card) => [card.id, `#${card.batchId} ${card.label}`]));
+    const linesByOrder = Map.groupBy(lines, line => line.orderId);
+    const exceptionsByOrder = Map.groupBy(exceptions, payment => payment.orderId);
     return {
       more: rows.length > 30,
       rows: visible.map((order) => ({
         ...order,
-        lines: lines.filter((line) => line.orderId === order.id).map(({ receipt, ...line }) => ({
+        lines: (linesByOrder.get(order.id) ?? []).map(({ receipt, ...line }) => ({
           ...line,
           receipt: receipt && {
             content: receipt.content,
             batches: [...new Set(receipt.cardIds.map((id) => batchesByCard.get(id)).filter(Boolean))],
           },
         })),
-        exceptions: exceptions.filter((e) => e.orderId === order.id),
+        exceptions: exceptionsByOrder.get(order.id) ?? [],
       })),
     };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
