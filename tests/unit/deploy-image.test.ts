@@ -119,6 +119,55 @@ it("拒绝将构建或 Docker 导出发送到远程 daemon", () => {
   expect(readFileSync(join(dir, "docker.log"), "utf8").split("\n").filter(Boolean)).toHaveLength(2);
 });
 
+it.each(["ssh", "hatoba"])("%s 先完整接收发布脚本，再隔离子进程的标准输入", (transport) => {
+  const { dir, repo, env, stub, git } = imageFixture();
+  const live = join(dir, "shop's live dir");
+  mkdirSync(live);
+  writeFileSync(join(live, ".env"), "DOMAIN=shop.example.test\n");
+  writeFileSync(join(repo, ".deploy.env"), `REMOTE_DIR="$FIXTURE/shop's live dir"
+SITE_URL=https://shop.example.test
+SSH_HOST=fixture
+HATOBA_HOST=${transport === "hatoba" ? "fixture" : ""}
+`);
+  for (const folder of ["src/lib", "ops", "scripts/db"]) mkdirSync(join(repo, folder), { recursive: true });
+  copyFileSync(resolve("src/lib/http-url.ts"), join(repo, "src/lib/http-url.ts"));
+  const app = { image: "liteshop:latest", pull_policy: "never" };
+  writeFileSync(join(repo, "docker-compose.yml"), JSON.stringify({ services: { app, worker: app } }));
+  for (const file of ["Caddyfile", "ops/backup.sh", "scripts/db/migrate.mjs", "scripts/check-health.mjs"]) {
+    writeFileSync(join(repo, file), "");
+  }
+  git("add", "docker-compose.yml", "Caddyfile", "ops", "scripts/db/migrate.mjs");
+  git("commit", "-qm", "release fixture");
+  writeFileSync(join(repo, "scripts/build-image.sh"), '#!/bin/sh\necho archive > "$2"\n');
+  writeFileSync(join(repo, "scripts/switch-release.sh"), `# switch probe
+set -eu
+echo started >> "$1/started"
+cat >> "$1/stdin"
+# ${"x".repeat(16_384)}
+echo "\${6-switch}" >> "$1/completed"
+`);
+  stub("docker", 'if [ "$1" = --host ]; then cat; fi');
+  stub(transport, `if [ "$1" = cp ]; then cp "$4" "\${5#*:}"; exit; fi
+    for command do :; done
+    cat > "$FIXTURE/wire"
+    if [ "$TRUNCATE" = 1 ] && grep -q '^# switch probe' "$FIXTURE/wire"; then
+      head -c 8192 "$FIXTURE/wire" | sh -c "$command"
+    else
+      cat "$FIXTURE/wire" | sh -c "$command"
+    fi`);
+  const run = (truncate: boolean) => spawnSync("bash", ["scripts/deploy.sh", "HEAD"], {
+    cwd: repo, env: { ...env, TRUNCATE: truncate ? "1" : "0" }, encoding: "utf8",
+  });
+  const interrupted = run(true);
+  expect(interrupted.status).not.toBe(0);
+  expect(interrupted.stderr).toContain("远程脚本校验失败");
+  expect(existsSync(join(live, "started"))).toBe(false);
+  const complete = run(false);
+  expect(complete.status, complete.stderr).toBe(0);
+  expect(readFileSync(join(live, "stdin"), "utf8")).toBe("");
+  expect(readFileSync(join(live, "completed"), "utf8")).toBe("switch\nconfirm\n");
+});
+
 it("部署前在本地核对目标提交的所有服务，旧构建配置在读取部署凭证前即被拒绝", () => {
   const { repo, env, stub, git } = imageFixture();
   // Compose 已解析的 JSON 也是合法的 Compose 输入，替身只负责将其读出。

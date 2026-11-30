@@ -66,23 +66,36 @@ else
   run_remote() { ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" "$@"; }
 fi
 
-# 在 SSH 和 Hatoba 下都通过 stdin 传脚本。路径作为参数独立引用，保留原始值。
+sha256_stdin() {
+  if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
+}
+
+# 完整接收并校验后再执行，避免 Compose 等子进程从标准输入读走剩余脚本。
 remote_script() {
-  local command="sh -s --" arg
+  local script="$local_stage/remote.sh" digest command arg quoted_apostrophe="'\"'\"'"
+  cat > "$script" || return 1
+  digest=$(sha256_stdin < "$script") || return 1
+  command="set -- '${digest%% *}'"
   for arg do
-    arg=$(printf '%s' "$arg" | sed "s~'~'\"'\"'~g")
-    command+=" '$arg'"
+    command+=" '${arg//\'/$quoted_apostrophe}'"
   done
-  run_remote "$command"
+  command+='
+set -eu
+script=$(mktemp)
+cleanup_script() { rm -f "$script"; }
+trap cleanup_script EXIT
+trap "exit 1" HUP INT TERM
+cat > "$script"
+digest=$(sha256sum < "$script")
+[ "${digest%% *}" = "$1" ] || { echo "远程脚本校验失败" >&2; exit 1; }
+shift
+sh "$script" "$@" </dev/null'
+  run_remote "$command" < "$script"
 }
 
 echo "▶ 准备本机镜像 liteshop:$SHA"
 scripts/build-image.sh "$SHA" "$local_stage/image.tar.gz"
-if command -v sha256sum >/dev/null; then
-  digest=$(sha256sum < "$local_stage/image.tar.gz")
-else
-  digest=$(shasum -a 256 < "$local_stage/image.tar.gz")
-fi
+digest=$(sha256_stdin < "$local_stage/image.tar.gz")
 ARCHIVE_SHA=${digest%% *}
 
 # ---- 2. 服务器前置检查 ----
