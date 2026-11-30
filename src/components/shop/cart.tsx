@@ -30,7 +30,7 @@ const listeners = new Set<() => void>();
 
 type CartLine = Pick<CartItem, "skuId" | "cartLineId">;
 type PurchasedLine = CartLine & Pick<CartItem, "quantity">;
-type NewItem = Omit<CartItem, "quantity" | "cartLineId" | "appliedReceipts">;
+type NewItem = Omit<CartItem, "quantity" | "cartLineId" | "appliedReceipts"> & { stock: number };
 
 function isCartItem(value: unknown): value is CartItem {
   if (!value || typeof value !== "object") return false;
@@ -129,11 +129,14 @@ const CartContext = createContext<CartContextValue | null>(null);
 export function CartProvider({ children }: { children: React.ReactNode }) {
   const items = useSyncExternalStore(subscribe, read, getServerSnapshot);
 
-  const add = useCallback((item: NewItem, quantity: number) => {
-    quantity = Math.min(99, Math.max(1, Math.trunc(quantity) || 1));
+  const add = useCallback(({ stock, ...item }: NewItem, quantity: number) => {
+    const limit = Math.min(99, stock);
+    quantity = Math.min(limit, Math.max(1, Math.trunc(quantity) || 1));
     return updateCart((items) => {
-      if (items.some((i) => i.skuId === item.skuId))
-        return items.map((i) => i.skuId === item.skuId ? { ...i, ...item, quantity: Math.min(99, i.quantity + quantity) } : i);
+      const existing = items.find((i) => i.skuId === item.skuId);
+      if ((existing?.quantity ?? 0) >= limit) return items;
+      if (existing)
+        return items.map((i) => i === existing ? { ...i, ...item, quantity: Math.min(limit, i.quantity + quantity) } : i);
       const cartLineId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
       return [...items, { ...item, cartLineId, quantity }];
     });

@@ -28,6 +28,9 @@ function releaseFixture() {
       "image inspect --format {{index "*" liteshop:previous") test -f previous-image && echo "previous $(cat previous-image)";;
       "image inspect --format {{index "*" ghcr.io/mhan24/liteshop:previous") cat legacy-tag;;
       "image inspect --format {{.Id}} liteshop:latest") cat latest-image;;
+      "compose --project-directory "*"--entrypoint node app -e "*)
+        while [ "$1" != "-e" ]; do shift; done
+        exec node "$@";;
       "compose --project-directory "*"--entrypoint node app --input-type=module - --check")
         cat >/dev/null; [ "$INCOMPATIBLE" != yes ] || exit 45;;
       "compose exec -T db sh "*) echo archive;;
@@ -66,10 +69,11 @@ function releaseFixture() {
   const envHash = createHash("sha256").update("test-only").digest("hex");
   const run = (name: string, mode: "switch" | "confirm" | "incompatible" | "fail-up" = "switch", keep = "2") => spawnSync("sh", [
     "scripts/switch-release.sh", live, stage(name, "new"),
-    createHash("sha256").update(name === "repacked" ? "repacked" : "valid").digest("hex"), "current", envHash, mode === "confirm" ? mode : "switch",
+    createHash("sha256").update(name === "repacked" ? "repacked" : "valid").digest("hex"), "current", envHash, "https://shop.example.test", mode === "confirm" ? mode : "switch",
   ], { env: {
     ...process.env, PATH: bin + ":" + process.env.PATH, TEST_KEEP: keep,
     PLATFORM: name === "mismatch" ? "linux/amd64" : "linux/arm64",
+    SITE_URL: name === "wrong-origin" ? "https://shop.example.test:444" : "https://SHOP.example.test/",
     FAIL_UP: mode === "fail-up" ? "yes" : "no", INCOMPATIBLE: mode === "incompatible" ? "yes" : "no",
   } });
   return { dir, live, run };
@@ -78,10 +82,18 @@ function releaseFixture() {
 it("切换入口在加锁前拒绝未知、空或多余的操作参数", () => {
   const { live } = releaseFixture();
   for (const args of [["confrim"], [""], ["confirm", "extra"]]) {
-    const result = spawnSync("sh", ["scripts/switch-release.sh", live, "unused", "digest", "revision", "fingerprint", ...args]);
+    const result = spawnSync("sh", ["scripts/switch-release.sh", live, "unused", "digest", "revision", "fingerprint", "https://shop.example.test", ...args]);
     expect(result.status).toBe(2);
     expect(existsSync(join(live, ".deploy.lock"))).toBe(false);
   }
+});
+
+it("服务器应用的站点地址与发布地址不一致时在备份和切换前停止", () => {
+  const { live, run } = releaseFixture();
+  const result = run("wrong-origin");
+  expect(result.status).toBe(1);
+  expect(result.stderr.toString()).toContain("应用 SITE_URL");
+  expect(existsSync(join(live, "backups"))).toBe(false);
 });
 
 it("数据库比目标镜像新时，在替换服务前拒绝发布", () => {

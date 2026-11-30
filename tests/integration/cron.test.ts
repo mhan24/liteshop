@@ -143,6 +143,19 @@ describe("维护任务鉴权", () => {
     expect(delivery).toMatchObject({ emailAttempts: 0, emailSentAt: null });
   });
 
+  it("首个邮箱持续收到 421 时下一轮先投递其他买家", async () => {
+    await seedDeliveryQueues();
+    smtpSend.mockReset().mockImplementation(async ({ to }) => {
+      if (to === "first@test.dev")
+        throw Object.assign(new Error("temporarily unavailable"), { responseCode: 421, command: "RCPT TO" });
+    });
+    expect(await mail.flushDeliveryEmails(1)).toEqual({ sent: 0, failed: 1 });
+    expect(await mail.flushDeliveryEmails(1)).toEqual({ sent: 1, failed: 0 });
+    const [first, second] = await db.select().from(deliveries).orderBy(deliveries.id);
+    expect(first).toMatchObject({ emailAttempts: 0, emailSentAt: null });
+    expect(second!.emailSentAt).toBeInstanceOf(Date);
+  });
+
   it("旧设置里的无效发件人不会消耗交付邮件，修正后补发", async () => {
     await seedDeliveryQueues();
     await updateConfig({ smtpFrom: "Shop<sender>" });

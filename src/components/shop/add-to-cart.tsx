@@ -9,14 +9,15 @@ import { formatMoney } from "@/lib/money";
 import type { SkuView } from "@/server/catalog";
 
 export function AddToCart({ slug, name, skus }: { slug: string; name: string; skus: SkuView[] }) {
-  const { add } = useCart();
+  const { add, items } = useCart();
   const firstSku = skus.find((sku) => sku.stock > 0) ?? skus[0];
   const [skuId, setSkuId] = useState(firstSku?.id);
   const [quantity, setQuantity] = useState(1);
   const [addedSkuId, setAddedSkuId] = useState<number>();
   const sku = skus.find((row) => row.id === skuId) ?? firstSku;
   if (!sku) return <p className="text-sm text-muted">暂无在售规格</p>;
-  const max = Math.min(sku.stock, 99);
+  const inCart = items.find(item => item.skuId === sku.id)?.quantity ?? 0;
+  const max = Math.max(0, Math.min(sku.stock, 99) - inCart);
 
   function selectSku(id: number) {
     setSkuId(id);
@@ -24,8 +25,8 @@ export function AddToCart({ slug, name, skus }: { slug: string; name: string; sk
     setAddedSkuId(undefined);
   }
   if (skuId !== sku.id) selectSku(sku.id);
-  else if (quantity > Math.max(1, max)) {
-    setQuantity(Math.max(1, max));
+  else if (max > 0 && quantity > max) {
+    setQuantity(max);
     setAddedSkuId(undefined);
   }
   return (
@@ -76,6 +77,7 @@ export function AddToCart({ slug, name, skus }: { slug: string; name: string; sk
         <p className="text-xs text-muted">
           {sku.fulfillmentType === "manual" ? "人工交付" : "自动发卡"} · 可售{" "}
           <span className="data">{sku.stock}</span> 件
+          {inCart > 0 && <> · 购物车已有 <span className="data">{inCart}</span> 件</>}
         </p>
       </div>
       <div className="flex items-center gap-3">
@@ -97,6 +99,7 @@ export function AddToCart({ slug, name, skus }: { slug: string; name: string; sk
             await add(
               {
                 skuId: sku.id,
+                stock: sku.stock,
                 skuName: sku.name,
                 inputFields: sku.inputFields,
                 fulfillmentType: sku.fulfillmentType,
@@ -109,7 +112,7 @@ export function AddToCart({ slug, name, skus }: { slug: string; name: string; sk
             setAddedSkuId(sku.id);
           }}
         >
-          {max === 0 ? "暂时缺货" : addedSkuId === sku.id ? "已加入购物车" : "加入购物车"}
+          {sku.stock === 0 ? "暂时缺货" : addedSkuId === sku.id ? "已加入购物车" : max === 0 ? "已达可购数量" : "加入购物车"}
         </Button>
       </div>
       <Link

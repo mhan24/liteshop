@@ -63,6 +63,18 @@ export async function checkManualQueue(page, admin) {
     await support.getByText("已核对交付记录", { exact: true }).waitFor();
     const messages = await pool.query("SELECT message FROM support_events WHERE case_id=$1 ORDER BY id", [ticket.id]);
     assert.deepEqual(messages.rows.map(row => row.message), ["请先核对新记录", "已核对交付记录"]);
+    await pool.query(`WITH recent AS (UPDATE orders SET created_at=clock_timestamp() WHERE order_no=$1 RETURNING id)
+      INSERT INTO payments (order_id, channel, provider_ref, amount_cents, anomaly)
+      SELECT id,'litepay',$1,100,'late' FROM recent`, [prefix + "51"]);
+    await page.goto(admin + "/orders?queue=review");
+    const orderRow = page.locator(".desk-order").filter({ hasText: prefix + "51" });
+    await orderRow.getByLabel("处理记录").fill("已核实该笔迟到款");
+    await orderRow.getByRole("button", { name: "登记核款结果" }).click();
+    await orderRow.waitFor({ state: "detached" });
+    await page.goto(admin + "/orders");
+    await orderRow.locator("summary").first().click();
+    await orderRow.getByText(process.env.ADMIN_USER + " · 已核实该笔迟到款").waitFor();
+    assert.match(await orderRow.locator("time").last().innerText(), /北京时间/);
   } finally {
     try {
       await pool.query("DELETE FROM orders WHERE order_no LIKE $1", [prefix + "%"]);
@@ -294,7 +306,7 @@ export async function checkBuyerFlows(browser, base) {
     const closedNo = orderNo + "-closed";
     await pool.query(`WITH closed AS (
       INSERT INTO orders (order_no, email, checkout_key_hash, checkout_fingerprint, query_password_hash, status, total_cents)
-      VALUES ($1, $2, $1, $1, $3, 'closed', 100) RETURNING id
+      VALUES ($1, $2, $1, $1, $3, 'pending', 100) RETURNING id
     ) INSERT INTO order_items (order_id, product_name, sku_name, sku_code, fulfillment_type, unit_price_cents, quantity, line_total_cents)
       SELECT id, '未付款商品', '卡密', 'browser', 'auto', 100, 1, 100 FROM closed`, [closedNo, email, await hash(password)]);
     await page.goto(base + "/orders/query");
@@ -302,6 +314,16 @@ export async function checkBuyerFlows(browser, base) {
     await emailField.fill(email);
     await passwordField.fill(password);
     await page.getByRole("button", { name: "查询", exact: true }).click();
+    const statusLink = page.getByRole("link", { name: "查看付款状态或取消订单" });
+    await statusLink.click();
+    await page.getByText("遇到支付问题或取消订单").waitFor();
+    assert.equal(new URL(page.url()).pathname, "/pay/" + closedNo);
+    await pool.query(`INSERT INTO order_owners (order_id, buyer_id)
+      SELECT o.id, b.id FROM orders o JOIN buyers b ON b.email=o.email WHERE o.order_no=$1`, [closedNo]);
+    await page.goto(base + "/account/orders/" + closedNo);
+    assert.equal(await statusLink.getAttribute("href"), "/pay/" + closedNo);
+    await pool.query("UPDATE orders SET status='closed' WHERE order_no=$1", [closedNo]);
+    await page.reload();
     await page.getByText("已关闭", { exact: true }).waitFor();
     assert.ok((await page.getByText("自动发卡 · 已取消", { exact: true }).count()) > 0);
   } finally {

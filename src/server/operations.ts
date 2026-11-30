@@ -1,6 +1,6 @@
-import { and, count, desc, eq, exists, inArray, isNull, or } from "drizzle-orm";
+import { and, count, desc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { cardBatches, cards, deliveries, orders, orderItems, payments, supportCases } from "@/db/schema";
+import { auditLogs, cardBatches, cards, deliveries, orders, orderItems, payments, supportCases } from "@/db/schema";
 
 function pendingLines(type: "manual" | "auto") {
   return exists(db.select({ id: orderItems.id }).from(orderItems).where(and(
@@ -43,6 +43,12 @@ export async function listOperations(filter: string, page: number) {
     const exceptions = await tx.select({
       id: payments.id, orderId: payments.orderId, providerRef: payments.providerRef, reviewedAt: payments.reviewedAt,
     }).from(payments).where(and(inArray(payments.orderId, ids), eq(payments.anomaly, "late")));
+    const reviewed = exceptions.filter(payment => payment.reviewedAt).map(payment => `#${payment.id}`);
+    const reference = sql<string>`split_part(${auditLogs.detail}, ' ', 1)`;
+    const records = reviewed.length ? await tx.select({
+      reference, actor: auditLogs.actor, note: sql<string>`substr(${auditLogs.detail}, strpos(${auditLogs.detail}, ' ') + 1)`,
+    }).from(auditLogs).where(and(eq(auditLogs.action, "payment.review"), inArray(reference, reviewed))).orderBy(auditLogs.id) : [];
+    const reviewByRef = new Map(records.map(record => [record.reference, record]));
     const deliveredOrderIds = [...new Set(lines.filter(line => line.receipt?.cardIds.length).map(line => line.orderId))];
     const soldCards = deliveredOrderIds.length ? await tx.select({ id: cards.id, batchId: cardBatches.id, label: cardBatches.label }).from(cards)
       .innerJoin(cardBatches, eq(cards.batchId, cardBatches.id))
@@ -61,7 +67,9 @@ export async function listOperations(filter: string, page: number) {
             batches: [...new Set(receipt.cardIds.map((id) => batchesByCard.get(id)).filter(Boolean))],
           },
         })),
-        exceptions: exceptionsByOrder.get(order.id) ?? [],
+        exceptions: (exceptionsByOrder.get(order.id) ?? []).map(payment => ({
+          ...payment, review: reviewByRef.get(`#${payment.id}`),
+        })),
       })),
     };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });

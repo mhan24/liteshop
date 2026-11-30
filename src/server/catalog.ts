@@ -6,19 +6,16 @@ import { cards, categories, products, skus } from "@/db/schema";
 import { normalizeHttpUrl } from "@/lib/http-url";
 import { isPostgresText } from "@/lib/postgres-text";
 
-export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "priceCents" | "status" | "fulfillmentType" | "inputFields"> & { stock: number };
+export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "priceCents" | "fulfillmentType" | "inputFields"> & { stock: number };
 
 export interface ProductView {
   id: number;
-  editVersion: number;
   slug: string;
   name: string;
   description: string;
   priceCents: number;
-  status: "on" | "off";
   imageUrl: string | null;
   seoDescription: string | null;
-  categoryId: number | null;
   categorySlug: string | null;
   categoryName: string | null;
   stock: number;
@@ -45,8 +42,14 @@ async function selectProducts(conditions: SQL[]): Promise<ProductView[]> {
   // 全目录按规格汇总一次；有条件时按匹配规格查库存，详情无需扫描整张卡密表。
   const fullCatalog = conditions.length === 0;
   const query = db
-    .select({ product: products, category: { name: categories.name, slug: categories.slug },
-      sku: skus, stock: skuStock(fullCatalog ? cardStock.count : availableCards) })
+    .select({
+      product: { id: products.id, name: products.name, slug: products.slug, description: products.description,
+        imageUrl: products.imageUrl, seoDescription: products.seoDescription },
+      category: { name: categories.name, slug: categories.slug },
+      sku: { id: skus.id, code: skus.code, name: skus.name, priceCents: skus.priceCents,
+        fulfillmentType: skus.fulfillmentType, inputFields: skus.inputFields },
+      stock: skuStock(fullCatalog ? cardStock.count : availableCards),
+    })
     .from(products)
     .leftJoin(categories, eq(categories.id, products.categoryId))
     .innerJoin(skus, eq(skus.productId, products.id));
@@ -64,8 +67,7 @@ async function selectProducts(conditions: SQL[]): Promise<ProductView[]> {
       };
       grouped.set(product.id, view);
     }
-    view.skus.push({ id: sku.id, code: sku.code, name: sku.name, priceCents: sku.priceCents,
-      status: sku.status, fulfillmentType: sku.fulfillmentType, inputFields: sku.inputFields, stock });
+    view.skus.push({ ...sku, stock });
     view.stock += stock;
     view.priceCents = view.skus.length === 1 ? sku.priceCents : Math.min(view.priceCents, sku.priceCents);
   }

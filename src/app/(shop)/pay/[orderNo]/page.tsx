@@ -5,7 +5,7 @@ import { getOrderWithItems } from "@/server/orders";
 import { formatMoney } from "@/lib/money";
 import { Badge } from "@/components/ui/input";
 import { CounterHeader, CounterPage } from "@/components/shop/counter";
-import { OrderTime } from "@/components/shop/order-time";
+import { OrderTime } from "@/components/ui/order-time";
 import { PayStatusActions } from "@/components/shop/pay-status";
 
 export const metadata: Metadata = {

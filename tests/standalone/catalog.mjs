@@ -53,6 +53,7 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     assert.equal(await quantity.inputValue(), "2", "库存减少后，加购数量应与新的上限一致");
     await add.click();
     await page.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "已加入购物车", exact: true }).isDisabled(), true);
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("liteshop_cart_v3"))[0].quantity), 2);
     await pool.query("UPDATE skus SET status='off' WHERE code=$1", [extraCode]);
     await page.evaluate(() => window.next.router.refresh());
@@ -60,6 +61,10 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     assert.ok(await page.getByRole("radio").isChecked(), "原规格下架后应选中仍在售的规格");
     assert.equal(await quantity.inputValue(), "1");
     await page.goto(base + "/cart");
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.getByRole("button", { name: "清空购物车" }).click();
+    assert.equal(await page.getByRole("spinbutton").inputValue(), "2", "取消清空应保留购物车");
+    page.once("dialog", dialog => dialog.accept());
     await page.getByRole("button", { name: "清空购物车" }).click();
     await page.getByRole("heading", { name: "购物车为空" }).waitFor();
     await page.goto(productUrl);
@@ -143,6 +148,7 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     const key = await page.evaluate((slot) => sessionStorage.getItem(slot), slot);
     assert.match(key, /^[a-f0-9-]{36}$/);
     await page.goto(base + "/cart");
+    page.once("dialog", dialog => dialog.accept());
     await page.getByRole("button", { name: "清空购物车" }).click();
     await pool.query("UPDATE skus SET input_fields='[]', manual_stock=2 WHERE code=$1", [sku]);
     await page.getByRole("link", { name: "取回上次订单回执" }).click({ timeout: 5000 });
@@ -171,6 +177,7 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     const afterRotation = originalPassword === "23456789" ? "34567892" : "23456789";
     await pool.query("UPDATE orders SET query_password_hash=$1 WHERE order_no=$2", [await hashQueryPassword(afterRotation), originalNo]);
     await page.goto(base + "/cart");
+    page.once("dialog", dialog => dialog.accept());
     await page.getByRole("button", { name: "清空购物车" }).click();
     await page.getByRole("heading", { name: "购物车为空" }).waitFor();
     await page.evaluate(([slot, key]) => sessionStorage.setItem(slot, key), [slot, key]);
@@ -205,6 +212,7 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     try {
       await Promise.all([submit.click(), accepted.promise]);
       await shopping.goto(base + "/cart");
+      shopping.once("dialog", dialog => dialog.accept());
       await shopping.getByRole("button", { name: "清空购物车" }).click();
       await shopping.getByRole("heading", { name: "购物车为空" }).waitFor();
       await shopping.goto(productUrl);

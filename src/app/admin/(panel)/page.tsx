@@ -1,3 +1,4 @@
+import { OrderTime } from "@/components/ui/order-time";
 import { DeskHeading } from "@/components/admin/desk-heading";
 import Link from "next/link";
 import { env } from "@/lib/env";
@@ -81,7 +82,7 @@ export default async function AdminDashboard() {
                         {order.orderNo}
                       </th>
                       <td>{order.email}</td>
-                      <td className="data">{order.createdAt.toLocaleString("zh-CN")}</td>
+                      <td className="data"><OrderTime value={order.createdAt} /></td>
                       <td className="data text-right">{formatMoney(order.totalCents)}</td>
                       <td>
                         <Badge

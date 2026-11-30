@@ -26,6 +26,8 @@ public_tables='admin_sessions admins app_config audit_logs buyer_challenges buye
 deliveries notifications notify_logs order_items order_owners orders payments products skus support_cases support_events telegram_cooldowns'
 counts_sql='SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations)'
 required_tables='drizzle.__drizzle_migrations'
+# 当前版本按迁移顺序拼接 hash:created_at 后的摘要，由迁移清单回归测试核对。
+journal_sha=b2c7128b56ae0fb6d9d0026f54369064e4dc0ab39ff5cb35281914eed2275322
 for table in $public_tables; do
   counts_sql="$counts_sql, (SELECT count(*) FROM public.$table)"
   required_tables="$required_tables public.$table"
@@ -33,12 +35,12 @@ done
 
 dump_snapshot() (
   cd "$work" || exit 1
-  # 启动迁移器依赖非空的迁移记录。在 pg_dump 的同一快照中检查，演练时再统计行数。
-  psql -XqAt -v ON_ERROR_STOP=1 -v drill="$drill" -v counts_sql="$counts_sql" -v required_tables="$required_tables" <<'SQL' || exit 1
+  psql -XqAt -v ON_ERROR_STOP=1 -v drill="$drill" -v counts_sql="$counts_sql" -v required_tables="$required_tables" -v journal_sha="$journal_sha" <<'SQL' || exit 1
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT pg_export_snapshot() AS snapshot \gset
 \setenv LITESHOP_SNAPSHOT :snapshot
-SELECT EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations) AND NOT EXISTS (
+SELECT COALESCE((SELECT encode(sha256(convert_to(string_agg(concat(hash, ':', created_at), ',' ORDER BY id), 'UTF8')), 'hex')
+  FROM drizzle.__drizzle_migrations) = :'journal_sha', false) AND NOT EXISTS (
   SELECT FROM unnest(string_to_array(:'required_tables', ' ')) AS expected(name)
   WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid = to_regclass(name) AND relkind IN ('r', 'p'))
 ) AS valid_schema \gset
@@ -53,7 +55,7 @@ SELECT to_char(transaction_timestamp(), 'YYYYMMDD-HH24MISS_US');
 \endif
 \! pg_dump --snapshot="$LITESHOP_SNAPSHOT" -Fc -f archive && touch dump-complete
 \else
-\warn 迁移记录为空或所需对象不是数据表，本次备份已中止
+\warn 迁移记录与当前版本不符或所需对象不是数据表，本次备份已中止
 \endif
 COMMIT;
 SQL
@@ -75,8 +77,20 @@ run_once() (
   work=$(mktemp -d ".liteshop.XXXXXX") || exit 1
   trap 'rm -rf "$work"' EXIT
   drill=0
-  if [ "${FORCE_DRILL:-}" = 1 ] || { [ "${1:-}" != 0 ] && [ "$(date +%u)" = 7 ]; }; then
-    drill=1
+  if [ "${1:-}" != 0 ]; then
+    now=$(date +%s) || exit 1
+    weekday=$(date +%u) || exit 1
+    due=$((now + (7 - weekday) * 86400))
+    if [ -f .next-restore ]; then
+      due=$(cat .next-restore) || exit 1
+      case "$due" in ''|*[!0-9]*) due=0;; esac
+    fi
+    if [ "${FORCE_DRILL:-}" = 1 ] || [ "$weekday" = 7 ] || [ "$now" -ge "$due" ]; then
+      drill=1
+      due=0
+    fi
+    # 恢复成功前保留到期状态，跨过周日或容器重启也会接着演练。
+    printf '%s\n' "$due" > "$work/due" && mv "$work/due" .next-restore || exit 1
   fi
   dump_snapshot || { status fail "快照备份失败"; exit 1; }
   ts=$(cat "$work/snapshot-time") || exit 1
@@ -112,6 +126,9 @@ run_once() (
     rm -f "./$1" || exit 1
     shift
   done
+  if [ "$drill" = 1 ]; then
+    printf '%s\n' "$((now + (7 - weekday % 7) * 86400))" > "$work/due" && mv "$work/due" .next-restore || exit 1
+  fi
   status ok "$result"
 )
 

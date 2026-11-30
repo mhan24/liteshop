@@ -1,3 +1,4 @@
+import { OrderTime } from "@/components/ui/order-time";
 import { DeskHeading } from "@/components/admin/desk-heading";
 import Link from "next/link";
 import { CARD_PAGE_SIZE, readCardInventory } from "@/server/inventory";
@@ -133,7 +134,7 @@ export default async function AdminCardsPage({ searchParams }: {
         <div className="desk-scroll" role="region" aria-label="最近导入的批次" tabIndex={0}><table className="data-table">
           <thead><tr><th scope="col">批次</th><th scope="col">规格</th><th scope="col">导入时间</th><th scope="col" className="text-right">可售</th><th scope="col" className="text-right">已锁定</th><th scope="col" className="text-right">已售</th></tr></thead>
           <tbody>{batches.map((b) => <tr key={b.id}>
-            <td>{b.label} <span className="data text-faint">#{b.id}</span></td><td>{nameOf.get(b.skuId)}</td><td className="data">{b.createdAt.toLocaleString("zh-CN")}</td>
+            <td>{b.label} <span className="data text-faint">#{b.id}</span></td><td>{nameOf.get(b.skuId)}</td><td className="data"><OrderTime value={b.createdAt} /></td>
             <td className="data text-right">{b.available}</td><td className="data text-right">{b.reserved}</td><td className="data text-right">{b.sold}</td>
           </tr>)}</tbody>
         </table></div>
@@ -150,7 +151,7 @@ export default async function AdminCardsPage({ searchParams }: {
                   <p className="data truncate text-xs text-fg">{c.content}</p>
                   <p className="text-xs text-muted">
                     {nameOf.get(c.skuId)} · {label} · {CARD_STATUS[c.status]}
-                    {c.soldAt ? ` · ${c.soldAt.toLocaleString("zh-CN")}` : ""}
+                    {c.soldAt && <> · <OrderTime value={c.soldAt} /></>}
                   </p>
                 </div>
                 {c.status === "available" ? (

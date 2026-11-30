@@ -2,11 +2,12 @@
 # 由 deploy.sh 通过标准输入发送到服务器。
 set -eu
 export LC_ALL=C
-mode=${6-switch}
+mode=${7-switch}
 case "$#:$mode" in
-  5:switch|6:switch|6:confirm) ;;
-  *) echo "用法：$0 <发布目录> <暂存目录> <镜像归档摘要> <提交> <配置指纹> [switch|confirm]" >&2; exit 2;;
+  6:switch|7:switch|7:confirm) ;;
+  *) echo "用法：$0 <发布目录> <暂存目录> <镜像归档摘要> <提交> <配置指纹> <站点地址> [switch|confirm]" >&2; exit 2;;
 esac
+case "$6" in http://*|https://*) ;; *) echo "站点地址无效" >&2; exit 2;; esac
 cd "$1"
 stage=$2 archive_sha=$3 sha=$4 env_before=$5
 image="liteshop:$sha"
@@ -29,7 +30,7 @@ fi
 identity=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{.Id}}' "$image")
 image_id=${identity##* }
 [ -n "$image_id" ] && [ "$identity" = "linux/arm64 $sha $image_id" ] || { echo "镜像的提交或平台不符" >&2; exit 1; }
-revision_config="$sha $image_id $env_before"
+revision_config="$sha $image_id $env_before $6"
 if [ -f .env.offsite ]; then
   offsite=$(sha256sum .env.offsite)
   revision_config="$revision_config ${offsite%% *}"
@@ -107,9 +108,17 @@ fi
 
 # 先用目标镜像读取自己的迁移清单；回退到不兼容的旧版时，原容器继续接单。
 printf 'services:\n  app:\n    image: "%s"\n' "$image" > "$stage/check-image.yml"
-docker compose --project-directory "$PWD" -f "$stage/docker-compose.yml" -f "$stage/check-image.yml" \
-  run --rm --no-deps --pull never -T \
-  --entrypoint node app --input-type=module - --check < "$stage/check-migrations.mjs"
+check_app() {
+  docker compose --project-directory "$PWD" -f "$stage/docker-compose.yml" -f "$stage/check-image.yml" \
+    run --rm --no-deps --pull never -T --entrypoint node app "$@"
+}
+check_app -e '
+  if (URL.parse(process.env.SITE_URL)?.href !== process.argv[1] + "/") {
+    console.error("应用 SITE_URL 与本次发布站点不一致");
+    process.exit(1);
+  }
+' -- "$6"
+check_app --input-type=module - --check < "$stage/check-migrations.mjs"
 
 if [ -s .deploy-attempt ] && [ -n "$(head -n 1 .deploy-attempt)" ] &&
    attempt_matches; then

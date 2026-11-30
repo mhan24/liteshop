@@ -8,7 +8,7 @@ vi.mock("react", async (original) => ({
   useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => CartItem[]) => getSnapshot(),
 }));
 
-const item = { skuId: 1, skuName: "月付", fulfillmentType: "auto" as const, inputFields: [], slug: "basic", name: "基础版", priceCents: 100 };
+const item = { skuId: 1, stock: 99, skuName: "月付", fulfillmentType: "auto" as const, inputFields: [], slug: "basic", name: "基础版", priceCents: 100 };
 
 async function cartFrom(storage: Pick<Storage, "setItem" | "getItem">, locks?: Pick<LockManager, "request">) {
   vi.stubGlobal("window", { localStorage: storage, navigator: { locks } });
@@ -61,6 +61,18 @@ describe("购物车", () => {
     expect(ticket).toMatchObject({ slot, isNew: true, key: expect.stringMatching(/^[0-9a-f-]{36}$/) });
     expect(values[slot]).toBe(ticket!.key);
     expect(await pendingCheckout(scope, "other@test.dev", true)).toEqual({ slot: otherSlot, key: existing, isNew: false });
+  });
+
+  it("同一规格多次加购在持锁读取当前数量后按可售库存封顶", async () => {
+    let raw: string | null = null;
+    const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } });
+    await getCart().add({ ...item, stock: 1 }, 1);
+    await getCart().add({ ...item, stock: 1 }, 1);
+    expect(getCart().count).toBe(1);
+    await getCart().add({ ...item, stock: 3 }, 8);
+    expect(getCart().count).toBe(3);
+    await getCart().add({ ...item, stock: 2 }, 1);
+    expect(getCart().count).toBe(3);
   });
 
   it("复制结算标签页后同一订单的回执只扣一次，另一笔订单仍独立扣车", async () => {

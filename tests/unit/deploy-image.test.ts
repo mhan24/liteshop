@@ -147,7 +147,8 @@ test -f "$2/ops/offsite.sh"
 echo started >> "$1/started"
 cat >> "$1/stdin"
 # ${"x".repeat(16_384)}
-echo "\${6-switch}" >> "$1/completed"
+test "$6" = "https://shop.example.test"
+echo "\${7-switch}" >> "$1/completed"
 `);
   stub("docker", `case "$*" in
     --host*) cat;;

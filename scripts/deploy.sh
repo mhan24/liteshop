@@ -141,10 +141,10 @@ fi
 
 # ---- 4. 备份与切换 ----
 echo "▶ 部署前备份并等待新版本健康"
-remote_script "$REMOTE_DIR" "$STAGE" "$ARCHIVE_SHA" "$SHA" "$ENV_BEFORE" < scripts/switch-release.sh
+remote_script "$REMOTE_DIR" "$STAGE" "$ARCHIVE_SHA" "$SHA" "$ENV_BEFORE" "$SITE_URL" < scripts/switch-release.sh
 
 # ---- 5. 外部验收和确认 ----
 echo "▶ 从部署端验证 $SITE_URL"
 NODE_USE_ENV_PROXY=1 node scripts/check-health.mjs "$SITE_URL/api/health" --retry
-remote_script "$REMOTE_DIR" "$STAGE" "$ARCHIVE_SHA" "$SHA" "$ENV_BEFORE" confirm < scripts/switch-release.sh
+remote_script "$REMOTE_DIR" "$STAGE" "$ARCHIVE_SHA" "$SHA" "$ENV_BEFORE" "$SITE_URL" confirm < scripts/switch-release.sh
 echo "✓ 部署完成：${SHA:0:12}"

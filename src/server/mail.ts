@@ -12,7 +12,7 @@ import { leaseAvailable, nextLease, readySince } from "./queue-lease";
 export interface SendResult {
   ok: boolean;
   error?: string;
-  channelUnavailable?: boolean;
+  retryLater?: "channel" | "recipient";
 }
 
 function createTransport(cfg: SmtpConfig) {
@@ -56,17 +56,19 @@ export async function sendMail(cfg: SmtpConfig, to: string, subject: string, tex
         code?: string; originalCode?: string; responseCode?: number; response?: string; command?: string;
       };
       if (code === "EAUTH" || (command === "MAIL FROM" && responseCode === 530))
-        return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据及连接设置", channelUnavailable: true };
+        return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据及连接设置", retryLater: "channel" };
       if (command === "MAIL FROM" && /^\d{3}[ -][45]\.1\.[78]\b/.test(response ?? ""))
-        return { ok: false, error: "SMTP 拒绝发件地址，请核对发件邮箱及其域名", channelUnavailable: true };
+        return { ok: false, error: "SMTP 拒绝发件地址，请核对发件邮箱及其域名", retryLater: "channel" };
       if (command === "MAIL FROM" && /^4\d\d[ -]4\.3\.[012]\b/.test(response ?? ""))
-        return { ok: false, error: "SMTP 发件服务暂时不可用，请稍后重试", channelUnavailable: true };
+        return { ok: false, error: "SMTP 发件服务暂时不可用，请稍后重试", retryLater: "channel" };
       // 发件服务器在问候阶段就拒绝连接，此时还没有提交任何收件地址。
       if ((code === "ECONNECTION" && command === "EHLO") ||
           (code === "EPROTOCOL" && (command === "HELO" || (command === "CONN" && err.message.startsWith("Invalid greeting.")))))
-        return { ok: false, error: "SMTP 服务器拒绝建立邮件会话，请核对邮件服务器和连接设置", channelUnavailable: true };
+        return { ok: false, error: "SMTP 服务器拒绝建立邮件会话，请核对邮件服务器和连接设置", retryLater: "channel" };
+      if (responseCode === 421 && (command === "RCPT TO" || command === "DATA"))
+        return { ok: false, error: "SMTP 暂时无法接收这封邮件，请稍后重试", retryLater: "recipient" };
       if (responseCode === 421 || code === "EDNS" || code === "ETLS" || isConnectionSetupError(originalCode))
-        return { ok: false, error: "无法连接 SMTP 服务，请检查邮件服务器和连接设置", channelUnavailable: true };
+        return { ok: false, error: "无法连接 SMTP 服务，请检查邮件服务器和连接设置", retryLater: "channel" };
     }
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -129,9 +131,10 @@ export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Pro
     const result = claim.content.trim()
       ? await sendDeliveryEmail(claim.orderNo, claim.email, claim.content, cfg, config.siteName || "liteshop")
       : { ok: false, error: "交付内容为空" };
-    if (result.channelUnavailable) {
-      // 同一通道的故障等下一轮再试，保留每个收件人的投递次数。
-      await db.update(deliveries).set({ emailLeaseUntil: row.leaseUntil, emailError: result.error }).where(owned);
+    if (result.retryLater) {
+      // 通道故障保留队首；针对当前收件人的 421 排到队尾。两者都保留重试次数。
+      const until = result.retryLater === "recipient" ? sql`statement_timestamp()` : row.leaseUntil;
+      await db.update(deliveries).set({ emailLeaseUntil: until, emailError: result.error }).where(owned);
       failed++;
       break;
     } else if (result.ok) {

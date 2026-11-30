@@ -19,7 +19,10 @@ export function CartList({ buyerId }: { buyerId?: number }) {
       <section className="counter-panel">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="counter-heading">选购明细</h2>
-          <Button type="button" variant="ghost" onClick={clear}>
+          <Button type="button" variant="danger" onClick={() => {
+            const confirmText = "清空购物车中的全部商品？";
+            if (window.confirm(confirmText)) void clear();
+          }}>
             清空购物车
           </Button>
         </div>

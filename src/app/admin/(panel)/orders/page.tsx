@@ -1,3 +1,4 @@
+import { OrderTime } from "@/components/ui/order-time";
 import { DeskHeading } from "@/components/admin/desk-heading";
 import Link from "next/link";
 import { env } from "@/lib/env";
@@ -66,9 +67,7 @@ export default async function AdminOrdersPage({
                     <strong className="data">{o.orderNo}</strong>
                     <span>{o.email}</span>
                   </span>
-                  <time className="data" dateTime={o.createdAt.toISOString()}>
-                    {o.createdAt.toLocaleString("zh-CN")}
-                  </time>
+                  <span className="data"><OrderTime value={o.createdAt} /></span>
                   <strong className="data desk-amount">{formatMoney(o.totalCents)}</strong>
                   <Badge tone={status.tone} live={o.status === "pending" || o.status === "paid"}>
                     {status.label}
@@ -159,6 +158,12 @@ export default async function AdminOrdersPage({
                         迟到款 · <span className="data break-all">{payment.providerRef}</span> ·{" "}
                         {payment.reviewedAt ? "已核对" : "待核款"}
                       </p>
+                      {payment.reviewedAt && (
+                        <div className="space-y-1 text-sm">
+                          <p className="data text-muted"><OrderTime value={payment.reviewedAt} /></p>
+                          {payment.review && <p className="whitespace-pre-wrap break-all">{payment.review.actor} · {payment.review.note}</p>}
+                        </div>
+                      )}
                       {!payment.reviewedAt && (
                         <AdminForm
                           action={reviewLatePayment}

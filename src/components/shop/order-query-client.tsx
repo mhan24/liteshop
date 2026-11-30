@@ -5,7 +5,7 @@ import { queryOrderAction, type ActionResult, type QuerySuccess } from "@/action
 import { TurnstileWidget } from "./turnstile-widget";
 import Link from "next/link";
 import { CounterHeader } from "./counter";
-import { OrderTime } from "./order-time";
+import { OrderTime } from "@/components/ui/order-time";
 import { BuyerForm } from "./buyer-form";
 import { requestSupportAction } from "@/actions/buyer";
 import { Button } from "@/components/ui/button";
@@ -272,14 +272,12 @@ export function QueryResult({
           </li>
         ))}
       </ul>
-      {order.status === "pending" && order.paymentUrl ? (
-        <a
-          href={order.paymentUrl}
-          className="inline-flex h-10 w-full items-center justify-center rounded-sm bg-accent text-sm font-medium text-accent-fg transition-colors hover:bg-accent-hover active:scale-[0.98]"
-        >
-          继续付款
-        </a>
-      ) : null}
+      {order.status === "pending" && (
+        <div className="space-y-2">
+          {order.paymentUrl && <a href={order.paymentUrl} className="counter-primary w-full">继续付款</a>}
+          <Link href={`/pay/${encodeURIComponent(order.orderNo)}`} className="underline">查看付款状态或取消订单</Link>
+        </div>
+      )}
 
       {order.status === "closed" ? (
         <p className="rounded-sm border border-line bg-surface-2 px-4 py-3 text-xs leading-5 text-muted">

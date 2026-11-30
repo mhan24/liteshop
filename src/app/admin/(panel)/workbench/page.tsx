@@ -1,3 +1,4 @@
+import { OrderTime } from "@/components/ui/order-time";
 import { DeskHeading } from "@/components/admin/desk-heading";
 import Link from "next/link";
 import { AdminForm } from "@/components/admin/admin-form";
@@ -152,7 +153,7 @@ export default async function WorkbenchPage({
                 <div className="space-y-1 border-t border-line pt-2 text-sm" key={e.id}>
                   <p className="text-muted">
                     {supportActionLabels[e.action]} · {e.actor} ·{" "}
-                    <span className="data">{e.createdAt.toLocaleString("zh-CN")}</span>
+                    <span className="data"><OrderTime value={e.createdAt} /></span>
                   </p>
                   {e.refundCents !== null && (
                     <p className="data break-all">

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { getTableName } from "drizzle-orm";
+import { readMigrationFiles } from "drizzle-orm/migrator";
+import { createHash } from "node:crypto";
 import * as schema from "../../src/db/schema";
 
 let dir: string;
@@ -34,6 +36,22 @@ it.each(["backup", "offsite"])("%s 拒绝误拼或多余的参数且不会启动
     expect(result.stderr).toContain("[--once]");
     expect(readdirSync(dir)).not.toContain("invoked");
   }
+});
+
+it("备份使用与当前应用相同的完整迁移历史", () => {
+  const history = readMigrationFiles({ migrationsFolder: "drizzle" }).map(row => row.hash + ":" + row.folderMillis).join(",");
+  const digest = createHash("sha256").update(history).digest("hex");
+  expect(readFileSync("ops/backup.sh", "utf8")).toContain("journal_sha=" + digest);
+});
+
+it("周日恢复失败，跨到周一重试仍需恢复演练", () => {
+  stub("pg_dump", 'for file do :; done; echo archive > "$file"');
+  stub("pg_restore", 'case "$1" in -d) echo drill >> "$BACKUP_DIR/drills"; exit 1;; esac');
+  stub("createdb", "exit 0");
+  stub("dropdb", "exit 0");
+  stub("date", 'case "$1" in +%u) echo "$DAY";; *) exec /bin/date "$@";; esac');
+  for (const DAY of ["7", "1"]) expect(run("backup", ["--once"], { DAY }).status).toBe(1);
+  expect(readFileSync(join(dir, "drills"), "utf8")).toBe("drill\ndrill\n");
 });
 
 it("恢复失败保留旧备份、清理临时库并报告失败", () => {
