@@ -5,6 +5,18 @@ import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 
+it("健康探针要求 HTTP(S) 地址和明确的重试参数", async () => {
+  const calls = [
+    ["data:application/json,%7B%22ok%22%3Atrue%7D"],
+    ["http://127.0.0.1:1/health", "--rety"],
+    ["http://127.0.0.1:1/health", "--retry", "extra"],
+  ];
+  for (const args of calls) {
+    await expect(promisify(execFile)(process.execPath, ["scripts/check-health.mjs", ...args]))
+      .rejects.toMatchObject({ code: 2, stderr: expect.stringContaining("[--retry]") });
+  }
+});
+
 it("部署健康检查仅接受 HTTP 200 并明确报告 ok 的应用", async () => {
   const requests: Record<string, number> = {};
   const server = createServer((req, res) => {

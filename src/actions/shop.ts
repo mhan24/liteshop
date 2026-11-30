@@ -85,6 +85,10 @@ export async function checkoutAction(formData: FormData): Promise<CheckoutResult
 }
 
 async function checkout(formData: FormData): Promise<CheckoutResult> {
+  const intents = formData.getAll("intent");
+  const intent = intents[0] ?? "create";
+  if (intents.length > 1 || (intent !== "create" && intent !== "recover"))
+    return rejectedCheckout("结算操作无效，请刷新页面后重试。");
   const limited = rateLimit(`checkout:${await clientIp()}`, 10, 10 * 60_000);
   if (!limited.ok) {
     return rejectedCheckout(`操作过于频繁，请 ${limited.retryAfterSeconds} 秒后重试`);
@@ -99,7 +103,7 @@ async function checkout(formData: FormData): Promise<CheckoutResult> {
   if (humanError) return rejectedCheckout(humanError);
 
   try {
-    if (formData.get("intent") === "recover") {
+    if (intent === "recover") {
       if (!checkoutSchema.shape.email.safeParse(email).success || !checkoutSchema.shape.checkoutKey.safeParse(checkoutKey).success)
         return { ok: false, message: "请填写原下单邮箱，并在提交订单的标签页取回回执。" };
       const result = await recoverCheckout(checkoutKey, email, buyer?.id);

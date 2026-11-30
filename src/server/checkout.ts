@@ -182,22 +182,23 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
 
   // Neither the request key nor a recoverable guest password is stored. Identical retries can recover a lost receipt.
   const queryPassword = receiptPassword(key, fingerprint);
-  const [gateway, siteUrl, config, queryPasswordHash] = await Promise.all([
-    getActiveGateway(), getSiteUrl(), getConfig(), hashQueryPassword(queryPassword),
+  const [gateway, siteUrl, config] = await Promise.all([
+    getActiveGateway(), getSiteUrl(), getConfig(),
   ]);
+  const queryPasswordHash = gateway ? await hashQueryPassword(queryPassword) : null;
 
   const place = () => db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${checkoutKeyHash}, 0))`);
     const concurrent = await existingOrder(tx);
     if (concurrent) return { order: concurrent, replay: true as const };
-    if (!gateway) throw new OrderError("NO_PAYMENT_CHANNEL", "收款通道暂不可用，请稍后再试或联系客服");
+    if (queryPasswordHash === null) throw new OrderError("NO_PAYMENT_CHANNEL", "收款通道暂不可用，请稍后再试或联系客服");
     const lines = await readLines(tx, items);
     const totalCents = lines.reduce((sum, line) => sum + line.lineTotalCents, 0);
     if (totalCents < 1 || totalCents > 99_999_999) throw new OrderError("INVALID_INPUT", "订单金额超出网关收款范围");
     const [order] = await tx.insert(orders).values({
       orderNo: generateOrderNo(), email, checkoutKeyHash, checkoutFingerprint: fingerprint, queryPasswordHash,
       totalCents, note: note || null,
-    }).returning();
+    }).returning({ id: orders.id, orderNo: orders.orderNo, totalCents: orders.totalCents });
     await tx.insert(orderItems).values(lines.map((line) => ({ ...line, orderId: order!.id })));
     if (memberId !== undefined) await assignOrderOwner(tx, order!.id, memberId);
     await reserveStock(tx, order!.id, lines);

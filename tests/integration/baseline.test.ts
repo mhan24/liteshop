@@ -8,6 +8,30 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 import { Pool } from "pg";
 import { expect, it } from "vitest";
 
+function readOnlyEnv() {
+  const url = new URL(process.env.DATABASE_URL!);
+  url.searchParams.set("options", "-c default_transaction_read_only=on");
+  return { ...process.env, DATABASE_URL: url.href };
+}
+
+it("预检与启动均识别商城连接的只读状态", async () => {
+  for (const args of [["--check"], []]) {
+    await expect(promisify(execFile)(process.execPath, ["scripts/db/migrate.mjs", ...args], { env: readOnlyEnv() }))
+      .rejects.toThrow("只读");
+  }
+});
+
+it("连接只读的实例时健康检查返回 503", async () => {
+  const probe = `(async () => {
+    const { GET } = require("./src/app/api/health/route.ts");
+    const res = await GET();
+    console.log(res.status, await res.text());
+    await require("./src/db").pool.end();
+  })()`;
+  const { stdout } = await promisify(execFile)(process.execPath, ["--import", "tsx", "-e", probe], { env: readOnlyEnv() });
+  expect(stdout.trim()).toBe('503 {"ok":false}');
+});
+
 it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () => {
   const name = "liteshop_baseline_" + randomBytes(5).toString("hex");
   const url = new URL(process.env.DATABASE_URL!);
@@ -69,11 +93,18 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
     } finally {
       await rm(fixture, { recursive: true, force: true });
     }
-    await test.query("ALTER TABLE public.payments RENAME TO payments_in_restore");
+    await test.query("ALTER TABLE public.order_owners RENAME TO temporarily_missing");
     for (const args of [["--check"], []]) {
-      await expect(migrate(undefined, ...args)).rejects.toThrow("public.payments");
+      await expect(migrate(undefined, ...args)).rejects.toThrow("public.order_owners");
     }
-    await test.query("ALTER TABLE public.payments_in_restore RENAME TO payments");
+    await test.query("ALTER TABLE public.temporarily_missing RENAME TO order_owners");
+    // 用实际迁移出的所有表核对预检清单，将来添加表也要纳入检查。
+    const tables = await test.query("SELECT 'public.' || tablename AS name FROM pg_tables WHERE schemaname = 'public' ORDER BY name");
+    await test.query("ALTER SCHEMA public RENAME TO restored_tables");
+    await test.query("CREATE SCHEMA public");
+    await expect(migrate(undefined, "--check")).rejects.toThrow(tables.rows.map(row => row.name).join("、"));
+    await test.query("ALTER SCHEMA public RENAME TO empty_fixture");
+    await test.query("ALTER SCHEMA restored_tables RENAME TO public");
     await expect(seed("")).rejects.toThrow("ADMIN_PASSWORD");
     await test.query("ALTER TABLE admins ADD CONSTRAINT reject_test_owner CHECK (username <> 'fixture-owner')");
     const refused = await seed("dev-only-password", "fixture-owner").then(() => "", (error: { stderr: string }) => error.stderr);

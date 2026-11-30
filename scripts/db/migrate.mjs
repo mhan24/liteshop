@@ -13,6 +13,8 @@ if (!process.env.DATABASE_URL) throw new Error("缺少 DATABASE_URL");
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
 const client = await pool.connect();
 try {
+  const { rows: [mode] } = await client.query("SHOW transaction_read_only");
+  if (mode.transaction_read_only === "on") throw new Error("商城数据库连接为只读，请核对主库地址和连接选项。");
   if (checkOnly) await client.query("SET default_transaction_read_only = on");
   await client.query("SELECT pg_advisory_lock(hashtextextended('liteshop:migrate', 0))");
   const { rows: [tables] } = await client.query(
@@ -42,12 +44,19 @@ try {
     }
   }
   if (applied.length) {
-    // 交易所需的这些表都从第一条迁移开始存在，旧镜像也能执行同一预检。
+    // 预检先检查库里已经应用的迁移。仅有 0000 的库仍可正常升级。
+    const tables = [
+      "admins", "app_config", "audit_logs", "buyer_challenges", "buyer_sessions", "buyers",
+      "card_batches", "cards", "categories", "deliveries", "notifications", "notify_logs",
+      "order_items", "order_owners", "orders", "payments", "products", "skus", "support_cases", "support_events",
+    ];
+    if (applied.length >= 2) tables.push("admin_sessions"); // 0001
+    if (applied.length >= 5) tables.push("telegram_cooldowns"); // 0004
     const { rows: missing } = await client.query(
-      `SELECT name FROM (VALUES ('public.orders'), ('public.order_items'), ('public.payments'),
-                               ('public.cards'), ('public.deliveries')) AS expected(name)
+      `SELECT name FROM unnest($1::text[]) AS expected(name)
        WHERE NOT EXISTS (SELECT FROM pg_class WHERE oid = to_regclass(name) AND relkind IN ('r', 'p'))
-       ORDER BY name`
+       ORDER BY name`,
+      [tables.map(name => "public." + name)],
     );
     if (missing.length) throw new Error(`迁移记录对应的业务表缺失，请核对数据库恢复状态：${missing.map(row => row.name).join("、")}`);
   }

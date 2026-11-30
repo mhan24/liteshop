@@ -42,6 +42,23 @@ describe("游客下单（createOrder）", () => {
     expect(await db.$count(orders)).toBe(0);
   });
 
+  it("结算操作拼错或重复时保留库存，且不会建立订单或支付交易", async () => {
+    const { skuId } = await seedAutoProduct("intent", 1);
+    const form = new FormData();
+    form.set("buyerId", "");
+    form.set("email", "intent@example.test");
+    form.set("checkoutKey", crypto.randomUUID());
+    form.set("items", JSON.stringify([{ skuId, quantity: 1, unitPriceCents: 100 }]));
+    for (const intents of [["recvoer"], [""], ["create", "recover"], ["recover", "create"]]) {
+      form.delete("intent");
+      for (const intent of intents) form.append("intent", intent);
+      expect(await checkoutAction(form)).toMatchObject({ ok: false, submissionRejected: true });
+    }
+    expect(await db.$count(orders)).toBe(0);
+    expect(await db.$count(payments)).toBe(0);
+    expect((await db.select({ status: cards.status }).from(cards))).toEqual([{ status: "available" }]);
+  });
+
   it("成功下单：锁定卡密、金额按服务端价格计算、返回一次性查单密码", async () => {
     const { skuId } = await seedAutoProduct("p1", 5, 990);
     const result = await createOrder({
@@ -90,6 +107,21 @@ describe("游客下单（createOrder）", () => {
     } finally {
       await db.execute(sql`ALTER TABLE temporarily_unavailable_orders RENAME TO orders`);
       log.mockRestore();
+    }
+  });
+
+  it("收款通道停用时拒单，且不计算查单密码哈希", async () => {
+    const { skuId } = await seedAutoProduct("gateway-off", 1);
+    const gateway = vi.spyOn(gateways, "getActiveGateway").mockResolvedValue(null);
+    const hash = vi.spyOn(queryPasswords, "hashQueryPassword");
+    try {
+      await expect(createOrder({ email: "new@example.test", checkoutKey: crypto.randomUUID(),
+        items: [{ skuId, quantity: 1, unitPriceCents: 100 }] })).rejects.toMatchObject({ code: "NO_PAYMENT_CHANNEL" });
+      expect(hash).not.toHaveBeenCalled();
+      expect(await db.$count(orders)).toBe(0);
+    } finally {
+      gateway.mockRestore();
+      hash.mockRestore();
     }
   });
 
