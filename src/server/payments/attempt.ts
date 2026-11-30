@@ -8,8 +8,8 @@ import { isUniqueViolation, type Tx } from "../db-tx";
 import { releaseStock } from "../inventory";
 import { assertTransition } from "../order-state";
 import { notifyReconciling } from "../notify";
-import { type ActiveGateway, getAdapter, getGatewayByType, webhookPath } from "./index";
-import { litepayCashierUrl } from "./litepay";
+import { type ActiveGateway, getAdapter, getCancellationGateway, webhookPath } from "./index";
+import { activePaymentUrl } from "../order-query";
 import type { CreateOutcome, GatewayType } from "./types";
 
 export async function markReconcilingInTx(tx: Tx, order: typeof orders.$inferSelect, reason: string): Promise<void> {
@@ -56,8 +56,8 @@ export async function startPaymentAttempt(input: {
     if (existing && !existing.providerRef)
       return { kind: "inactive" as const, status: order.status, message: "正在确认收银台结果，请稍后查看订单" };
     if (existing?.channel === "litepay") {
-      const paymentUrl = litepayCashierUrl(existing.paymentUrl, existing.providerRef, input.gateway?.runtime.apiBase);
-      if (existing.status === "pending" && paymentUrl && existing.expiresAt && existing.expiresAt.getTime() > Date.now()) {
+      const paymentUrl = activePaymentUrl(order, existing);
+      if (paymentUrl) {
         return { kind: "created" as const, payment: { paymentUrl, expiresAt: existing.expiresAt } };
       }
       return { kind: "inactive" as const, status: order.status, message: "付款链接暂不可用，请查看订单状态" };
@@ -69,12 +69,13 @@ export async function startPaymentAttempt(input: {
       .update(payments)
       .set({ isCurrent: false, status: "expired", updatedAt: new Date() })
       .where(and(eq(payments.orderId, input.orderId), eq(payments.isCurrent, true)))
-      .returning({ channel: payments.channel, providerRef: payments.providerRef });
+      .returning({ channel: payments.channel, origin: payments.gatewayOrigin, providerRef: payments.providerRef });
     const inserted = await tx
       .insert(payments)
       .values({
         orderId: input.orderId,
         channel: gateway.type,
+        gatewayOrigin: gateway.runtime.apiBase,
         callbackTokenEnc: gateway.type === "litepay" ? encryptSecret(gateway.runtime.token) : null,
         status: "pending",
         isCurrent: true,
@@ -88,7 +89,7 @@ export async function startPaymentAttempt(input: {
   const adapter = getAdapter(gateway.type);
   // 旧交易通知网关撤销（best-effort）；若买家仍向旧交易付款，回调会记为 late 人工核对
   for (const o of attempt.superseded) {
-    if (o.providerRef) cancelAtGateway(o.channel, o.providerRef, input.orderNo, "supersede");
+    if (o.providerRef) cancelAtGateway(o.channel, o.origin, o.providerRef, input.orderNo, "supersede");
   }
 
   let outcome: CreateOutcome;
@@ -142,7 +143,7 @@ export async function startPaymentAttempt(input: {
       });
       if (state.status !== "pending" || !state.current) {
         if (created.providerRef && (state.status === "closed" || !state.current)) {
-          cancelAtGateway(gateway.type, created.providerRef, input.orderNo, "closed-during-create");
+          cancelAtGateway(gateway.type, gateway.runtime.apiBase, created.providerRef, input.orderNo, "closed-during-create");
         }
         return { kind: "inactive", status: state.status, message: "订单状态已更新，请查看订单" };
       }
@@ -197,11 +198,13 @@ async function finishUnsuccessfulAttempt(orderNo: string, paymentId: number,
 }
 
 /** 通知网关撤销未到账交易（best-effort，不阻塞调用方） */
-function cancelAtGateway(channel: GatewayType, providerRef: string, orderNo: string, tag: string): void {
-  const adapter = getAdapter(channel);
-  void getGatewayByType(channel)
-    .then((gateway) => adapter.cancelPayment(gateway, providerRef, orderNo))
-    .then((r) => console.log(`[cancel:${tag}] ${channel} ok=${r.ok}`))
+function cancelAtGateway(channel: GatewayType, origin: string | null, providerRef: string, orderNo: string, tag: string): void {
+  void getCancellationGateway(channel, origin)
+    .then(async (gateway) => {
+      if (!gateway) return;
+      const receipt = await getAdapter(channel).cancelPayment(gateway, providerRef, orderNo);
+      console.log(`[cancel:${tag}] ${channel} ok=${receipt.ok}`);
+    })
     .catch((err) => console.warn(`[cancel:${tag}] ${channel} failed`, errorCategory(err)));
 }
 
@@ -241,35 +244,44 @@ export async function queueCancellation(tx: Tx, orderId: string) {
 export async function syncCancellation(orderNo: string, signal?: AbortSignal) {
   const [pending] = await db.select({
     order: { status: orders.status, cancelRequestedAt: orders.cancelRequestedAt },
-    payment: { id: payments.id, channel: payments.channel, status: payments.status, providerRef: payments.providerRef },
+    payment: { id: payments.id, channel: payments.channel, origin: payments.gatewayOrigin, status: payments.status, providerRef: payments.providerRef },
   }).from(orders)
     .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true)))
     .where(eq(orders.orderNo, orderNo));
   if (!pending || !pending.order.cancelRequestedAt || pending.order.status !== "reconciling") return pending?.order.status;
   // No attempt means no process obtained permission to contact the gateway before cancellation took the order lock.
   const payment = pending.payment;
-  let confirmed = true;
+  let outcome: "closed" | "retry" | "review" = "closed";
   let closedTrade: string | null = null;
   if (payment && payment.status !== "failed") {
     const adapter = getAdapter(payment.channel);
     try {
-      const gateway = await getGatewayByType(payment.channel);
+      const gateway = await getCancellationGateway(payment.channel, payment.origin);
       signal?.throwIfAborted();
-      const receipt = await adapter.cancelPayment(gateway, payment.providerRef, orderNo);
-      confirmed = receipt.ok;
-      if (receipt.ok) closedTrade = receipt.providerRef;
+      if (gateway) {
+        const receipt = await adapter.cancelPayment(gateway, payment.providerRef, orderNo);
+        outcome = receipt.ok ? "closed" : "retry";
+        if (receipt.ok) closedTrade = receipt.providerRef;
+      } else {
+        outcome = "review";
+      }
     } catch {
       signal?.throwIfAborted();
-      confirmed = false;
+      outcome = "retry";
     }
   }
   return db.transaction(async (tx) => {
     const order = await lockOrderByNo(tx, orderNo);
     if (!order?.cancelRequestedAt || order.status !== "reconciling") return order?.status;
-    if (confirmed && closedTrade && payment && payment.providerRef !== closedTrade) {
-      confirmed = await bindClosingTrade(tx, payment.id, closedTrade);
+    if (outcome === "review") {
+      await tx.update(orders).set({ cancelRequestedAt: null, updatedAt: new Date() }).where(eq(orders.id, order.id));
+      await notifyReconciling(tx, orderNo, order.totalCents, "原收款网关地址未知或已更改，请在原网关核对交易");
+      return order.status;
     }
-    if (confirmed) {
+    if (closedTrade && payment && payment.providerRef !== closedTrade && !await bindClosingTrade(tx, payment.id, closedTrade)) {
+      outcome = "retry";
+    }
+    if (outcome === "closed") {
       await closePendingInTx(tx, order);
       return "closed" as const;
     }
@@ -293,7 +305,7 @@ export async function requestClose(orderNo: string, actor?: string) {
   if (!accepted) return { ok: false, message: "当前状态不可直接关单，请核对订单" };
   const status = await syncCancellation(orderNo);
   return { ok: true, message: status === "closed" ? "订单已关闭，库存已退回" :
-    status === "reconciling" ? "已要求关单，等待网关确认，库存暂时保留" : "订单状态已更新，请核对付款记录" };
+    status === "reconciling" ? "关单结果待核实，库存暂时保留" : "订单状态已更新，请核对付款记录" };
 }
 
 export async function lockOrderByNo(tx: Tx, orderNo: string) {

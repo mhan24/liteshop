@@ -6,7 +6,7 @@ import { z } from "zod";
 import { isUniqueViolation } from "@/server/db-tx";
 import { db } from "@/db";
 import { categories, cards, cardBatches, orderItems, orders, products, skus } from "@/db/schema";
-import { adminFormError, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
+import { adminFormError, auditOwnerWrite, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
 import { toMinorUnits } from "@/lib/money";
 import { encryptSecret } from "@/lib/secret-box";
@@ -15,6 +15,7 @@ import {
   endAdminSession,
   changeAdminCredentials,
   loginAdmin,
+  type AdminSession,
 } from "@/server/admin-auth";
 import {
   adminCloseOrder,
@@ -29,7 +30,7 @@ import {
   MAX_TIMEOUT_SECONDS,
   MIN_TIMEOUT_SECONDS,
 } from "@/server/payments/litepay";
-import { updateConfig } from "@/server/settings";
+import { configVersion, updateConfig, type AppConfig, type ConfigGroup } from "@/server/settings";
 
 /** 管理后台 Server Actions（统一 useActionState 内联反馈，POST 直返，无 GET 重定向） */
 
@@ -61,12 +62,19 @@ export async function logoutAction(): Promise<void> {
 
 /* ===== 分类 ===== */
 
+function readEditVersion(form: FormData) {
+  const version = Number(form.get("editVersion"));
+  if (!Number.isSafeInteger(version) || version < 1 || version > 2_147_483_647)
+    throw new AdminInputError("请刷新商品页后再操作。");
+  return version;
+}
+
 const categorySchema = z.object({
   name: z.string().trim().min(1).max(50),
   slug: z
     .string()
     .trim()
-    .regex(/^[a-z0-9][a-z0-9-]{1,63}$/)
+    .regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
     .optional(),
   description: z.string().max(500).default(""),
   sortOrder: z.coerce.number().int().min(0).max(9999).default(0),
@@ -89,17 +97,18 @@ export async function saveCategoryAction(
       (parsed.data.name
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "")
-        .slice(0, 63) || `cat-${Date.now().toString(36)}`);
+        .replace(/^-+|-+$/g, "") || `cat-${crypto.randomUUID()}`);
     try {
       const error = await db.transaction(async (tx) => {
         const values = { ...parsed.data, slug };
         if (formData.has("id")) {
           const id = Number(formData.get("id"));
           if (!Number.isInteger(id) || id <= 0) return { ok: false, message: "分类无效" };
-          const [row] = await tx.update(categories).set({...values, updatedAt: new Date()})
-            .where(eq(categories.id, id)).returning({id: categories.id});
-          if (!row) return { ok: false, message: "分类不存在" };
+          const [row] = await tx.update(categories)
+            .set({ ...values, updatedAt: new Date(), editVersion: sql`${categories.editVersion} + 1` })
+            .where(and(eq(categories.id, id), eq(categories.editVersion, readEditVersion(formData))))
+            .returning({ id: categories.id });
+          if (!row) return { ok: false, message: "分类已变更或被删除，请刷新后核对。" };
         } else {
           await tx.insert(categories).values(values);
         }
@@ -124,8 +133,10 @@ export async function deleteCategoryAction(
     const id = Number(formData.get("id"));
     if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
     const error = await db.transaction(async (tx) => {
-      const [deleted] = await tx.delete(categories).where(eq(categories.id, id)).returning({ id: categories.id });
-      if (!deleted) return { ok: false, message: "分类不存在" };
+      const [deleted] = await tx.delete(categories)
+        .where(and(eq(categories.id, id), eq(categories.editVersion, readEditVersion(formData))))
+        .returning({ id: categories.id });
+      if (!deleted) return { ok: false, message: "分类已变更或被删除，请刷新后核对。" };
       await audit("category.delete", String(id), session.username, tx);
       return null;
     });
@@ -204,10 +215,10 @@ export async function updateProductAction(
       const error = await db.transaction(async (tx) => {
         const [updated] = await tx
           .update(products)
-          .set({ ...input, updatedAt: new Date() })
-          .where(eq(products.id, id))
+          .set({ ...input, updatedAt: new Date(), editVersion: sql`${products.editVersion} + 1` })
+          .where(and(eq(products.id, id), eq(products.editVersion, readEditVersion(formData))))
           .returning({ id: products.id });
-        if (!updated) return { ok: false, message: "商品不存在" };
+        if (!updated) return { ok: false, message: "商品已变更或被删除，请刷新后核对。" };
         await audit("product.update", input.slug, session.username, tx);
         return null;
       });
@@ -229,8 +240,9 @@ export async function deleteProductAction(
     const id = Number(formData.get("id"));
     if (!Number.isInteger(id)) return { ok: false, message: "参数错误" };
     const result = await db.transaction(async (tx) => {
-      const [product] = await tx.select({ id: products.id }).from(products).where(eq(products.id, id)).for("update");
-      if (!product) return "商品不存在";
+      const [product] = await tx.select({ id: products.id }).from(products)
+        .where(and(eq(products.id, id), eq(products.editVersion, readEditVersion(formData)))).for("update");
+      if (!product) return "商品已变更或被删除，请刷新后核对。";
       const [used] = await tx.select({ status: cards.status }).from(cards).innerJoin(skus, eq(cards.skuId, skus.id))
         .where(and(eq(skus.productId, id), inArray(cards.status, ["reserved", "sold"]))).limit(1);
       if (used) return used.status === "sold"
@@ -288,8 +300,7 @@ export async function saveSkuAction(_prev: AdminActionResult | null, form: FormD
       const error = await db.transaction(async (tx) => {
         if (form.has("skuId")) {
           const id = Number(form.get("skuId"));
-          const version = Number(form.get("editVersion"));
-          if (!Number.isSafeInteger(version) || version < 1) return { ok: false, message: "请刷新商品页后重新编辑规格" };
+          const version = readEditVersion(form);
           const delta = Number(form.get("stockDelta") || 0);
           if (!Number.isInteger(id) || !Number.isInteger(delta) || Math.abs(delta) > 1_000_000) {
             return { ok: false, message: "库存调整量须为整数，绝对值不超过 100 万" };
@@ -412,6 +423,15 @@ export async function retryDeliveryAction(
 
 /* ===== 支付网关（LitePay，单实例） ===== */
 
+function saveSettingsGroup(form: FormData, group: ConfigGroup, owner: AdminSession, detail: string,
+  patch: (current: AppConfig) => Partial<AppConfig>) {
+  return updateConfig((current) => {
+    if (form.get("editVersion") !== configVersion(current, group))
+      throw new AdminInputError("这组设置已更新，请刷新页面核对后再保存。");
+    return patch(current);
+  }, (tx) => auditOwnerWrite(tx, owner, `settings.${group}`, detail));
+}
+
 /** 凭据输入框语义：留空 = 保持原值；__CLEAR__ = 清除；其它 = 加密后替换 */
 function nextSecret(submitted: string, existing: string, requiredMessage?: string): string {
   const value = submitted === "__CLEAR__" ? "" : submitted === "" ? existing : encryptSecret(submitted);
@@ -445,14 +465,14 @@ export async function saveLitepayAction(
       return { ok: false, message: "启用网关前请填写网关地址与接口令牌（已保存的令牌留空即可沿用）" };
     }
 
-    await updateConfig((current) => ({
+    await saveSettingsGroup(formData, "litepay", session, `enabled=${enabled}`, (current) => ({
       litepayEnabled: enabled,
       litepayApiBase: apiBase,
       litepayTokenEnc: nextSecret(submitted, current.litepayTokenEnc, enabled ? "启用网关前请填写接口令牌" : undefined),
       litepayTimeoutSeconds: timeoutSeconds,
       litepayCurrencies: currencies,
       litepayReselect: reselect,
-    }), (tx) => audit("settings.litepay", `enabled=${enabled}`, session.username, tx));
+    }));
     revalidateStorefront();
     return {
       ok: true,
@@ -481,7 +501,8 @@ export async function saveSiteSettingsAction(
       return { ok: false, message: "低库存提醒阈值需为非负整数" };
     }
 
-    await updateConfig({ siteName, siteUrl, supportUrl, lowStockThreshold: threshold }, (tx) => audit("settings.site", siteName || "site", session.username, tx));
+    await saveSettingsGroup(formData, "site", session, siteName || "site",
+      () => ({ siteName, siteUrl, supportUrl, lowStockThreshold: threshold }));
     revalidateStorefront();
     return { ok: true, message: "站点设置已保存" };
   });
@@ -503,12 +524,12 @@ export async function saveTurnstileAction(
     if (enabled && siteKey === "") {
       return { ok: false, message: "启用人机验证需填写 Site Key 与 Secret Key" };
     }
-    await updateConfig((current) => ({
+    await saveSettingsGroup(formData, "turnstile", session, `enabled=${enabled} fallback=${fallback}`, (current) => ({
       turnstileEnabled: enabled,
       turnstileSiteKey: siteKey,
       turnstileSecretEnc: nextSecret(submitted, current.turnstileSecretEnc, enabled ? "启用人机验证需填写 Secret Key" : undefined),
       turnstileFallback: fallback,
-    }), (tx) => audit("settings.turnstile", `enabled=${enabled} fallback=${fallback}`, session.username, tx));
+    }));
     revalidateStorefront();
     return { ok: true, message: "人机验证设置已保存" };
   });
@@ -534,7 +555,7 @@ export async function saveSmtpAction(
         return { ok: false, message: "发件人邮箱格式无效" };
       }
     }
-    await updateConfig((current) => ({
+    await saveSettingsGroup(formData, "smtp", session, `enabled=${enabled}`, (current) => ({
       smtpEnabled: enabled,
       smtpHost: host,
       smtpPort: port,
@@ -542,7 +563,7 @@ export async function saveSmtpAction(
       smtpUser: user,
       smtpPassEnc: nextSecret(pass, current.smtpPassEnc),
       smtpFrom: from,
-    }), (tx) => audit("settings.smtp", `enabled=${enabled}`, session.username, tx));
+    }));
     revalidatePath("/admin/settings");
     return { ok: true, message: "邮件设置已保存" };
   });
@@ -562,11 +583,11 @@ export async function saveTelegramAction(
       return { ok: false, message: "Chat ID 应为数字（群组以 - 开头）或 @频道名" };
     }
     if (enabled && !chatId) return { ok: false, message: "启用通知需填写 Bot Token 与 Chat ID" };
-    await updateConfig((current) => ({
+    await saveSettingsGroup(formData, "telegram", session, `enabled=${enabled}`, (current) => ({
       telegramEnabled: enabled,
       telegramBotTokenEnc: nextSecret(submitted, current.telegramBotTokenEnc, enabled ? "启用通知需填写 Bot Token" : undefined),
       telegramChatId: chatId,
-    }), (tx) => audit("settings.telegram", `enabled=${enabled}`, session.username, tx));
+    }));
     revalidatePath("/admin/settings");
     return { ok: true, message: enabled ? "通知设置已保存，可发送测试消息验证" : "通知设置已保存（当前停用）" };
   });

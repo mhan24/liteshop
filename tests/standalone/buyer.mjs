@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { checkoutRequestIdentity } from "../../src/lib/checkout-request.ts";
+import { queryPasswordFromBytes } from "../../src/lib/query-password.ts";
 import { hash } from "@node-rs/argon2";
 import { Pool } from "pg";
 
@@ -82,9 +83,11 @@ export async function checkBuyerFlows(browser, base) {
     const signature = sha256(checkoutRequestIdentity(null, email, "", [{
       skuId: cart[0].skuId, quantity: 2, inputValues: { 服务账号: "browser" },
     }]));
-    await pool.query("UPDATE orders SET checkout_key_hash=$1, checkout_fingerprint=$2 WHERE id=$3",
-      [sha256(key), signature, order.id]);
-    const storageKey = "liteshop_checkout_" + signature;
+    const receiptPassword = queryPasswordFromBytes(createHmac("sha256", process.env.AUTH_SECRET)
+      .update(`checkout-v3:${key}:${signature}`).digest());
+    await pool.query("UPDATE orders SET checkout_key_hash=$1, checkout_fingerprint=$2, query_password_hash=$4 WHERE id=$3",
+      [sha256(key), signature, order.id, await hash(receiptPassword)]);
+    const storageKey = "liteshop_pending_checkout:guest:" + sha256(email);
     await page.evaluate(([k, v]) => sessionStorage.setItem(k, v), [storageKey, key]);
     async function checkout() {
       await page.goto(base + "/checkout");

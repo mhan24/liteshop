@@ -2,7 +2,6 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveries, orderItems, orders, payments } from "@/db/schema";
 import { litepayCashierUrl } from "./payments/litepay";
-import { getConfig } from "./settings";
 import { guestOrder } from "./buyers";
 import { supportHistory } from "./support";
 
@@ -17,19 +16,19 @@ export type OrderQueryView = NonNullable<Awaited<ReturnType<typeof readOrderView
 
 export const paymentLinkFields = {
   status: payments.status, expiresAt: payments.expiresAt, paymentUrl: payments.paymentUrl,
-  isCurrent: payments.isCurrent, channel: payments.channel, providerRef: payments.providerRef,
+  isCurrent: payments.isCurrent, channel: payments.channel, providerRef: payments.providerRef, gatewayOrigin: payments.gatewayOrigin,
 };
 
-export async function activePaymentUrl(
+export function activePaymentUrl(
   order: Pick<typeof orders.$inferSelect, "status" | "expiresAt">,
   payment:
     | Pick<
         typeof payments.$inferSelect,
-        "status" | "expiresAt" | "paymentUrl" | "isCurrent" | "channel" | "providerRef"
+        "status" | "expiresAt" | "paymentUrl" | "isCurrent" | "channel" | "providerRef" | "gatewayOrigin"
       >
     | null
     | undefined
-): Promise<string | null> {
+): string | null {
   const now = Date.now();
   if (order.status !== "pending" || !payment?.isCurrent || payment.status !== "pending") return null;
   if (
@@ -38,8 +37,7 @@ export async function activePaymentUrl(
   )
     return null;
   if (payment.channel === "litepay") {
-    const apiBase = /^\s*http:/i.test(payment.paymentUrl ?? "") ? (await getConfig()).litepayApiBase : null;
-    return litepayCashierUrl(payment.paymentUrl, payment.providerRef, apiBase);
+    return payment.expiresAt ? litepayCashierUrl(payment.paymentUrl, payment.providerRef, payment.gatewayOrigin) : null;
   }
   return payment.paymentUrl;
 }
@@ -80,5 +78,5 @@ export async function readOrderView(orderId: string) {
 
   if (!snapshot) return null;
   const { order, items, payment } = snapshot;
-  return { ...order, items, paymentUrl: await activePaymentUrl(order, payment) };
+  return { ...order, items, paymentUrl: activePaymentUrl(order, payment) };
 }

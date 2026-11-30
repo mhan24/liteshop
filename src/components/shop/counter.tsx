@@ -30,12 +30,13 @@ export function CounterHeader({
   );
 }
 
-export function EmptyCart() {
+export function EmptyCart({ recover = false }: { recover?: boolean }) {
   return (
     <div className="counter-empty">
       <div className="counter-empty-copy">
         <h2>购物车为空</h2>
         <p>选好商品规格后，加入购物车即可结算。</p>
+        {recover && <Link className="underline" href="/checkout">取回上次订单回执</Link>}
       </div>
       <div className="counter-stub">
         <Link href="/" className="counter-primary">

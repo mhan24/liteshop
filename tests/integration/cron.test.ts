@@ -22,6 +22,19 @@ async function expireLockConnection(client: PoolClient) {
   await ended;
 }
 
+async function seedDeliveryQueues() {
+  await resetDb();
+  const { skuId } = await seedAutoProduct("queue", 2);
+  for (const email of ["first@test.dev", "second@test.dev"]) {
+    const order = await createOrder({ checkoutKey: crypto.randomUUID(), email, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    await payOrderWithMock(order.orderNo);
+  }
+  await db.delete(notifications);
+  await db.insert(notifications).values(["first", "second"].map((text) => ({ kind: "test" as const, text })));
+  await updateConfig({ smtpEnabled: true, smtpHost: "smtp.test", smtpFrom: "shop@test.dev",
+    telegramEnabled: true, telegramBotTokenEnc: encryptSecret("345:local"), telegramChatId: "123" });
+}
+
 /** 回归：cron 密钥只接受 Authorization 头（不再接受会进访问日志的 ?key=） */
 describe("维护任务鉴权", () => {
   const url = "http://localhost/api/cron/maintenance";
@@ -111,16 +124,7 @@ describe("维护任务鉴权", () => {
     { label: "有效时跳过在途消息", expired: false },
     { label: "到期后重新领取，迟到的失败不能覆盖成功", expired: true },
   ])("投递中丢锁后接手邮件与通知，逐条租约$label", async ({ expired }) => {
-    await resetDb();
-    const { skuId } = await seedAutoProduct("lost-lock", 2);
-    for (const email of ["first@test.dev", "second@test.dev"]) {
-      const order = await createOrder({ checkoutKey: crypto.randomUUID(), email, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
-      await payOrderWithMock(order.orderNo);
-    }
-    await db.delete(notifications);
-    await db.insert(notifications).values(["first", "second"].map((text) => ({ kind: "test" as const, text })));
-    await updateConfig({ smtpEnabled: true, smtpHost: "smtp.test", smtpFrom: "shop@test.dev",
-      telegramEnabled: true, telegramBotTokenEnc: encryptSecret("345:local"), telegramChatId: "123" });
+    await seedDeliveryQueues();
     const mailing = Promise.withResolvers<void>();
     const notifying = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -157,6 +161,59 @@ describe("维护任务鉴权", () => {
       d.emailSentAt && !d.emailLeaseUntil && !d.emailError && d.emailAttempts === 0)).toBe(true);
     expect((await db.select().from(notifications)).every((n) =>
       n.sentAt && !n.leaseUntil && !n.lastError && n.attempts === 0)).toBe(true);
+  });
+
+  it("首件在途时后台停用 SMTP、更换 Telegram 群，后续件使用已保存的配置", async () => {
+    await seedDeliveryQueues();
+    const mailing = Promise.withResolvers<void>();
+    const notifying = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    smtpSend.mockReset().mockResolvedValue(undefined).mockImplementationOnce(async () => {
+      mailing.resolve();
+      await release.promise;
+    });
+    const posted = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ ok: true }))
+      .mockImplementationOnce(async () => {
+        notifying.resolve();
+        await release.promise;
+        return Response.json({ ok: true });
+      });
+    const run = runMaintenance();
+    try {
+      await Promise.all([mailing.promise, notifying.promise]);
+      // Web 与 worker 是独立进程，Web 保存设置不会清除 worker 的内存缓存。
+      await pool.query(`UPDATE app_config SET data = data || '{"smtpEnabled":false,"telegramChatId":"456"}'::jsonb WHERE id = 1`);
+    } finally {
+      release.resolve();
+      await run;
+    }
+    expect(await run).toMatchObject({ emailSent: 1, emailFailed: 0, notifySent: 2, notifyFailed: 0 });
+    expect(posted.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).chat_id)).toEqual(["123", "456"]);
+    expect(smtpSend.mock.calls.map(([m]) => m.to)).toEqual(["first@test.dev"]);
+    const [, queued] = await db.select().from(deliveries).orderBy(deliveries.id);
+    expect(queued).toMatchObject({ emailSentAt: null, emailAttempts: 0, emailLeaseUntil: null });
+    await updateConfig({ smtpEnabled: true });
+    expect(await runMaintenance()).toMatchObject({ emailSent: 1, notifySent: 0 });
+    expect(smtpSend.mock.calls.map(([m]) => m.to)).toEqual(["first@test.dev", "second@test.dev"]);
+  });
+
+  it("投递名额耗尽后，失败件排在已有邮件和通知之后、新件之前重试", async () => {
+    await seedDeliveryQueues();
+    smtpSend.mockReset().mockRejectedValueOnce(new Error("临时拒收")).mockResolvedValue(undefined);
+    const posted = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ ok: true }))
+      .mockResolvedValueOnce(Response.json({ ok: false }, { status: 503 }));
+    const flush = () => Promise.all([mail.flushDeliveryEmails(1), notify.flushNotifications(1)]);
+    expect(await flush()).toMatchObject([{ failed: 1 }, { failed: 1 }]);
+    const { skuId } = await seedAutoProduct("later", 20);
+    const order = await createOrder({ checkoutKey: crypto.randomUUID(), email: "third@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    await payOrderWithMock(order.orderNo);
+    await db.insert(notifications).values({ kind: "test", text: "third" });
+    expect(await flush()).toMatchObject([{ sent: 1 }, { sent: 1 }]);
+    expect(await flush()).toMatchObject([{ sent: 1 }, { sent: 1 }]);
+    expect(await flush()).toMatchObject([{ sent: 1 }, { sent: 1 }]);
+    const expected = ["first", "second", "first", "third"];
+    expect(smtpSend.mock.calls.map(([m]) => m.to)).toEqual(expected.map((name) => `${name}@test.dev`));
+    expect(posted.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).text)).toEqual(expected);
   });
 
   it("单封慢邮件耗尽本轮预算时，剩余邮件下轮继续投递", async () => {

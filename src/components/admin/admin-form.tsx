@@ -1,14 +1,9 @@
 "use client";
 
-import { Flash as FlashView } from "./flash-view";
-import { useActionState } from "react";
+import { Flash } from "./flash-view";
+import { Fragment, useActionState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-
-/** 后台通用反馈条（客户端/服务端共用展示） */
-export function Flash({ ok, err }: { ok?: string; err?: string }) {
-  return <FlashView ok={ok} err={err} />;
-}
 
 /**
  * 后台通用表单壳：useActionState + 内联结果 + 单一提交按钮。
@@ -22,6 +17,7 @@ export function AdminForm<S extends { ok: boolean; message: string }>({
   csrf,
   children,
   submitLabel,
+  editVersion,
   pendingLabel = "处理中…",
   className,
   footer,
@@ -33,6 +29,7 @@ export function AdminForm<S extends { ok: boolean; message: string }>({
   csrf: string;
   children: React.ReactNode;
   submitLabel: string;
+  editVersion?: string | number;
   pendingLabel?: string;
   className?: string;
   footer?: React.ReactNode;
@@ -52,7 +49,10 @@ export function AdminForm<S extends { ok: boolean; message: string }>({
       className={cn(inline ? "desk-inline-form flex flex-wrap items-center gap-2" : "desk-form", className)}
     >
       <input type="hidden" name="csrf" value={csrf} />
-      {children}
+      <Fragment key={editVersion}>
+        {editVersion !== undefined && <input type="hidden" name="editVersion" value={editVersion} />}
+        {children}
+      </Fragment>
       {state && !inline ? (
         <Flash ok={state.ok ? state.message : undefined} err={state.ok ? undefined : state.message} />
       ) : null}

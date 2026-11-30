@@ -4,7 +4,7 @@ import { env } from "@/lib/env";
 import { OperatorSettings } from "@/components/admin/operator-settings";
 import { requireAdminPageSession } from "@/server/admin-auth";
 import { getGatewayStatus, webhookPath } from "@/server/payments";
-import { getConfig, getSiteUrl } from "@/server/settings";
+import { configVersion, getConfig, getSiteUrl } from "@/server/settings";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge, Input, Label } from "@/components/ui/input";
 import { AdminForm } from "@/components/admin/admin-form";
@@ -41,7 +41,7 @@ export default async function AdminSettingsPage() {
         </CardHeader>
         <CardContent>
           <AdminForm
-            action={saveSiteSettingsAction}
+            action={saveSiteSettingsAction} editVersion={configVersion(c, "site")}
             csrf={csrf}
             submitLabel="保存站点设置"
             className="grid gap-3 sm:grid-cols-2"
@@ -101,7 +101,7 @@ export default async function AdminSettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          <AdminForm action={saveLitepayAction} csrf={csrf} variant="outline" submitLabel="保存网关配置" className="grid max-w-xl gap-4 sm:grid-cols-2">
+          <AdminForm action={saveLitepayAction} editVersion={configVersion(c, "litepay")} csrf={csrf} variant="outline" submitLabel="保存网关配置" className="grid max-w-xl gap-4 sm:grid-cols-2">
             <div className="space-y-1.5 sm:col-span-2">
               <Label htmlFor="lp-api">网关地址（仅填协议、域名与端口）</Label>
               <Input
@@ -173,7 +173,7 @@ export default async function AdminSettingsPage() {
         </CardHeader>
         <CardContent className="space-y-6">
           <AdminForm
-            action={saveSmtpAction}
+            action={saveSmtpAction} editVersion={configVersion(c, "smtp")}
             csrf={csrf}
             variant="outline" submitLabel="保存邮件设置"
             className="grid gap-3 sm:grid-cols-2"
@@ -243,7 +243,7 @@ export default async function AdminSettingsPage() {
         </CardHeader>
         <CardContent>
           <AdminForm
-            action={saveTurnstileAction}
+            action={saveTurnstileAction} editVersion={configVersion(c, "turnstile")}
             csrf={csrf}
             variant="outline" submitLabel="保存人机验证设置"
             className="grid max-w-xl gap-3"
@@ -309,7 +309,7 @@ export default async function AdminSettingsPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
-          <AdminForm action={saveTelegramAction} csrf={csrf} variant="outline" submitLabel="保存通知设置" className="grid max-w-xl gap-4">
+          <AdminForm action={saveTelegramAction} editVersion={configVersion(c, "telegram")} csrf={csrf} variant="outline" submitLabel="保存通知设置" className="grid max-w-xl gap-4">
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" name="tgEnabled" defaultChecked={c.telegramEnabled} />
               启用 Telegram 通知

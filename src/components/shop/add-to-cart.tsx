@@ -97,7 +97,6 @@ export function AddToCart({ slug, name, skus }: { slug: string; name: string; sk
                 slug,
                 name,
                 priceCents: sku.priceCents,
-                inStock: true,
               },
               quantity
             );

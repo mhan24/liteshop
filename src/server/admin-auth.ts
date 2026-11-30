@@ -89,12 +89,13 @@ export async function endAdminSession(): Promise<void> {
 }
 
 /** 每次请求按当前数据库中的权限与有效期验证会话。 */
-export async function getAdminSession(): Promise<AdminSession | null> {
+export async function getAdminSession(tx?: Tx): Promise<AdminSession | null> {
   const token = (await cookies()).get(COOKIE_NAME)?.value;
   if (!token || !/^[0-9a-f]{64}$/.test(token)) return null;
-  const [admin] = await db.select({ id: admins.id, username: admins.username, role: admins.role })
+  const query = (tx ?? db).select({ id: admins.id, username: admins.username, role: admins.role })
     .from(adminSessions).innerJoin(admins, eq(admins.id, adminSessions.adminId))
-    .where(and(eq(adminSessions.tokenHash, tokenDigest(token)), gt(adminSessions.expiresAt, new Date())));
+    .where(and(eq(adminSessions.tokenHash, tokenDigest(token)), gt(adminSessions.expiresAt, sql`clock_timestamp()`)));
+  const [admin] = tx ? await query.for("share", { of: adminSessions }) : await query;
   return admin ? { ...admin, csrf: csrfFor(token) } : null;
 }
 

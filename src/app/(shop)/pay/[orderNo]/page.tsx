@@ -102,7 +102,7 @@ export default async function PayPage({ params }: { params: Promise<{ orderNo: s
           <PayStatusActions
             orderNo={order.orderNo}
             status={order.status}
-            paymentUrl={await activePaymentUrl(order, payment)}
+            paymentUrl={activePaymentUrl(order, payment)}
           />
         </aside>
       </div>

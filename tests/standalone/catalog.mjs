@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { json } from "node:stream/consumers";
 import { Pool } from "pg";
+import { hashQueryPassword } from "../../src/lib/query-password.ts";
+
+function ticketSlot(email) {
+  return "liteshop_pending_checkout:guest:" + createHash("sha256").update(email).digest("hex");
+}
 
 export async function checkCatalogCheckout(browser, settingsPage, base) {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   const gateway = createServer(async (request, response) => {
     const { order_id: orderNo, amount } = await json(request);
     response.setHeader("Content-Type", "application/json");
@@ -48,6 +54,8 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     await submit.click();
     const region = page.getByLabel("地区（必填）");
     await region.waitFor({ timeout: 5000 });
+    await page.waitForFunction((slot) => sessionStorage.getItem(slot) === null, ticketSlot(email), { timeout: 5000 });
+    assert.equal(await page.getByRole("button", { name: "取回订单回执", exact: true }).count(), 0);
     assert.equal(await account.inputValue(), "buyer-account");
     await region.fill("上海");
     await submit.click();
@@ -65,8 +73,95 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     await page.reload();
     assert.ok(await add.isEnabled());
     assert.equal(await stock(), "https://schema.org/InStock");
+
+    // 第二单已被网关受理，浏览器在收到回执前断线，随后另一页清空了购物车。
+    await add.click();
+    await page.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
+    await page.goto(base + "/checkout");
+    const retryEmail = "retry-" + email;
+    await page.getByLabel("下单邮箱").fill(retryEmail);
+    await account.fill("second-account");
+    await region.fill("杭州");
+    await page.route("**/checkout", async (route) => {
+      if (!route.request().postDataBuffer()?.includes(Buffer.from(retryEmail))) return route.continue();
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      await route.abort();
+    });
+    await submit.click();
+    await page.getByRole("alert").filter({ hasText: "未收到结算回执" }).waitFor();
+    await page.unroute("**/checkout");
+    const slot = ticketSlot(retryEmail);
+    const key = await page.evaluate((slot) => sessionStorage.getItem(slot), slot);
+    assert.match(key, /^[a-f0-9-]{36}$/);
+    await page.goto(base + "/cart");
+    await page.getByRole("button", { name: "清空购物车" }).click();
+    await pool.query("UPDATE skus SET input_fields='[]', manual_stock=2 WHERE code=$1", [sku]);
+    await page.getByRole("link", { name: "取回上次订单回执" }).click({ timeout: 5000 });
+    await page.getByLabel("下单邮箱").fill(retryEmail, { timeout: 5000 });
+    const other = await context.newPage();
+    try {
+      await other.goto(productUrl);
+      await other.getByRole("button", { name: "加入购物车", exact: true }).click();
+      await other.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
+    } finally {
+      await other.close();
+    }
+    await submit.click();
+    await page.getByRole("alert").filter({ hasText: "上次提交的订单已存在" }).waitFor();
+    await page.getByRole("button", { name: "取回订单回执", exact: true }).click();
+    const { rows: retryOrders } = await pool.query("SELECT order_no FROM orders WHERE email=$1", [retryEmail]);
+    assert.equal(retryOrders.length, 1);
+    const originalNo = retryOrders[0].order_no;
+    await page.getByText(originalNo, { exact: true }).waitFor();
+    await page.waitForFunction((slot) => sessionStorage.getItem(slot) === null, slot, { timeout: 5000 });
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("liteshop_cart_v3"))[0].quantity), 1);
+    const password = page.getByText(/^[2-9A-Z]{8}$/);
+    const originalPassword = await password.innerText();
+
+    // 模拟另一份已保存的同一张回执票据，以及签发旧单之后轮换的密钥。
+    const afterRotation = originalPassword === "23456789" ? "34567892" : "23456789";
+    await pool.query("UPDATE orders SET query_password_hash=$1 WHERE order_no=$2", [await hashQueryPassword(afterRotation), originalNo]);
+    await page.goto(base + "/cart");
+    await page.getByRole("button", { name: "清空购物车" }).click();
+    await page.getByRole("heading", { name: "购物车为空" }).waitFor();
+    await page.evaluate(([slot, key]) => sessionStorage.setItem(slot, key), [slot, key]);
+    await page.reload();
+    await page.getByRole("link", { name: "取回上次订单回执" }).click();
+    await page.getByLabel("下单邮箱").fill(retryEmail);
+    await page.getByRole("button", { name: "取回订单回执", exact: true }).click();
+    await page.getByText(originalNo, { exact: true }).waitFor();
+    await page.getByText(/原查单密码无法恢复/).waitFor();
+    assert.equal(await password.count(), 0);
+    assert.equal(await page.getByRole("button", { name: "复制订单号和查单密码" }).count(), 0);
+    await page.waitForFunction((slot) => sessionStorage.getItem(slot) === null, slot, { timeout: 5000 });
+    const ordersByEmail = () => pool.query("SELECT order_no FROM orders WHERE email=$1 ORDER BY created_at", [retryEmail]);
+    assert.deepEqual((await ordersByEmail()).rows, [{ order_no: originalNo }]);
+
+    await page.goto(productUrl);
+    await add.click();
+    await page.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
+    await page.goto(base + "/checkout");
+    await page.getByLabel("下单邮箱").fill(retryEmail);
+    await submit.click();
+    await page.getByRole("link", { name: /前往收银台/ }).waitFor();
+    const { rows: laterOrders } = await ordersByEmail();
+    assert.equal(laterOrders.length, 2);
+    assert.notEqual(laterOrders[1].order_no, originalNo);
+    await page.getByText(laterOrders[1].order_no, { exact: true }).waitFor();
+
+    await page.goto(base + "/pay/" + originalNo);
+    await page.getByText("遇到支付问题或取消订单").click();
+    for (const id of ["pay", "cancel"]) {
+      assert.equal(await page.locator("#" + id + "-password").getAttribute("type"), "password");
+    }
+    await page.locator("#pay-email").fill(retryEmail);
+    await page.locator("#pay-password").fill("BAD23456");
+    await page.getByRole("button", { name: "获取付款链接" }).click();
+    await page.getByText("订单不存在，或下单邮箱与查单密码不匹配", { exact: true }).waitFor();
+    assert.equal(await page.locator("#pay-email").inputValue(), retryEmail);
   } finally {
-    await page.close();
+    await context.close();
     await new Promise((resolve) => gateway.close(resolve));
     await pool.end();
   }

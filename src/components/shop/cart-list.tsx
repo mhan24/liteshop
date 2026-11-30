@@ -2,14 +2,16 @@
 
 import Link from "next/link";
 import { useCart } from "./cart";
+import { checkoutScope, useHasPendingCheckout } from "@/lib/pending-checkout";
 import { EmptyCart } from "./counter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatMoney } from "@/lib/money";
 
-export function CartList() {
+export function CartList({ buyerId }: { buyerId?: number }) {
+  const hasPending = useHasPendingCheckout(checkoutScope(buyerId));
   const { items, setQuantity, remove, clear, count } = useCart();
-  if (items.length === 0) return <EmptyCart />;
+  if (items.length === 0) return <EmptyCart recover={hasPending} />;
 
   const total = items.reduce((sum, item) => sum + item.priceCents * item.quantity, 0);
   return (

@@ -1,5 +1,6 @@
 import { CounterPage, CounterHeader } from "@/components/shop/counter";
 import type { Metadata } from "next";
+import { currentBuyer } from "@/server/buyers";
 import { CartList } from "@/components/shop/cart-list";
 
 export const metadata: Metadata = {
@@ -7,11 +8,12 @@ export const metadata: Metadata = {
   robots: { index: false, follow: false },
 };
 
-export default function CartPage() {
+export default async function CartPage() {
+  const buyer = await currentBuyer();
   return (
     <CounterPage>
       <CounterHeader title="购物车" back="继续选购" href="/" />
-      <CartList />
+      <CartList buyerId={buyer?.id} />
     </CounterPage>
   );
 }

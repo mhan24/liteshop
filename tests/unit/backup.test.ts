@@ -6,7 +6,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 let dir: string;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "liteshop-backup-")); });
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "liteshop-backup-"));
+  stub("psql", 'cat >/dev/null; echo "${SNAPSHOT_TIME:-20261128-120000_000000}" > snapshot-time; pg_dump -Fc -f archive && touch dump-complete');
+});
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 function stub(name: string, body: string) {
@@ -27,7 +30,7 @@ it("恢复失败保留旧备份、清理临时库并报告失败", () => {
   stub("pg_restore", "exit 1");
   stub("createdb", 'for db do :; done; echo "$db" > "$BACKUP_DIR/created"');
   stub("dropdb", 'for db do :; done; echo "$db" > "$BACKUP_DIR/dropped"');
-  stub("psql", 'cat >/dev/null; echo archive > archive; touch dump-complete; echo "3|4|2" > counts');
+  stub("psql", 'cat >/dev/null; echo 20261128-120000_000000 > snapshot-time; echo archive > archive; touch dump-complete; echo "3|4|2" > counts');
   const result = run("backup", ["--once"], { FORCE_DRILL: "1", BACKUP_KEEP: "1" });
   expect(result.status).toBe(1);
   expect(JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).result).toBe("fail");
@@ -106,4 +109,20 @@ it("同一秒的并行备份分别发布，旧备份按份数清理", async () =
   const backups = readdirSync(dir).filter(name => name.endsWith(".dump"));
   expect(backups.map(name => readFileSync(join(dir, name), "utf8").trim()).sort()).toEqual(["first", "second"]);
   expect(JSON.parse(readFileSync(join(dir, "status.json"), "utf8")).result).toBe("ok");
+});
+
+it("同一秒有两次不同快照时，保留事务较晚的一份", () => {
+  writeFileSync(join(dir, "liteshop-20261128-120000.zzzzzz.dump"), "旧文件名");
+  stub("date", 'case "$1" in +%u) echo 1;; +%Y%m%d-%H%M%S) echo 20261128-120000;; *) exec /bin/date "$@";; esac');
+  stub("mktemp", 'directory="${2%XXXXXX}$SUFFIX"; mkdir "$directory" && echo "$directory"');
+  stub("pg_dump", 'for file do :; done; echo "$SUFFIX" > "$file"');
+  stub("pg_restore", "exit 0");
+  for (const [suffix, microseconds] of [["ZZZZZZ", "000001"], ["AAAAAA", "000002"]] as const) {
+    expect(run("backup", ["--once"], {
+      BACKUP_KEEP: "1", FORCE_DRILL: "0", SUFFIX: suffix, SNAPSHOT_TIME: "20261128-120000_" + microseconds,
+    }).status).toBe(0);
+  }
+  const files = readdirSync(dir).filter((name) => name.endsWith(".dump"));
+  expect(files).toHaveLength(1);
+  expect(readFileSync(join(dir, files[0]!), "utf8").trim()).toBe("AAAAAA");
 });

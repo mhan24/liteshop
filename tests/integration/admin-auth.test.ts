@@ -6,12 +6,12 @@ import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
 import { getLitepayConfig, isLitepayReady } from "@/server/payments/litepay";
-import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveLitepayAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
+import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, saveCategoryAction, saveLitepayAction, saveSkuAction, saveSmtpAction, updateProductAction } from "@/actions/admin";
 import { createOperator, revokeOperator } from "@/actions/operators";
 import { processWorkbenchAction } from "@/actions/workbench";
 import { reviewLatePayment } from "@/actions/review-payment";
-import { getConfig, getSmtpConfig, invalidateConfig, updateConfig } from "@/server/settings";
-import { admins, adminSessions, cardBatches, cards, orderItems, orders, payments, products, skus } from "@/db/schema";
+import { configVersion, getConfig, getSmtpConfig, invalidateConfig, updateConfig } from "@/server/settings";
+import { admins, adminSessions, auditLogs, cardBatches, cards, categories, orderItems, orders, payments, products, skus } from "@/db/schema";
 import {
   changeAdminCredentials,
   endAdminSession,
@@ -184,6 +184,43 @@ describe("管理员鉴权", () => {
     }
   });
 
+  it("创建运营账号等待哈希期间退出，已提交的撤销会阻止账号和审计落库", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const originalCookie = cookiesJar.get("ls_admin")!;
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const hash = adminPassword.hashPassword;
+    const paused = vi.spyOn(adminPassword, "hashPassword").mockImplementationOnce(async (password) => {
+      entered.resolve();
+      await resume.promise;
+      return hash(password);
+    });
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("username", "pending-staff");
+    form.set("password", "local-staff-password");
+    const creation = createOperator(null, form);
+    try {
+      await entered.promise;
+      await endAdminSession();
+      // 已出发的请求仍携带旧 cookie，数据库中的会话已撤销。
+      cookiesJar.set("ls_admin", originalCookie);
+    } finally {
+      resume.resolve();
+      paused.mockRestore();
+    }
+    expect((await creation).ok).toBe(false);
+    expect(await db.select().from(admins).where(eq(admins.username, "pending-staff"))).toHaveLength(0);
+    expect(await db.select().from(auditLogs).where(eq(auditLogs.action, "operator.create"))).toHaveLength(0);
+    const renewed = (await loginAdmin("admin", "super-secret-1"))!;
+    form.set("csrf", renewed.csrf);
+    expect((await createOperator(null, form)).ok).toBe(true);
+    const [staff] = await db.select({ id: admins.id }).from(admins).where(eq(admins.username, "pending-staff"));
+    form.set("id", String(staff!.id));
+    expect((await revokeOperator(null, form)).ok).toBe(true);
+    expect(await db.select().from(admins).where(eq(admins.username, "pending-staff"))).toHaveLength(0);
+  });
+
   it("改名与现有账号重名时返回表单错误，保留原凭据与登录", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     await db.insert(admins).values({ username: "operator", passwordHash: await hashPassword("operator-password") });
@@ -199,6 +236,7 @@ describe("管理员鉴权", () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     const form = new FormData();
     form.set("csrf", owner.csrf);
+    form.set("editVersion", configVersion(await getConfig(), "smtp"));
     form.set("smtpPass", "pending-password");
     await db.execute(sql`ALTER TABLE audit_logs ADD CONSTRAINT test_block_smtp_log CHECK (action <> 'settings.smtp')`);
     try {
@@ -214,6 +252,7 @@ describe("管理员鉴权", () => {
     const form = new FormData();
     form.set("csrf", owner.csrf);
     form.set("litepayEnabled", "on");
+    form.set("editVersion", configVersion(await getConfig(), "litepay"));
     form.set("litepayToken", "local-test-token");
     form.set("litepayApiBase", "https://PAY.example.test:8443/");
     expect((await saveLitepayAction(null, form)).ok).toBe(true);
@@ -227,13 +266,39 @@ describe("管理员鉴权", () => {
     expect(isLitepayReady(await getLitepayConfig())).toBe(false);
   });
 
-  it("保存 SMTP 时留空密码保留数据库中刚轮换的密文", async () => {
-    await loginAdmin("admin", "super-secret-1");
-    await updateConfig({ smtpPassEnc: encryptSecret("previous-password") });
-    await getConfig();
-    await db.execute(sql`UPDATE app_config SET data = jsonb_set(data, '{smtpPassEnc}', to_jsonb(${encryptSecret("new-password")}::text)) WHERE id = 1`);
+  it("两次保存同一版支付设置只接受一次，并且其他组的更新不妨碍保存", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const version = configVersion(await getConfig(), "litepay");
+    await updateConfig({ siteName: "新店名" });
+    const configs = ["a", "b"].map((name) => {
+      const form = new FormData();
+      form.set("csrf", owner.csrf);
+      form.set("editVersion", version);
+      form.set("litepayApiBase", `https://${name}.example.test`);
+      form.set("litepayToken", `test-key-${name}`);
+      return form;
+    });
+    const results = await Promise.all(configs.map((form) => saveLitepayAction(null, form)));
+    expect(results.map((r) => r.ok).sort()).toEqual([false, true]);
+    const winner = configs[results.findIndex((r) => r.ok)]!;
+    const gateway = await getLitepayConfig();
+    expect(gateway.apiBase).toBe(winner.get("litepayApiBase"));
+    expect(gateway.token).toBe(winner.get("litepayToken"));
+    expect((await getConfig()).siteName).toBe("新店名");
+    expect(await db.select().from(auditLogs).where(eq(auditLogs.action, "settings.litepay"))).toHaveLength(1);
+  });
+
+  it("SMTP 密码轮换后的旧表单被拒，重新查看后留空密码保留新密文", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await updateConfig({ smtpHost: "mail.example.test", smtpPassEnc: encryptSecret("previous-password") });
     const form = new FormData();
-    form.set("csrf", (await getAdminSession())!.csrf);
+    form.set("csrf", owner.csrf);
+    form.set("editVersion", configVersion(await getConfig(), "smtp"));
+    await db.execute(sql`UPDATE app_config SET data = jsonb_set(data, '{smtpPassEnc}', to_jsonb(${encryptSecret("new-password")}::text)) WHERE id = 1`);
+    expect((await saveSmtpAction(null, form)).ok).toBe(false);
+    invalidateConfig();
+    expect((await getSmtpConfig()).host).toBe("mail.example.test");
+    form.set("editVersion", configVersion(await getConfig(), "smtp"));
     expect((await saveSmtpAction(null, form)).ok).toBe(true);
     expect((await getSmtpConfig()).pass).toBe("new-password");
   });
@@ -277,8 +342,65 @@ describe("管理员鉴权", () => {
     expect(await db.select().from(cardBatches)).toHaveLength(1);
     await db.update(cards).set({status:"sold", soldAt:new Date()}).where(eq(cards.content, "ONE"));
     form.set("id", String(auto!.productId));
+    form.set("editVersion", "1");
     expect(await deleteProductAction(null, form)).toMatchObject({ok:false, message: expect.stringContaining("保留批次")});
     expect(await db.select().from(cardBatches)).toHaveLength(1);
+  });
+
+  it("从旧页面保存介绍或删除商品都不能覆盖其他人的下架操作", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { productId } = await seedAutoProduct("listed-product", 1);
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: owner.csrf, id: String(productId), editVersion: "1", name: "上架商品", slug: "listed-product", status: "off",
+    })) form.set(key, value);
+    expect((await updateProductAction(null, form)).ok).toBe(true);
+    form.set("description", "新介绍");
+    form.set("status", "on");
+    expect((await updateProductAction(null, form)).ok).toBe(false);
+    expect((await deleteProductAction(null, form)).ok).toBe(false);
+    expect(await db.select({ status: products.status }).from(products)).toEqual([{ status: "off" }]);
+    expect(await db.select().from(auditLogs).where(eq(auditLogs.action, "product.update"))).toHaveLength(1);
+    form.set("editVersion", "2");
+    expect((await updateProductAction(null, form)).ok).toBe(true);
+  });
+
+  it("分类可以按自动生成的单字符网址再次保存，旧编辑和删除会被拦截", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("name", "A 类");
+    expect((await saveCategoryAction(null, form)).ok).toBe(true);
+    const [category] = await db.select().from(categories);
+    expect(category!.slug).toBe("a");
+    form.set("id", String(category!.id));
+    form.set("editVersion", "1");
+    form.set("slug", category!.slug);
+    form.set("name", "已改名");
+    expect((await saveCategoryAction(null, form)).ok).toBe(true);
+    form.set("name", "过期值");
+    expect((await saveCategoryAction(null, form)).ok).toBe(false);
+    expect((await deleteCategoryAction(null, form)).ok).toBe(false);
+    expect((await db.select().from(categories))[0]!.name).toBe("已改名");
+    form.set("editVersion", "2");
+    expect((await deleteCategoryAction(null, form)).ok).toBe(true);
+  });
+
+  it("同一时刻创建两个中文分类会生成各自的网址标识", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      const saved = await Promise.all(["课程", "会员"].map((name) => {
+        const form = new FormData();
+        form.set("csrf", owner.csrf);
+        form.set("name", name);
+        return saveCategoryAction(null, form);
+      }));
+      expect(saved.every((result) => result.ok)).toBe(true);
+      expect(await db.select({ slug: categories.slug }).from(categories)).toHaveLength(2);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it("库存调整与审计同事务，重试仅扣减一次", async () => {
@@ -358,6 +480,7 @@ describe("管理员鉴权", () => {
     const form = new FormData();
     form.set("csrf", (await getAdminSession())!.csrf);
     form.set("id", String(product!.id));
+    form.set("editVersion", String(product!.editVersion));
     for (const status of ["pending", "reconciling", "paid"] as const) {
       await db.update(orders).set({ status }).where(eq(orders.id, order!.id));
       expect((await deleteProductAction(null, form)).ok).toBe(false);

@@ -2,8 +2,8 @@ import nodemailer from "nodemailer";
 import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveries, orders } from "@/db/schema";
-import { getSiteName, getSmtpConfig, type SmtpConfig } from "./settings";
-import { leaseAvailable, nextLease } from "./queue-lease";
+import { readConfig, smtpConfig, type SmtpConfig } from "./settings";
+import { leaseAvailable, nextLease, readySince } from "./queue-lease";
 /** 邮件通知：交付内容发送 + 重试（deliveries 表持久化 attempts，cron 兜底重投） */
 
 export interface SendResult {
@@ -20,8 +20,12 @@ function createTransport(cfg: SmtpConfig) {
   });
 }
 
+function smtpReady(cfg: SmtpConfig) {
+  return cfg.enabled && !!cfg.host && !!cfg.from;
+}
+
 export async function sendMail(cfg: SmtpConfig, to: string, subject: string, text: string): Promise<SendResult> {
-  if (!cfg.enabled || !cfg.host || !cfg.from) {
+  if (!smtpReady(cfg)) {
     return { ok: false, error: "SMTP 未启用或配置不完整" };
   }
   try {
@@ -58,22 +62,21 @@ function sendDeliveryEmail(orderNo: string, email: string, content: string, cfg:
 
 /** 发送测试邮件（后台 SMTP 设置） */
 export async function sendTestEmail(to: string): Promise<SendResult> {
-  const cfg = await getSmtpConfig();
-  const siteName = await getSiteName();
+  const config = await readConfig();
+  const cfg = smtpConfig(config);
+  const siteName = config.siteName || "liteshop";
   return sendMail(cfg, to, `【${siteName}】SMTP 测试邮件`, "这是一封测试邮件。收到此邮件说明 SMTP 配置正常，后续卡密将按此通道发送。");
 }
 
 /** 维护锁保护单轮投递，超出本轮时间预算的邮件留待下一轮。 */
 export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Promise<{ sent: number; failed: number }> {
-  const cfg = await getSmtpConfig();
-  if (!cfg.enabled || !cfg.host || !cfg.from) return { sent: 0, failed: 0 };
+  if (!smtpReady(smtpConfig(await readConfig()))) return { sent: 0, failed: 0 };
   const ready = and(isNull(deliveries.emailSentAt), lt(deliveries.emailAttempts, 5), leaseAvailable(deliveries.emailLeaseUntil));
   const rows = await db.select({
-    id: deliveries.id, orderNo: orders.orderNo, email: orders.email, content: deliveries.content,
+    id: deliveries.id, orderNo: orders.orderNo, email: orders.email, leaseUntil: deliveries.emailLeaseUntil,
   }).from(deliveries).innerJoin(orders, eq(deliveries.orderId, orders.id))
     .where(ready)
-    .orderBy(asc(deliveries.id)).limit(limit);
-  const siteName = await getSiteName();
+    .orderBy(readySince(deliveries.emailLeaseUntil, deliveries.createdAt), asc(deliveries.id)).limit(limit);
   const deadline = performance.now() + 15_000;
   let sent = 0;
   let failed = 0;
@@ -82,11 +85,18 @@ export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Pro
     signal?.throwIfAborted();
     const id = eq(deliveries.id, row.id);
     const [claim] = await db.update(deliveries).set({ emailLeaseUntil: nextLease }).where(and(id, ready))
-      .returning({ until: deliveries.emailLeaseUntil });
+      .returning({ until: deliveries.emailLeaseUntil, content: deliveries.content });
     if (!claim) continue;
+    const owned = and(id, eq(deliveries.emailLeaseUntil, claim.until!));
+    const config = await readConfig();
+    const cfg = smtpConfig(config);
+    if (!smtpReady(cfg)) {
+      await db.update(deliveries).set({ emailLeaseUntil: row.leaseUntil }).where(owned);
+      break;
+    }
     signal?.throwIfAborted();
-    const result = row.content.trim()
-      ? await sendDeliveryEmail(row.orderNo, row.email, row.content, cfg, siteName)
+    const result = claim.content.trim()
+      ? await sendDeliveryEmail(row.orderNo, row.email, claim.content, cfg, config.siteName || "liteshop")
       : { ok: false, error: "交付内容为空" };
     if (result.ok) {
       await db.update(deliveries).set({ emailSentAt: new Date(), emailError: null, emailLeaseUntil: null })
@@ -95,8 +105,8 @@ export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Pro
     } else {
       await db.update(deliveries).set({
         emailAttempts: sql`${deliveries.emailAttempts} + 1`, emailError: (result.error ?? "unknown").slice(0, 500),
-        emailLeaseUntil: null,
-      }).where(and(id, eq(deliveries.emailLeaseUntil, claim.until!)));
+        emailLeaseUntil: sql`statement_timestamp()`,
+      }).where(owned);
       failed += 1;
     }
   }

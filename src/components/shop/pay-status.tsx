@@ -59,7 +59,8 @@ export function PayStatusActions({
       <details className="faq-item rounded-sm border border-line px-4">
         <summary>遇到支付问题或取消订单</summary>
         <div className="space-y-5 pb-4">
-          <form action={resumeAction} className="space-y-3 border-t border-line pt-4">
+          <form action={resumeAction} className="space-y-3 border-t border-line pt-4"
+            onReset={(event) => { if (resumeState && !resumeState.ok) event.preventDefault(); }}>
             <input type="hidden" name="orderNo" value={orderNo} />
             <p className="text-xs leading-5 text-muted">
               如果收银台打不开，可验证下单邮箱和查单密码，获取当前可用的付款链接。
@@ -72,6 +73,7 @@ export function PayStatusActions({
 
           <form
             action={cancelAction}
+            onReset={(event) => { if (cancelState && !cancelState.ok) event.preventDefault(); }}
             onSubmit={(event) => {
               if (!window.confirm("确认向网关申请取消此订单？")) event.preventDefault();
             }}
@@ -116,8 +118,10 @@ function BuyerFields({ idPrefix }: { idPrefix: string }) {
         <Input
           id={`${idPrefix}-password`}
           name="password"
+          type="password"
           required
-          autoComplete="off"
+          maxLength={8}
+          autoComplete="current-password"
           placeholder="下单后显示的 8 位密码"
           className="font-mono uppercase placeholder:font-sans placeholder:normal-case"
         />

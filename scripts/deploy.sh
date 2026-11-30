@@ -111,13 +111,13 @@ remote_script "$REMOTE_DIR" "$STAGE" "$REPO" "$SHA" "$ENV_BEFORE" < scripts/swit
 
 # ---- 5. 外部验收和确认 ----
 echo "▶ 从部署端验证 $SITE_URL"
-node scripts/check-health.mjs "${SITE_URL%/}/api/health"
+NODE_USE_ENV_PROXY=1 node scripts/check-health.mjs "${SITE_URL%/}/api/health" --retry
 remote_script "$REMOTE_DIR" "$STAGE" "$SHA" "$ENV_BEFORE" <<'REMOTE'
 set -eu
 cd "$1"
 exec 9>.deploy.lock
 flock -n 9 || { echo "另一项部署正在切换，本次验收已失效" >&2; exit 1; }
-[ "$(cat .deploy-attempt)" = "$2" ] || { echo "部署版本已被替换，本次验收已失效" >&2; exit 1; }
+[ "$(head -n 1 .deploy-attempt)" = "$2" ] || { echo "部署版本已被替换，本次验收已失效" >&2; exit 1; }
 [ "$4" = "$(sha256sum .env | cut -d' ' -f1)" ] || { echo "部署期间 .env 指纹发生变化" >&2; exit 1; }
 echo "$3" > DEPLOYED_REVISION.tmp
 mv DEPLOYED_REVISION.tmp DEPLOYED_REVISION

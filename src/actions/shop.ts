@@ -18,6 +18,7 @@ import {
   OrderError,
 } from "@/server/orders";
 import { queryOrder, type OrderQueryView } from "@/server/order-query";
+import { ReceiptUnavailable, recoverCheckout, type CreateOrderResult } from "@/server/checkout";
 import { buyerActionError } from "@/server/buyer-form";
 import { currentBuyer } from "@/server/buyers";
 import { getCheckoutSkus } from "@/server/catalog";
@@ -48,6 +49,7 @@ const checkoutSchema = z.object({
 });
 
 export interface CheckoutSuccess {
+  recovered: boolean;
   purchasedItems: { skuId: number; quantity: number }[];
   orderNo: string;
   queryPassword: string;
@@ -55,7 +57,16 @@ export interface CheckoutSuccess {
   paymentUrl: string | null;
 }
 
-export type CheckoutResult = ActionResult<CheckoutSuccess> & { refreshQuote?: boolean };
+export type CheckoutResult = ActionResult<CheckoutSuccess> & {
+  refreshQuote?: boolean;
+  submissionRejected?: boolean;
+  releaseCheckoutKey?: boolean;
+  receiptOrderNo?: string;
+};
+
+function rejectedCheckout(message: string, refreshQuote = false): CheckoutResult {
+  return { ok: false, message, submissionRejected: true, refreshQuote };
+}
 
 async function clientIp(): Promise<string> {
   return clientIpFromHeaders(await headers());
@@ -66,68 +77,72 @@ export async function quoteCartAction(ids: number[]) {
   return parsed.success ? getCheckoutSkus(parsed.data) : [];
 }
 
-export async function checkoutAction(
-  _prev: ActionResult<CheckoutSuccess> | null,
-  formData: FormData
-): Promise<CheckoutResult> {
+export async function checkoutAction(formData: FormData): Promise<CheckoutResult> {
   return checkout(formData).catch(buyerActionError);
 }
 
 async function checkout(formData: FormData): Promise<CheckoutResult> {
   const limited = rateLimit(`checkout:${await clientIp()}`, 10, 10 * 60_000);
   if (!limited.ok) {
-    return { ok: false, message: `操作过于频繁，请 ${limited.retryAfterSeconds} 秒后重试` };
+    return rejectedCheckout(`操作过于频繁，请 ${limited.retryAfterSeconds} 秒后重试`);
   }
 
   const buyer = await currentBuyer();
   if (formData.get("buyerId") !== String(buyer?.id ?? "") || (buyer && formData.get("email") !== buyer.email))
-    return { ok: false, message: "登录状态已变化，请刷新结算页，确认下单账户后重新提交。" };
-  let parsed: z.infer<typeof checkoutSchema>;
-  try {
-    parsed = checkoutSchema.parse({
-      email: buyer?.email ?? formData.get("email"),
-      checkoutKey: formData.get("checkoutKey"),
-      note: formData.get("note") || undefined,
-      items: JSON.parse(String(formData.get("items") ?? "[]")),
-    });
-  } catch {
-    return { ok: false, message: "请检查邮箱、商品数量与交付所需信息" };
-  }
-
-  // 人机验证（后台开启后生效；token 一次性，只在此校验一次）
+    return rejectedCheckout("登录状态已变化，请刷新结算页，确认下单账户后重新提交。");
+  const email = String(formData.get("email") ?? "").trim().toLowerCase();
+  const checkoutKey = String(formData.get("checkoutKey") ?? "");
   const humanError = await humanVerificationError(formData);
-  if (humanError) return { ok: false, message: humanError };
+  if (humanError) return rejectedCheckout(humanError);
 
   try {
-    const result = await createOrder({
-      email: parsed.email,
-      items: parsed.items,
-      note: parsed.note,
-      checkoutKey: parsed.checkoutKey,
-    }, buyer?.id);
-    const closed = result.status === "closed";
-    let message = "订单已创建，请先保存查单密码";
-    if (closed) message = "订单已关闭，请保存查单密码以便核对";
-    else if (result.status === "reconciling") message = "订单正在核实，请勿重复付款";
-    else if (result.status === "pending" && !result.paymentUrl) message = "订单待付款，请查看订单状态以获取付款链接";
-    else if (result.status === "paid" || result.status === "completed") message = "订单已付款，请保存查单密码";
-    return {
-      ok: true,
-      message,
-      data: {
-        purchasedItems: closed ? [] : parsed.items.map(({skuId, quantity}) => ({skuId, quantity})),
-        orderNo: result.orderNo,
-        queryPassword: result.queryPassword,
-        totalDisplay: formatMoney(result.totalCents),
-        paymentUrl: result.paymentUrl,
-      },
-    };
+    if (formData.get("intent") === "recover") {
+      if (!checkoutSchema.shape.email.safeParse(email).success || !checkoutSchema.shape.checkoutKey.safeParse(checkoutKey).success)
+        return { ok: false, message: "请填写原下单邮箱，并在提交订单的标签页取回回执。" };
+      const result = await recoverCheckout(checkoutKey, email, buyer?.id);
+      if (!result) return { ok: false, message: "尚未查到这次提交的订单，请核对邮箱，稍后重试。" };
+      return checkoutReceipt(result);
+    }
+
+    let parsed: z.infer<typeof checkoutSchema>;
+    try {
+      parsed = checkoutSchema.parse({ email, checkoutKey, note: formData.get("note") || undefined,
+        items: JSON.parse(String(formData.get("items") ?? "[]")) });
+    } catch {
+      return rejectedCheckout("请检查邮箱、商品数量与交付所需信息");
+    }
+    const result = await createOrder(parsed, buyer?.id);
+    return checkoutReceipt(result, parsed.items);
   } catch (err) {
-    if (err instanceof OrderError)
-      return { ok: false, message: err.message, refreshQuote: ["PRICE_CHANGED", "FIELDS_CHANGED", "OUT_OF_STOCK", "PRODUCT_NOT_FOUND"].includes(err.code) };
+    if (err instanceof OrderError) {
+      if (err instanceof ReceiptUnavailable)
+        return { ok: false, message: err.message, releaseCheckoutKey: true, receiptOrderNo: err.orderNo };
+      if (err.code === "CHECKOUT_OWNER_CHANGED")
+        return { ok: false, message: err.message, releaseCheckoutKey: true };
+      if (["PRICE_CHANGED", "FIELDS_CHANGED", "OUT_OF_STOCK", "PRODUCT_NOT_FOUND"].includes(err.code))
+        return rejectedCheckout(err.message, true);
+      if (["NO_PAYMENT_CHANNEL", "INVALID_INPUT", "ORDER_NO_COLLISION"].includes(err.code))
+        return rejectedCheckout(err.message);
+      return { ok: false, message: err.message };
+    }
     console.error("[checkout]", errorCategory(err));
     return { ok: false, message: "下单失败，请稍后重试" };
   }
+}
+
+function checkoutReceipt(result: CreateOrderResult, items?: { skuId: number; quantity: number }[]): CheckoutResult {
+  const closed = result.status === "closed";
+  let message = items ? "订单已创建，请先保存查单密码" : "已取回订单回执，请保存查单密码";
+  if (closed) message = "订单已关闭，请保存查单密码以便核对";
+  else if (result.status === "reconciling") message = "订单正在核实，请勿重复付款";
+  else if (result.status === "pending" && !result.paymentUrl) message = "订单待付款，请查看订单状态以获取付款链接";
+  else if (result.status === "paid" || result.status === "completed") message = "订单已付款，请保存查单密码";
+  return { ok: true, message, data: {
+    recovered: !items,
+    purchasedItems: closed || !items ? [] : items.map(({ skuId, quantity }) => ({ skuId, quantity })),
+    orderNo: result.orderNo, queryPassword: result.queryPassword,
+    totalDisplay: formatMoney(result.totalCents), paymentUrl: result.paymentUrl,
+  } };
 }
 
 export interface QuerySuccess {

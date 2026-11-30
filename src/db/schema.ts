@@ -70,6 +70,7 @@ export const adminSessions = pgTable(
 export const categories = pgTable("categories", {
   id: serial("id").primaryKey(),
   slug: text("slug").notNull().unique(),
+  editVersion: integer("edit_version").notNull().default(1),
   name: text("name").notNull(),
   description: text("description").notNull().default(""),
   sortOrder: integer("sort_order").notNull().default(0),
@@ -84,6 +85,7 @@ export const products = pgTable(
     id: serial("id").primaryKey(),
     categoryId: integer("category_id").references(() => categories.id, { onDelete: "set null" }),
     slug: text("slug").notNull().unique(),
+    editVersion: integer("edit_version").notNull().default(1),
     name: text("name").notNull(),
     description: text("description").notNull().default(""),
     /** 上架状态 */
@@ -219,6 +221,8 @@ export const payments = pgTable(
       .references(() => orders.id, { onDelete: "cascade" }),
     /** 网关标识：litepay | mock */
     channel: text("channel", { enum: ["litepay", "mock"] }).notNull(),
+    /** 建单时的 LitePay 接口根地址。历史记录的来源无法从当前店铺设置推断。 */
+    gatewayOrigin: text("gateway_origin"),
     /** LitePay 按建单时的密钥签回调；主动撤销仍使用网关当前凭据。 */
     callbackTokenEnc: text("callback_token_enc"),
     /** 网关交易号（trade_id）；创建响应丢失时为 null */

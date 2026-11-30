@@ -8,7 +8,7 @@ vi.mock("react", async (original) => ({
   useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => CartItem[]) => getSnapshot(),
 }));
 
-const item = { skuId: 1, skuName: "月付", fulfillmentType: "auto" as const, inputFields: [], slug: "basic", name: "基础版", inStock: true, priceCents: 100 };
+const item = { skuId: 1, skuName: "月付", fulfillmentType: "auto" as const, inputFields: [], slug: "basic", name: "基础版", priceCents: 100 };
 
 async function cartFrom(storage: Pick<Storage, "setItem" | "getItem">, locks?: Pick<LockManager, "request">) {
   vi.stubGlobal("window", { localStorage: storage, navigator: { locks } });

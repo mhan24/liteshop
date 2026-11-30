@@ -1,0 +1,51 @@
+import { useSyncExternalStore } from "react";
+
+/** 每个标签页按账户和邮箱暂存未确认的结算凭据。浏览器禁用存储时仍可在本页重试。 */
+const memory = new Map<string, string>();
+const change = "liteshop:pending-checkout";
+
+export function checkoutScope(buyerId?: number) {
+  return `liteshop_pending_checkout:${buyerId ?? "guest"}:`;
+}
+
+function subscribePendingCheckout(notify: () => void) {
+  window.addEventListener(change, notify);
+  return () => window.removeEventListener(change, notify);
+}
+
+function hasPendingCheckout(scope: string) {
+  if (Array.from(memory.keys()).some((key) => key.startsWith(scope))) return true;
+  try {
+    return Object.keys(sessionStorage).some((key) => key.startsWith(scope));
+  } catch {
+    return false;
+  }
+}
+
+export function useHasPendingCheckout(scope: string) {
+  return useSyncExternalStore(subscribePendingCheckout, () => hasPendingCheckout(scope), () => false);
+}
+
+export async function pendingCheckout(scope: string, email: string, recover: boolean) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(email.trim().toLowerCase()));
+  const slot = scope + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  let key = memory.get(slot);
+  try { key ??= sessionStorage.getItem(slot) ?? undefined; } catch { /* 只用内存。 */ }
+  const isNew = !key;
+  if (!key) {
+    if (recover) return null;
+    key = crypto.randomUUID();
+    try { sessionStorage.setItem(slot, key); } catch { /* 只用内存。 */ }
+  }
+  memory.set(slot, key);
+  window.dispatchEvent(new Event(change));
+  return { slot, key, isNew };
+}
+
+export function forgetCheckout({ slot, key }: { slot: string; key: string }) {
+  if (memory.get(slot) === key) memory.delete(slot);
+  try {
+    if (sessionStorage.getItem(slot) === key) sessionStorage.removeItem(slot);
+  } catch { /* 只用内存。 */ }
+  window.dispatchEvent(new Event(change));
+}

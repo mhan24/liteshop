@@ -5,8 +5,8 @@ import { cards, notifications, skus, telegramCooldowns } from "@/db/schema";
 import { formatMoney } from "@/lib/money";
 import { revealSecret } from "@/lib/secret-box";
 import type { Tx } from "./db-tx";
-import { leaseAvailable, nextLease } from "./queue-lease";
-import { getConfig } from "./settings";
+import { leaseAvailable, nextLease, readySince } from "./queue-lease";
+import { readConfig, type AppConfig } from "./settings";
 
 /**
  * 运营通知：需要人工关注的事件写入 notifications 发件箱（与业务同一事务），
@@ -140,16 +140,14 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
   return { ok: false, error: `HTTP ${res.status} ${detail}`.trim() };
 }
 
-async function telegramTarget(): Promise<{ token: string; chatId: string } | null> {
-  const c = await getConfig();
+function telegramTarget(c: AppConfig): { token: string; chatId: string } | null {
   const token = revealSecret(c.telegramBotTokenEnc);
   return c.telegramEnabled && token && c.telegramChatId ? { token, chatId: c.telegramChatId } : null;
 }
 
 /** cron 调用：投递待发通知 */
 export async function flushNotifications(limit = 20, signal?: AbortSignal): Promise<{ sent: number; failed: number; skipped: boolean }> {
-  const target = await telegramTarget();
-  if (!target) return { sent: 0, failed: 0, skipped: true };
+  if (!telegramTarget(await readConfig())) return { sent: 0, failed: 0, skipped: true };
   const ready = and(isNull(notifications.sentAt), lt(notifications.attempts, MAX_ATTEMPTS), leaseAvailable(notifications.leaseUntil));
 
   // 超过 24 小时未发出的积压直接放弃（标记 attempts 上限，保留记录供排查）
@@ -161,10 +159,10 @@ export async function flushNotifications(limit = 20, signal?: AbortSignal): Prom
     );
 
   const pending = await db
-    .select()
+    .select({ id: notifications.id, leaseUntil: notifications.leaseUntil })
     .from(notifications)
     .where(ready)
-    .orderBy(asc(notifications.id))
+    .orderBy(readySince(notifications.leaseUntil, notifications.createdAt), asc(notifications.id))
     .limit(limit);
   let sent = 0;
   let failed = 0;
@@ -174,12 +172,13 @@ export async function flushNotifications(limit = 20, signal?: AbortSignal): Prom
     signal?.throwIfAborted();
     const id = eq(notifications.id, n.id);
     const [claim] = await db.update(notifications).set({ leaseUntil: nextLease }).where(and(id, ready))
-      .returning({ until: notifications.leaseUntil });
+      .returning({ until: notifications.leaseUntil, text: notifications.text });
     if (!claim) continue;
     const owned = and(id, eq(notifications.leaseUntil, claim.until!));
-    const r = await sendTelegram(target.token, target.chatId, n.text, signal);
-    if (r.rateLimited) {
-      await db.update(notifications).set({ leaseUntil: null }).where(owned);
+    const target = telegramTarget(await readConfig());
+    const r = target ? await sendTelegram(target.token, target.chatId, claim.text, signal) : null;
+    if (!r || r.rateLimited) {
+      await db.update(notifications).set({ leaseUntil: n.leaseUntil }).where(owned);
       return { sent, failed, skipped: true };
     }
     if (r.ok) {
@@ -189,7 +188,8 @@ export async function flushNotifications(limit = 20, signal?: AbortSignal): Prom
     } else {
       await db
         .update(notifications)
-        .set({ attempts: sql`${notifications.attempts} + 1`, lastError: (r.error ?? "unknown").slice(0, 500), leaseUntil: null })
+        .set({ attempts: sql`${notifications.attempts} + 1`, lastError: (r.error ?? "unknown").slice(0, 500),
+          leaseUntil: sql`statement_timestamp()` })
         .where(owned);
       failed += 1;
     }
@@ -199,8 +199,9 @@ export async function flushNotifications(limit = 20, signal?: AbortSignal): Prom
 
 /** 后台「发送测试消息」：直接发送（不入发件箱），返回 Telegram 的结果 */
 export async function sendTestNotification(): Promise<TelegramResult> {
-  const target = await telegramTarget();
+  const config = await readConfig();
+  const target = telegramTarget(config);
   if (!target) return { ok: false, error: "请先启用并填写 Bot Token 与 Chat ID" };
-  const siteName = (await getConfig()).siteName || "liteshop";
+  const siteName = config.siteName || "liteshop";
   return sendTelegram(target.token, target.chatId, `✅ ${siteName} 运营通知测试\n收到这条消息说明 Telegram 通知配置正常。`);
 }

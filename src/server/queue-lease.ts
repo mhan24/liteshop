@@ -7,3 +7,8 @@ export const nextLease = sql`date_trunc('milliseconds', statement_timestamp()) +
 export function leaseAvailable(until: SQLWrapper) {
   return or(isNull(until), lte(until, sql`statement_timestamp()`));
 }
+
+// 首次按入队时间排。失败时把租约结束时间置为当前时间，排在当时积压的消息之后。
+export function readySince(until: SQLWrapper, createdAt: SQLWrapper) {
+  return sql`coalesce(${until}, ${createdAt})`;
+}

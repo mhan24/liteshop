@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Tx } from "./db-tx";
@@ -28,43 +29,60 @@ const secret = () =>
     .catch("")
     .transform((v) => (isEncryptedSecret(v) ? v : ""));
 
+const configGroups = {
+  site: {
+    siteName: str(),
+    siteUrl: origin,
+    supportUrl: str(),
+    lowStockThreshold: int(5),
+  },
+  litepay: {
+    litepayEnabled: bool(false),
+    litepayApiBase: origin,
+    litepayTokenEnc: secret(),
+    litepayTimeoutSeconds: int(600, 120, 86_400),
+    litepayCurrencies: str(),
+    litepayReselect: bool(true),
+  },
+  smtp: {
+    smtpEnabled: bool(false),
+    smtpHost: str(),
+    smtpPort: int(465, 1, 65_535),
+    smtpSecure: bool(true),
+    smtpUser: str(),
+    smtpPassEnc: secret(),
+    smtpFrom: str(),
+  },
+  turnstile: {
+    turnstileEnabled: bool(false),
+    turnstileSiteKey: str(),
+    turnstileSecretEnc: secret(),
+    turnstileFallback: bool(false),
+  },
+  telegram: {
+    telegramEnabled: bool(false),
+    telegramBotTokenEnc: secret(),
+    telegramChatId: str(),
+  },
+};
+
 export const configSchema = z.object({
-  /* 站点 */
-  siteName: str(),
-  siteUrl: origin,
-  supportUrl: str(),
-  lowStockThreshold: int(5),
-  /* LitePay 网关 */
-  litepayEnabled: bool(false),
-  litepayApiBase: origin,
-  litepayTokenEnc: secret(),
-  litepayTimeoutSeconds: int(600, 120, 86_400),
-  litepayCurrencies: str(),
-  litepayReselect: bool(true),
-  /* 交付邮件（SMTP） */
-  smtpEnabled: bool(false),
-  smtpHost: str(),
-  smtpPort: int(465, 1, 65_535),
-  smtpSecure: bool(true),
-  smtpUser: str(),
-  smtpPassEnc: secret(),
-  smtpFrom: str(),
-  /* Cloudflare Turnstile 人机验证 */
-  turnstileEnabled: bool(false),
-  turnstileSiteKey: str(),
-  turnstileSecretEnc: secret(),
-  turnstileFallback: bool(false),
-  /* 运营通知（Telegram） */
-  telegramEnabled: bool(false),
-  telegramBotTokenEnc: secret(),
-  telegramChatId: str(),
+  ...configGroups.site, ...configGroups.litepay, ...configGroups.smtp, ...configGroups.turnstile, ...configGroups.telegram,
 });
 
 export type AppConfig = z.infer<typeof configSchema>;
+export type ConfigGroup = keyof typeof configGroups;
+
+/** 只把本组配置的摘要交给表单。更换密文也会改变版本。 */
+export function configVersion(config: AppConfig, group: ConfigGroup): string {
+  const keys = Object.keys(configGroups[group]) as (keyof AppConfig)[];
+  return createHash("sha256").update(JSON.stringify(keys.map((key) => config[key]))).digest("hex");
+}
 
 let cache: Promise<AppConfig> | null = null;
 
-async function load(): Promise<AppConfig> {
+/** Worker 与 Web 进程独立。投递渠道直接取库里已提交的配置。 */
+export async function readConfig(): Promise<AppConfig> {
   const rows = await db.select({ data: appConfig.data }).from(appConfig).where(eq(appConfig.id, 1)).limit(1);
   return configSchema.parse(rows[0]?.data ?? {});
 }
@@ -72,7 +90,7 @@ async function load(): Promise<AppConfig> {
 /** 当前配置（进程内缓存） */
 export function getConfig(): Promise<AppConfig> {
   if (!cache) {
-    cache = load();
+    cache = readConfig();
     cache.catch(() => {
       cache = null; // 数据库暂时不可用时不缓存失败结果
     });
@@ -128,8 +146,7 @@ export interface SmtpConfig {
   from: string;
 }
 
-export async function getSmtpConfig(): Promise<SmtpConfig> {
-  const c = await getConfig();
+export function smtpConfig(c: AppConfig): SmtpConfig {
   return {
     enabled: c.smtpEnabled,
     host: c.smtpHost,
@@ -139,6 +156,10 @@ export async function getSmtpConfig(): Promise<SmtpConfig> {
     pass: revealSecret(c.smtpPassEnc),
     from: c.smtpFrom,
   };
+}
+
+export async function getSmtpConfig(): Promise<SmtpConfig> {
+  return smtpConfig(await getConfig());
 }
 
 /* ===== Turnstile 人机验证（下单与查单两个公开入口共用） ===== */

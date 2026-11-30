@@ -64,7 +64,7 @@ describe("下单人机验证（checkoutAction）", () => {
 
   it("未开启验证：无 token 正常下单（现状回归）", async () => {
     const fetchMock = stubSiteverify(true);
-    const result = await checkoutAction(null, checkoutForm());
+    const result = await checkoutAction(checkoutForm());
     expect(result.ok).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -72,7 +72,7 @@ describe("下单人机验证（checkoutAction）", () => {
   it("开启验证且未提供 token：拒绝，不触发 siteverify", async () => {
     await enforceTurnstile(false);
     const fetchMock = stubSiteverify(true);
-    const result = await checkoutAction(null, checkoutForm());
+    const result = await checkoutAction(checkoutForm());
     expect(result.ok).toBe(false);
     expect(result.message).toContain("人机验证");
     expect(fetchMock).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ describe("下单人机验证（checkoutAction）", () => {
   it("开启验证且 token 有效：放行并调用一次 siteverify", async () => {
     await enforceTurnstile(false);
     const fetchMock = stubSiteverify(true);
-    const result = await checkoutAction(null, checkoutForm("good-token"));
+    const result = await checkoutAction(checkoutForm("good-token"));
     expect(result.ok).toBe(true);
     expect(result.data?.orderNo).toMatch(/^LS/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -91,7 +91,7 @@ describe("下单人机验证（checkoutAction）", () => {
   it("开启验证且 siteverify 判失败：拒绝下单", async () => {
     await enforceTurnstile(false);
     stubSiteverify(false);
-    const result = await checkoutAction(null, checkoutForm("bad-token"));
+    const result = await checkoutAction(checkoutForm("bad-token"));
     expect(result.ok).toBe(false);
     expect(result.message).toContain("人机验证");
     expect(await db.select().from(orders)).toHaveLength(0);
@@ -100,7 +100,7 @@ describe("下单人机验证（checkoutAction）", () => {
   it("降级开关开启：空 token 放行且不调 siteverify", async () => {
     await enforceTurnstile(true);
     const fetchMock = stubSiteverify(true);
-    const result = await checkoutAction(null, checkoutForm(""));
+    const result = await checkoutAction(checkoutForm(""));
     expect(result.ok).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });

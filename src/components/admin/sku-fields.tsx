@@ -10,10 +10,7 @@ export function SkuFields({ sku }: { sku?: SkuView }) {
   const [type, setType] = useState(sku?.fulfillmentType ?? "auto");
   return <fieldset className="grid gap-3 rounded-sm border border-line p-4 sm:col-span-2 sm:grid-cols-2">
     <legend className="px-2 text-sm font-medium">{sku ? sku.name : "新规格"}</legend>
-    {sku && <>
-      <input type="hidden" name="skuId" value={sku.id} />
-      <input type="hidden" name="editVersion" value={sku.editVersion} />
-    </>}
+    {sku && <input type="hidden" name="skuId" value={sku.id} />}
     <div><Label htmlFor={id+"-name"}>规格名称</Label><Input id={id+"-name"} name="skuName" required maxLength={100} defaultValue={sku?.name} /></div>
     <div><Label htmlFor={id+"-code"}>SKU 编码（字母、数字、短横线或下划线）</Label><Input id={id+"-code"} name="code" required maxLength={64} defaultValue={sku?.code} /></div>
     <div>

@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
+import { buyers } from "@/db/identity";
 import { cards, orders, payments, skus } from "@/db/schema";
 import * as buyerSessions from "@/server/buyers";
+import { recoverCheckout } from "@/server/checkout";
 import * as gateways from "@/server/payments";
 import { createOrder, OrderError } from "@/server/orders";
 import * as orderNumbers from "@/lib/order-no";
@@ -10,6 +12,7 @@ import { cancelOrderAction, checkoutAction, queryOrderAction, resumePaymentActio
 import { mockAdapter } from "@/server/payments/mock";
 import { resetRateLimit } from "@/lib/rate-limit";
 import { verifyQueryPassword } from "@/lib/query-password";
+import { env } from "@/lib/env";
 import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => new Map() }));
@@ -81,6 +84,85 @@ describe("游客下单（createOrder）", () => {
     expect(allCards.every((c) => c.status === "available")).toBe(true);
   });
 
+  it("回执恢复只读取原邮箱和账户的既有订单，独立于当前购物车和网关", async () => {
+    const { skuId } = await seedAutoProduct("receipt-restore", 3, 125);
+    const input = { email: "receipt@example.test", checkoutKey: crypto.randomUUID(),
+      items: [{ skuId, quantity: 2, unitPriceCents: 125 }] };
+    const order = await createOrder(input);
+    const form = new FormData();
+    form.set("intent", "recover");
+    form.set("buyerId", "");
+    form.set("checkoutKey", input.checkoutKey);
+    const gateway = vi.spyOn(gateways, "getActiveGateway").mockResolvedValue(null);
+    const session = vi.spyOn(buyerSessions, "currentBuyer");
+    try {
+      form.set("email", "other@example.test");
+      const wrongEmail = await checkoutAction(form);
+      expect(wrongEmail.ok).toBe(false);
+      expect(wrongEmail.releaseCheckoutKey).toBeUndefined();
+      form.set("email", input.email);
+      session.mockResolvedValue({ id: 123, email: input.email });
+      form.set("buyerId", "123");
+      expect(await checkoutAction(form)).toMatchObject({ ok: false });
+      session.mockResolvedValue(null);
+      form.set("buyerId", "");
+      expect(await checkoutAction(form)).toMatchObject({ ok: true, data: {
+        orderNo: order.orderNo, queryPassword: order.queryPassword, totalDisplay: "$2.50",
+        recovered: true, purchasedItems: [],
+      } });
+      form.set("checkoutKey", crypto.randomUUID());
+      const missing = await checkoutAction(form);
+      expect(missing.ok).toBe(false);
+      expect(missing.releaseCheckoutKey).toBeUndefined();
+      expect(gateway).not.toHaveBeenCalled();
+      expect(await db.$count(orders)).toBe(1);
+      expect(await db.$count(payments)).toBe(1);
+    } finally {
+      gateway.mockRestore();
+      session.mockRestore();
+    }
+  });
+
+  it("游客单认领后，只有所属会员能重放下单或找回原回执", async () => {
+    const { skuId } = await seedAutoProduct("claimed-receipt", 2);
+    const input = { email: "claim@example.test", checkoutKey: crypto.randomUUID(),
+      items: [{ skuId, quantity: 1, unitPriceCents: 100 }] };
+    const original = await createOrder(input);
+    const [owner] = await db.insert(buyers).values({ email: input.email, passwordHash: "unused" })
+      .returning({ id: buyers.id, email: buyers.email });
+    expect(await buyerSessions.claimGuestOrder(owner!, original.orderNo, original.queryPassword)).toBe(true);
+
+    const wrongOwner = { code: "CHECKOUT_OWNER_CHANGED", message: expect.not.stringContaining(original.orderNo) };
+    for (const buyerId of [undefined, owner!.id + 1]) {
+      const replies = await Promise.allSettled([
+        createOrder(input, buyerId), recoverCheckout(input.checkoutKey, input.email, buyerId),
+      ]);
+      for (const reply of replies) {
+        expect(reply).toMatchObject({ status: "rejected", reason: wrongOwner });
+        expect(reply).not.toHaveProperty("reason.orderNo");
+      }
+    }
+    const form = new FormData();
+    form.set("buyerId", "");
+    form.set("email", input.email);
+    form.set("checkoutKey", input.checkoutKey);
+    form.set("items", JSON.stringify(input.items));
+    for (const intent of ["create", "recover"]) {
+      form.set("intent", intent);
+      const denied = await checkoutAction(form);
+      expect(denied).toMatchObject({
+        ok: false, releaseCheckoutKey: true, message: expect.not.stringContaining(original.orderNo),
+      });
+      expect(denied).not.toHaveProperty("receiptOrderNo");
+    }
+    await expect(createOrder({ ...input, note: "另一笔订单" }, owner!.id))
+      .rejects.toMatchObject({ code: "CHECKOUT_CONFLICT" });
+    expect(await createOrder(input, owner!.id)).toEqual(original);
+    expect(await recoverCheckout(input.checkoutKey, input.email, owner!.id)).toEqual(original);
+    expect(await db.$count(orders)).toBe(1);
+    expect(await db.$count(payments)).toBe(1);
+  });
+
   it("同总价的规格改价也需逐项重新确认，之后改价或停用网关仍能取回原回执", async () => {
     const a = await seedAutoProduct("quote-a", 1, 110);
     const b = await seedAutoProduct("quote-b", 1, 90);
@@ -96,7 +178,7 @@ describe("游客下单（createOrder）", () => {
     const payment = vi.spyOn(mockAdapter, "createPayment");
     const gateway = vi.spyOn(gateways, "getActiveGateway");
     try {
-      expect(await checkoutAction(null, form)).toMatchObject({ ok: false, refreshQuote: true });
+      expect(await checkoutAction(form)).toMatchObject({ ok: false, refreshQuote: true });
       expect(await db.select().from(orders)).toHaveLength(0);
       expect(await db.select().from(cards).where(eq(cards.status, "available"))).toHaveLength(2);
       expect(payment).not.toHaveBeenCalled();
@@ -104,13 +186,13 @@ describe("游客下单（createOrder）", () => {
       lines[0]!.unitPriceCents = 110;
       lines[1]!.unitPriceCents = 90;
       form.set("items", JSON.stringify(lines));
-      const first = await checkoutAction(null, form);
+      const first = await checkoutAction(form);
       expect(first.ok).toBe(true);
       await db.update(skus).set({ priceCents: 205 }).where(eq(skus.id, a.skuId));
       lines[0]!.unitPriceCents = 205;
       form.set("items", JSON.stringify(lines));
       gateway.mockResolvedValue(null);
-      expect(await checkoutAction(null, form)).toMatchObject({
+      expect(await checkoutAction(form)).toMatchObject({
         ok: true,
         data: { orderNo: first.data!.orderNo, queryPassword: first.data!.queryPassword, totalDisplay: first.data!.totalDisplay },
       });
@@ -142,7 +224,7 @@ describe("游客下单（createOrder）", () => {
     const placing = createOrder(input);
     try {
       const orderNo = await started.promise;
-      const pending = await checkoutAction(null, form);
+      const pending = await checkoutAction(form);
       expect(pending).toMatchObject({ ok: true, message: expect.stringContaining("待付款"), data: { orderNo, paymentUrl: null } });
       finish.resolve();
       const original = await placing;
@@ -160,13 +242,42 @@ describe("游客下单（createOrder）", () => {
       } finally {
         hook.mockRestore();
       }
-      expect(await checkoutAction(null, form)).toMatchObject({ ok: true, message: expect.stringContaining("已付款"),
+      expect(await checkoutAction(form)).toMatchObject({ ok: true, message: expect.stringContaining("已付款"),
         data: { orderNo, queryPassword: pending.data!.queryPassword, paymentUrl: null } });
       expect(gateway).toHaveBeenCalledTimes(1);
     } finally {
       finish.resolve();
       await placing;
       gateway.mockRestore();
+    }
+  });
+
+  it("更换站点密钥后不向买家返回无法查单的密码", async () => {
+    const { skuId } = await seedAutoProduct("receipt-key", 2);
+    const input = { checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, quantity: 1, unitPriceCents: 100 }] };
+    const first = await createOrder(input);
+    const original = env.AUTH_SECRET;
+    const form = new FormData();
+    form.set("intent", "recover");
+    form.set("buyerId", "");
+    form.set("checkoutKey", input.checkoutKey);
+    form.set("email", input.email);
+    try {
+      env.AUTH_SECRET = "test-rotated-local-only-secret-0123456789";
+      const unavailable = { code: "RECEIPT_UNAVAILABLE", orderNo: first.orderNo };
+      await expect(createOrder(input)).rejects.toMatchObject(unavailable);
+      await expect(recoverCheckout(input.checkoutKey, input.email)).rejects.toMatchObject(unavailable);
+      form.set("items", JSON.stringify(input.items));
+      for (const intent of ["create", "recover"]) {
+        form.set("intent", intent);
+        expect(await checkoutAction(form)).toMatchObject({ ok: false, releaseCheckoutKey: true,
+          receiptOrderNo: first.orderNo, message: expect.stringContaining("原查单密码无法恢复") });
+      }
+      expect((await buyerSessions.guestOrder(input.email, first.orderNo, first.queryPassword))?.orderNo).toBe(first.orderNo);
+      expect(await db.$count(orders)).toBe(1);
+    } finally {
+      env.AUTH_SECRET = original;
     }
   });
 
@@ -182,7 +293,7 @@ describe("游客下单（createOrder）", () => {
       for (const [displayed, current] of [["", member], ["7", null], ["8", member]] as const) {
         form.set("buyerId", displayed);
         session.mockResolvedValue(current);
-        expect(await checkoutAction(null, form)).toMatchObject({ ok: false, message: expect.stringContaining("登录状态已变化") });
+        expect(await checkoutAction(form)).toMatchObject({ ok: false, message: expect.stringContaining("登录状态已变化") });
       }
       expect(await db.select().from(orders)).toHaveLength(0);
       expect(await db.select().from(cards).where(eq(cards.status, "available"))).toHaveLength(1);
@@ -228,12 +339,12 @@ describe("游客下单（createOrder）", () => {
     form.set("checkoutKey", crypto.randomUUID());
     form.set("items", JSON.stringify([{ skuId, unitPriceCents: 100, quantity: 1 }]));
     try {
-      const receipt = await checkoutAction(null, form);
+      const receipt = await checkoutAction(form);
       expect(receipt).toMatchObject({
         ok: true, message: expect.stringContaining("已关闭"),
         data: { purchasedItems: [], queryPassword: expect.any(String), paymentUrl: null },
       });
-      expect(await checkoutAction(null, form)).toEqual(receipt);
+      expect(await checkoutAction(form)).toEqual(receipt);
       expect(adapter).toHaveBeenCalledTimes(1);
       expect(await db.$count(cards, eq(cards.status, "available"))).toBe(1);
     } finally {

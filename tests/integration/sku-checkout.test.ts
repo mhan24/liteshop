@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { json } from "node:stream/consumers";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { cards, deliveries, orderItems, orders, payments, skus } from "@/db/schema";
-import { createOrder, adminCloseOrder, manualFulfill, sweepExpired } from "@/server/orders";
+import { cards, deliveries, notifications, orderItems, orders, payments, skus } from "@/db/schema";
+import { createOrder, adminCloseOrder, handlePaymentWebhook, manualFulfill, resolveReconcilingAsNotCreated, sweepExpired } from "@/server/orders";
+import { listOperations } from "@/server/operations";
 import { queryOrder } from "@/server/order-query";
 import { mockAdapter } from "@/server/payments/mock";
-import { litepayAdapter } from "@/server/payments/litepay";
+import * as gateways from "@/server/payments";
+import { getLitepayConfig, litepayAdapter, toGatewayRuntime } from "@/server/payments/litepay";
+import { updateConfig } from "@/server/settings";
 import { lipayTestHelpers } from "./litepay-fixture";
 import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
@@ -25,7 +31,7 @@ describe("SKU 结算与分行履约", () => {
     expect(await db.select().from(payments)).toHaveLength(1);
     expect(await db.select().from(cards).where(eq(cards.status, "reserved"))).toHaveLength(1);
     await expect(createOrder({ ...input, email: "different@test.dev" })).rejects.toMatchObject({ code: "CHECKOUT_CONFLICT" });
-    await expect(createOrder(input, 3)).rejects.toMatchObject({ code: "CHECKOUT_CONFLICT" });
+    await expect(createOrder(input, 3)).rejects.toMatchObject({ code: "CHECKOUT_OWNER_CHANGED" });
   });
 
   it("同一商品的自动与人工规格独立锁库存、计价和交付，人工交付只执行一次", async () => {
@@ -119,6 +125,64 @@ describe("SKU 结算与分行履约", () => {
     } finally {
       request.mockRestore();
     }
+  });
+
+  it("切换收款网关后，另一网关对陌生交易的撤销回执不能释放原库存", async () => {
+    const requests: string[][] = [[], []];
+    const servers = requests.map((received) => createServer(async (req, res) => {
+      const { order_id, trade_id, amount } = await json(req) as { order_id: string; trade_id?: string; amount?: number };
+      received.push(req.url!);
+      const trade = trade_id ?? "local-trade";
+      // Like LitePay, a new installation can acknowledge a cancellation intent for an unseen order.
+      const data = req.url!.endsWith("/cancel-transaction") ? { order_id, trade_id: trade } :
+        { order_id, amount, trade_id: trade, status: 1, expiration_time: 120, payment_url: "https://cashier.test/pay/" + trade };
+      res.end(JSON.stringify({ status_code: 200, message: "success", data }));
+    }));
+    try {
+      const [first, second] = await Promise.all(servers.map(async (server) => {
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        return "http://127.0.0.1:" + (server.address() as AddressInfo).port;
+      }));
+      await lipayTestHelpers.configureGateway();
+      await updateConfig({ litepayApiBase: first });
+      vi.spyOn(gateways, "getActiveGateway").mockImplementation(async () => ({
+        type: "litepay", runtime: toGatewayRuntime(await getLitepayConfig()),
+      }));
+      const { skuId } = await seedAutoProduct("gateway-change", 1);
+      const { orderNo } = await createOrder({ email: "a@test.dev", checkoutKey: crypto.randomUUID(),
+        items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+      await updateConfig({ litepayApiBase: second });
+      await adminCloseOrder(orderNo, "staff");
+      expect((await db.select().from(orders))[0]).toMatchObject({ status: "reconciling", cancelRequestedAt: null });
+      expect((await db.select().from(cards))[0]!.status).toBe("reserved");
+      await updateConfig({ litepayApiBase: first });
+      await sweepExpired();
+      expect(requests).toEqual([["/api/v1/order/create-order"], []]);
+      expect(await db.select().from(notifications).where(eq(notifications.kind, "order_reconciling"))).toHaveLength(1);
+      const callback = lipayTestHelpers.signedNotify({ orderNo, providerRef: "local-trade", amountCents: 100, status: 2 });
+      expect((await handlePaymentWebhook("litepay", callback)).handled).toBe(true);
+      expect((await db.select().from(orders))[0]!.status).toBe("completed");
+      expect((await db.select().from(cards))[0]!.status).toBe("sold");
+    } finally {
+      await Promise.all(servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))));
+    }
+  });
+
+  it("升级前缺少来源的支付保留 HTTPS 链接，到期后进入后台待核款", async () => {
+    const { r, order, payment } = await lipayTestHelpers.prepareLitepayOrder("no-gateway-snapshot", 1, 1);
+    await db.update(payments).set({ gatewayOrigin: null }).where(eq(payments.id, payment.id));
+    const query = () => queryOrder(order.email, order.orderNo, r.queryPassword);
+    expect((await query())?.paymentUrl).toBe(payment.paymentUrl);
+    await db.update(orders).set({ expiresAt: new Date(0) }).where(eq(orders.id, order.id));
+    expect((await query())?.paymentUrl).toBeNull();
+    const cancel = vi.spyOn(litepayAdapter, "cancelPayment");
+    await sweepExpired();
+    await sweepExpired();
+    expect(cancel).not.toHaveBeenCalled();
+    expect((await db.select().from(orders))[0]).toMatchObject({ status: "reconciling", cancelRequestedAt: null });
+    expect((await listOperations("review", 1)).rows.map((o) => o.orderNo)).toEqual([order.orderNo]);
+    expect((await resolveReconcilingAsNotCreated(order.orderNo, "staff")).ok).toBe(true);
+    expect((await db.select().from(cards))[0]!.status).toBe("available");
   });
 
   it("网关撤销结果不明时继续占卡，worker 恢复后只在网关确认时释放", async () => {

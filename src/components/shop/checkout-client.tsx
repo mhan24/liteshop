@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { formatMoney } from "@/lib/money";
-import { checkoutRequestIdentity } from "@/lib/checkout-request";
+import { checkoutScope, forgetCheckout, pendingCheckout, useHasPendingCheckout } from "@/lib/pending-checkout";
 import type { TurnstileClientConfig } from "@/server/settings";
 import type { Buyer } from "@/server/buyers";
 
@@ -69,44 +69,40 @@ export function CheckoutClient({
         }
       : { ...row, stock: 0 };
   });
-  const pendingKey = useRef({ signature: "", key: "" });
+  const scope = checkoutScope(buyer?.id);
+  const hasPending = useHasPendingCheckout(scope);
+  const pendingKey = useRef<Awaited<ReturnType<typeof pendingCheckout>>>(null);
   const [state, formAction, pending] = useActionState(
-    async (prev: CheckoutResult | null, form: FormData): Promise<CheckoutResult> => {
-      const lines = items.map((row) => ({
-        skuId: row.skuId,
-        quantity: row.quantity,
-        inputValues: Object.fromEntries(
-          row.inputFields.map((field, index) => [
-            field,
-            String(form.get(`field-${row.skuId}-${index}`) ?? "").trim(),
-          ])
-        ),
-        unitPriceCents: row.priceCents,
-      }));
-      form.set("buyerId", String(buyer?.id ?? ""));
-      form.set("items", JSON.stringify(lines));
-      const payload = checkoutRequestIdentity(buyer?.id ?? null, String(form.get("email") ?? ""),
-        String(form.get("note") ?? ""), lines);
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(payload));
-      const signature = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(
-        ""
-      );
-      const storageKey = `liteshop_checkout_${signature}`;
-      if (pendingKey.current.signature !== signature)
-        pendingKey.current = { signature, key: crypto.randomUUID() };
-      // 页面刷新或网络中断后，重发相同结算请求时复用该标签页的幂等键。
-      try {
-        pendingKey.current.key = sessionStorage.getItem(storageKey) || pendingKey.current.key;
-        sessionStorage.setItem(storageKey, pendingKey.current.key);
-      } catch {
-        /* 私密浏览时复用当前组件中的幂等键。 */
+    async (_prev: CheckoutResult | null, form: FormData): Promise<CheckoutResult> => {
+      const recover = form.get("intent") === "recover";
+      const email = String(form.get("email") ?? "");
+      const ticket = await pendingCheckout(scope, email, recover);
+      if (!ticket) return { ok: false, message: "此标签页没有该邮箱的待取回回执，请核对原下单邮箱。" };
+      pendingKey.current = ticket;
+      const request = new FormData();
+      request.set("buyerId", String(buyer?.id ?? ""));
+      request.set("email", email);
+      request.set("checkoutKey", ticket.key);
+      request.set("cfToken", String(form.get("cfToken") ?? ""));
+      if (recover) {
+        request.set("intent", "recover");
+      } else {
+        request.set("note", String(form.get("note") ?? ""));
+        const lines = items.map((row) => ({
+          skuId: row.skuId,
+          quantity: row.quantity,
+          inputValues: Object.fromEntries(row.inputFields.map((field, i) => [
+            field, String(form.get(`field-${row.skuId}-${i}`) ?? "").trim(),
+          ])),
+          unitPriceCents: row.priceCents,
+        }));
+        request.set("items", JSON.stringify(lines));
       }
-      form.set("checkoutKey", pendingKey.current.key);
       let result: CheckoutResult;
       try {
-        result = await checkoutAction(prev, form);
+        result = await checkoutAction(request);
       } catch {
-        return { ok: false, message: "未收到结算回执，请保留当前下单信息，再次提交以查询结果。" };
+        return { ok: false, message: "未收到结算回执，请用原下单邮箱取回。" };
       }
       if (result.refreshQuote) setAttempt((n) => n + 1);
       return result;
@@ -115,22 +111,25 @@ export function CheckoutClient({
   );
 
   const receipt = state?.ok ? state.data : undefined;
+  useEffect(() => {
+    const ticket = pendingKey.current;
+    // 首次提交被明确拒绝时可丢弃新凭据；一次重试被拒不能排除前一次已经建单。
+    if (ticket && (state?.releaseCheckoutKey || (state?.submissionRejected && ticket.isNew))) {
+      forgetCheckout(ticket);
+      pendingKey.current = null;
+    }
+  }, [state]);
   const handledReceipt = useRef<string | null>(null);
   useEffect(() => {
     if (!receipt || handledReceipt.current === receipt.orderNo) return;
     handledReceipt.current = receipt.orderNo;
     // 买家可能在响应返回前离开页面。仅在收据已展示并完成扣车后释放重试凭据。
-    const { signature, key } = pendingKey.current;
+    const ticket = pendingKey.current;
     const purchasedItems = receipt.purchasedItems;
     async function finish() {
       if (purchasedItems.length) await removePurchased(purchasedItems);
-      const storageKey = `liteshop_checkout_${signature}`;
-      try {
-        if (sessionStorage.getItem(storageKey) === key) sessionStorage.removeItem(storageKey);
-      } catch {
-        /* 私密浏览只保留本组件中的凭据。 */
-      }
-      pendingKey.current = { signature: "", key: "" };
+      if (ticket) forgetCheckout(ticket);
+      pendingKey.current = null;
     }
     void finish();
   }, [receipt, removePurchased]);
@@ -165,7 +164,8 @@ export function CheckoutClient({
             </div>
           </dl>
           <p className="text-sm text-muted">
-            {d.purchasedItems.length ? "本单商品已从购物车扣除。" : "本单商品已保留在购物车。"}
+            {d.recovered ? "已取回原订单回执，请核对购物车后再下单。" :
+              d.purchasedItems.length ? "本单商品已从购物车扣除。" : "本单商品已保留在购物车。"}
           </p>
         </section>
         <aside className="counter-stub counter-summary">
@@ -199,19 +199,33 @@ export function CheckoutClient({
     );
   }
 
-  if (items.length === 0) return <EmptyCart />;
+  const error = state && !state.ok && (
+    <p role="alert" className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2 text-sm text-tint-red-fg">
+      {state.message}
+      {state.receiptOrderNo && <> 订单号 <span className="data select-all">{state.receiptOrderNo}</span></>}
+    </p>
+  );
+  if (!items.length && !hasPending) return (
+    <>
+      {state?.releaseCheckoutKey && error}
+      <EmptyCart />
+    </>
+  );
 
   const total = items.reduce((acc, i) => acc + i.priceCents * i.quantity, 0);
 
   return (
     <form method="post" onSubmit={(event) => {
       event.preventDefault();
-      if (pending || !ready || items.length > 20) return;
+      const submitter = (event.nativeEvent as SubmitEvent).submitter;
+      const recover = !items.length || submitter?.getAttribute("value") === "recover";
+      if (pending || (!recover && (!ready || items.length > 20))) return;
       const form = new FormData(event.currentTarget);
+      if (recover) form.set("intent", "recover");
       startTransition(() => formAction(form));
     }} className="counter-ticket">
       <section className="counter-panel">
-        <h2 className="counter-heading">选购明细</h2>
+        <h2 className="counter-heading">{items.length ? "选购明细" : "取回上次订单"}</h2>
         {quote?.failed && (
           <p role="alert" className="text-sm text-muted">
             读取最新规格失败。{" "}
@@ -289,7 +303,7 @@ export function CheckoutClient({
             </p>
           </div>
 
-          <div className="space-y-1.5">
+          {!!items.length && <div className="space-y-1.5">
             <Label htmlFor="co-note">备注（可选）</Label>
             <Textarea
               id="co-note"
@@ -298,16 +312,9 @@ export function CheckoutClient({
               rows={2}
               placeholder="如有需要补充的信息可填在此处"
             />
-          </div>
+          </div>}
 
-          {state && !state.ok ? (
-            <p
-              role="alert"
-              className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2 text-sm text-tint-red-fg"
-            >
-              {state.message}
-            </p>
-          ) : null}
+          {error}
 
           {human.enabled ? (
             <div className="space-y-1.5">
@@ -324,7 +331,7 @@ export function CheckoutClient({
 
           {!gatewayReady ? (
             <p className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2 text-sm text-tint-red-fg">
-              收款通道暂不可用。已提交过的订单可用原信息重试，取回订单回执。
+              收款通道暂不可用。已提交的订单仍可取回回执。
             </p>
           ) : null}
         </div>
@@ -332,54 +339,60 @@ export function CheckoutClient({
 
       <aside className="counter-stub">
         <div className="counter-summary lg:sticky lg:top-24">
-          <h2 className="counter-heading">订单摘要</h2>
-          <ul className="space-y-2 text-sm">
-            {items.map((item) => (
-              <li key={item.skuId} className="flex justify-between gap-4">
-                <span className="min-w-0 text-muted">
-                  {item.name} · {item.skuName} × {item.quantity}
-                </span>
-                <span>
-                  <span className="data">{formatMoney(item.priceCents * item.quantity)}</span>
-                </span>
-              </li>
-            ))}
-          </ul>
-          <div className="flex items-baseline justify-between border-t border-line pt-4">
-            <span className="text-sm text-muted">应付金额</span>
-            <span className="counter-amount">
-              <span className="data">{formatMoney(total)}</span>
-            </span>
-          </div>
-          <dl className="space-y-2 border-t border-line pt-4 text-xs text-muted">
-            <div className="flex justify-between gap-4">
-              <dt>计价币种</dt>
-              <dd className="font-mono">USD</dd>
+          {!!items.length && <>
+            <h2 className="counter-heading">订单摘要</h2>
+            <ul className="space-y-2 text-sm">
+              {items.map((item) => (
+                <li key={item.skuId} className="flex justify-between gap-4">
+                  <span className="min-w-0 text-muted">
+                    {item.name} · {item.skuName} × {item.quantity}
+                  </span>
+                  <span>
+                    <span className="data">{formatMoney(item.priceCents * item.quantity)}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <div className="flex items-baseline justify-between border-t border-line pt-4">
+              <span className="text-sm text-muted">应付金额</span>
+              <span className="counter-amount">
+                <span className="data">{formatMoney(total)}</span>
+              </span>
             </div>
-            <div className="flex justify-between gap-4">
-              <dt>收款方式</dt>
-              <dd>LitePay 收银台</dd>
-            </div>
-            <div className="flex justify-between gap-4">
-              <dt>发货方式</dt>
-              <dd>
-                {[
-                  ...new Set(
-                    items.map((item) => (item.fulfillmentType === "auto" ? "自动发卡" : "人工交付"))
-                  ),
-                ].join(" / ")}
-              </dd>
-            </div>
-          </dl>
-          <Button
-            type="submit"
-            disabled={pending || !ready || items.length > 20}
-            className="w-full"
-          >
-            {pending ? "正在创建订单…" : !ready ? "正在核对规格…" : `提交订单 · ${formatMoney(total)}`}
-          </Button>
+            <dl className="space-y-2 border-t border-line pt-4 text-xs text-muted">
+              <div className="flex justify-between gap-4">
+                <dt>计价币种</dt>
+                <dd className="font-mono">USD</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt>收款方式</dt>
+                <dd>LitePay 收银台</dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt>发货方式</dt>
+                <dd>
+                  {[
+                    ...new Set(
+                      items.map((item) => (item.fulfillmentType === "auto" ? "自动发卡" : "人工交付"))
+                    ),
+                  ].join(" / ")}
+                </dd>
+              </div>
+            </dl>
+            <Button
+              type="submit"
+              disabled={pending || !ready || items.length > 20}
+              className="w-full"
+            >
+              {pending ? "正在创建订单…" : !ready ? "正在核对规格…" : `提交订单 · ${formatMoney(total)}`}
+            </Button>
+          </>}
+          {hasPending && <Button type="submit" value="recover" formNoValidate
+            variant={items.length ? "outline" : "default"} disabled={pending} className="w-full">
+            取回订单回执
+          </Button>}
           <p className="text-center text-xs leading-5 text-muted">
-            提交后请保存订单号和查单密码，再前往 LitePay 收银台付款。如需售后，请在订单详情中提交申请。
+            {items.length ? "请保存订单号和查单密码，用于查询交付和申请售后。" : "填写原下单邮箱，取回本标签页上次提交的订单号和查单密码。"}
           </p>
         </div>
       </aside>

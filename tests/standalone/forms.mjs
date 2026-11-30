@@ -8,7 +8,8 @@ const base = `http://127.0.0.1:${process.env.PORT}`;
 const admin = `${base}${process.env.ADMIN_PATH}`;
 const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || undefined });
 try {
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   const cart = await page.goto(`${base}/cart`);
   assert.match(cart.headers()["cache-control"] ?? "", /no-store/, "购物车应由当前店铺配置渲染");
   await page.goto(`${admin}/login`);
@@ -32,6 +33,10 @@ try {
   assert.equal(await content.inputValue(), "", "成功后清空已导入的卡密");
 
   await page.goto(`${admin}/settings`);
+  const otherTab = await context.newPage();
+  await otherTab.goto(`${admin}/settings`);
+  const oldSmtp = otherTab.locator("form").filter({ has: otherTab.locator('[name="smtpHost"]') });
+  await oldSmtp.locator('[name="smtpPort"]').fill("2525");
   const smtp = page.locator("form").filter({ has: page.locator('[name="smtpHost"]') });
   const host = smtp.locator('[name="smtpHost"]');
   await host.fill("mail.example.test");
@@ -41,6 +46,12 @@ try {
   assert.equal(await host.inputValue(), "mail.example.test");
   assert.equal(await smtp.locator('[name="smtpPass"]').inputValue(), "");
   assert.match(await smtp.locator('[name="smtpPass"]').getAttribute("placeholder"), /已保存/);
+  await oldSmtp.getByRole("button").click();
+  await oldSmtp.getByText("这组设置已更新，请刷新页面核对后再保存。").waitFor({ timeout: 5000 });
+  assert.equal(await oldSmtp.locator('[name="smtpPort"]').inputValue(), "2525");
+  await otherTab.reload();
+  assert.equal(await oldSmtp.locator('[name="smtpHost"]').inputValue(), "mail.example.test");
+  await otherTab.close();
 
   await page.goto(`${base}/account`);
   const login = page.locator('form').filter({ has: page.locator('[name="password"]') });
@@ -52,7 +63,7 @@ try {
   await checkBuyerFlows(browser, base);
   await page.goto(`${admin}/settings`);
   await checkCatalogCheckout(browser, page, base);
-  await page.close();
+  await context.close();
 } finally {
   await browser.close();
 }

@@ -3,7 +3,8 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { headers } from "next/headers";
 import { env } from "@/lib/env";
 import { errorCategory } from "@/lib/error-category";
-import { getAdminSession, type AdminSession } from "./admin-auth";
+import { audit, getAdminSession, type AdminSession } from "./admin-auth";
+import type { Tx } from "./db-tx";
 
 export interface AdminActionResult {
   ok: boolean;
@@ -11,6 +12,14 @@ export interface AdminActionResult {
 }
 
 export class AdminInputError extends Error {}
+
+/** 创建、撤销运营账号或保存配置时，与退出及改密争用当前会话行直到提交。 */
+export async function auditOwnerWrite(tx: Tx, owner: AdminSession, action: string, detail: string) {
+  const current = await getAdminSession(tx);
+  if (current?.role !== "owner" || current.csrf !== owner.csrf)
+    throw new AdminInputError("店主会话已失效，请重新登录后再操作。");
+  await audit(action, detail, current.username, tx);
+}
 
 type Operation = (session: AdminSession) => Promise<AdminActionResult>;
 

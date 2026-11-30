@@ -1,4 +1,4 @@
-import { and, asc, eq, exists, inArray, ilike, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, ilike, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { cache } from "react";
 import { db } from "@/db";
 import { cards, categories, products, skus } from "@/db/schema";
@@ -7,6 +7,7 @@ export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "p
 
 export interface ProductView {
   id: number;
+  editVersion: number;
   slug: string;
   name: string;
   description: string;
@@ -26,17 +27,25 @@ const cardStock = db
   .select({ skuId: cards.skuId, count: sql<number>`count(*)::int`.as("card_count") })
   .from(cards).where(eq(cards.status, "available")).groupBy(cards.skuId).as("card_stock");
 
+const availableCards = db.$count(cards, and(eq(cards.skuId, skus.id), eq(cards.status, "available")));
+
+function skuStock(cardCount: SQLWrapper) {
+  return sql<number>`case when ${skus.fulfillmentType} = 'manual' then ${skus.manualStock} else coalesce(${cardCount}, 0) end`.mapWith(Number);
+}
+
 async function selectProducts(conditions: SQL[], includeUnlisted = false): Promise<ProductView[]> {
-  const rows = await db
-    .select({ product: products, category: categories, sku: skus, cardCount: cardStock.count })
+  // 全目录按规格汇总一次；有条件时按匹配规格查库存，详情无需扫描整张卡密表。
+  const fullCatalog = conditions.length === 0;
+  const query = db
+    .select({ product: products, category: categories, sku: skus, stock: skuStock(fullCatalog ? cardStock.count : availableCards) })
     .from(products)
     .leftJoin(categories, eq(categories.id, products.categoryId))
-    .leftJoin(skus, eq(skus.productId, products.id))
-    .leftJoin(cardStock, eq(cardStock.skuId, skus.id))
+    .leftJoin(skus, eq(skus.productId, products.id));
+  const rows = await (fullCatalog ? query.leftJoin(cardStock, eq(cardStock.skuId, skus.id)) : query)
     .where(and(...conditions, ...(includeUnlisted ? [] : [eq(products.status, "on"), eq(skus.status, "on")])))
     .orderBy(asc(categories.sortOrder), asc(products.id), asc(skus.id));
   const grouped = new Map<number, ProductView>();
-  for (const { product, category, sku, cardCount } of rows) {
+  for (const { product, category, sku, stock } of rows) {
     let view = grouped.get(product.id);
     if (!view) {
       view = {
@@ -46,7 +55,6 @@ async function selectProducts(conditions: SQL[], includeUnlisted = false): Promi
       grouped.set(product.id, view);
     }
     if (!sku) continue;
-    const stock = sku.fulfillmentType === "manual" ? sku.manualStock : Number(cardCount ?? 0);
     view.skus.push({ id: sku.id, code: sku.code, name: sku.name, priceCents: sku.priceCents,
       status: sku.status, fulfillmentType: sku.fulfillmentType, inputFields: sku.inputFields, stock, ...(includeUnlisted && { editVersion: sku.editVersion }) });
     view.stock += stock;
@@ -87,11 +95,10 @@ export async function listAllProducts(): Promise<ProductView[]> {
 }
 
 export async function getCheckoutSkus(ids: number[]) {
-  const availableCards = db.$count(cards, and(eq(cards.skuId, skus.id), eq(cards.status, "available")));
   return db.select({
     id: skus.id, name: skus.name, productName: products.name, priceCents: skus.priceCents,
     fulfillmentType: skus.fulfillmentType, inputFields: skus.inputFields,
-    stock: sql<number>`case when ${skus.fulfillmentType} = 'manual' then ${skus.manualStock} else ${availableCards} end`.mapWith(Number),
+    stock: skuStock(availableCards),
   }).from(skus).innerJoin(products, eq(products.id, skus.productId))
     .where(and(inArray(skus.id, ids), eq(skus.status, "on"), eq(products.status, "on"))).orderBy(skus.id);
 }

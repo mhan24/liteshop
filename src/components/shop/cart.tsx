@@ -16,7 +16,6 @@ export interface CartItem {
   name: string;
   priceCents: number;
   quantity: number;
-  inStock: boolean;
 }
 
 const STORAGE_KEY = "liteshop_cart_v3";
@@ -35,8 +34,7 @@ function isCartItem(value: unknown): value is CartItem {
     && Array.isArray(item.inputFields) && item.inputFields.every((field) => typeof field === "string")
     && typeof item.slug === "string" && item.slug.length > 0 && typeof item.name === "string"
     && typeof item.priceCents === "number" && Number.isSafeInteger(item.priceCents) && item.priceCents >= 0
-    && typeof item.quantity === "number" && Number.isInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 99
-    && typeof item.inStock === "boolean";
+    && typeof item.quantity === "number" && Number.isInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 99;
 }
 
 function read(): CartItem[] {

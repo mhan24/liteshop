@@ -35,10 +35,11 @@ export async function getActiveGateway(): Promise<ActiveGateway | null> {
   return { type: "litepay", runtime: toGatewayRuntime(cfg) };
 }
 
-/** 按标识取网关当前凭据，用于主动撤销 */
-export async function getGatewayByType(type: GatewayType): Promise<GatewayRuntime> {
+/** 撤销只能发往建单的网关；同一网关轮换令牌后使用当前凭据。 */
+export async function getCancellationGateway(type: GatewayType, origin: string | null): Promise<GatewayRuntime | null> {
   if (type === "mock") return MOCK_GATEWAY;
-  return toGatewayRuntime(await getLitepayConfig());
+  const cfg = await getLitepayConfig();
+  return origin && origin === cfg.apiBase ? toGatewayRuntime(cfg) : null;
 }
 
 export function getAdapter(type: GatewayType): PaymentAdapter {

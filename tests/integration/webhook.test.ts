@@ -242,7 +242,7 @@ describe("LitePay 渠道回调", () => {
     }
     await db.update(payments).set({ paymentUrl: "https://pay.test.local/pay/stale-trade" }).where(eq(payments.id, payment.id));
     const stale = (await getOrderWithItems(r.orderNo))!;
-    expect(await activePaymentUrl(stale.order, stale.payment)).toBeNull();
+    expect(activePaymentUrl(stale.order, stale.payment)).toBeNull();
     expect((await resume()).ok).toBe(false);
     await db.update(payments).set({ paymentUrl: payment.paymentUrl }).where(eq(payments.id, payment.id));
     await db.update(payments).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(payments.id, payment.id));

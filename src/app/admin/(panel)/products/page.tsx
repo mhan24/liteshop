@@ -47,16 +47,16 @@ export default async function AdminProductsPage() {
       {!items.length && <p className="desk-empty">暂无商品</p>}
       {items.map((product) => <details key={product.id} className="desk-product space-y-4">
         <summary className="desk-product-line"><span className="desk-identity"><strong>{product.name}</strong><span className="data">{product.slug}</span></span><span className="data">{product.skus.length} 种规格</span><span>{product.status === "on" ? "已上架" : "已下架"}</span><span className="desk-fold" aria-hidden="true" /></summary>
-        <AdminForm csrf={csrf} action={updateProductAction} submitLabel="保存商品" variant="outline" className="grid gap-3 sm:grid-cols-2">
+        <AdminForm csrf={csrf} action={updateProductAction} editVersion={product.editVersion} submitLabel="保存商品" variant="outline" className="grid gap-3 sm:grid-cols-2">
           <ProductFields product={product} categories={categories} />
         </AdminForm>
-        {product.skus.map((sku) => <AdminForm key={sku.id} csrf={csrf} action={saveSkuAction} submitLabel="保存规格" variant="outline">
-          <input type="hidden" name="productId" value={product.id} /><SkuFields key={sku.editVersion} sku={sku} />
+        {product.skus.map((sku) => <AdminForm key={sku.id} editVersion={sku.editVersion} csrf={csrf} action={saveSkuAction} submitLabel="保存规格" variant="outline">
+          <input type="hidden" name="productId" value={product.id} /><SkuFields sku={sku} />
         </AdminForm>)}
         <details className="desk-disclosure"><summary>添加规格</summary><AdminForm csrf={csrf} action={saveSkuAction} submitLabel="添加规格" variant="outline">
           <input type="hidden" name="productId" value={product.id} /><SkuFields />
         </AdminForm></details>
-        <AdminForm action={deleteProductAction} csrf={csrf} submitLabel="删除商品" variant="danger" inline confirmText="删除后会永久移除商品、规格和关联卡密。确认删除？"><input type="hidden" name="id" value={product.id} /></AdminForm>
+        <AdminForm action={deleteProductAction} editVersion={product.editVersion} csrf={csrf} submitLabel="删除商品" variant="danger" inline confirmText="删除后会永久移除商品、规格和关联卡密。确认删除？"><input type="hidden" name="id" value={product.id} /></AdminForm>
       </details>)}
     </section>
     <div className="desk-catalog-forms">
@@ -69,8 +69,8 @@ export default async function AdminProductsPage() {
       </details>
       {categories.map((category) => <details className="desk-disclosure" key={category.id}>
         <summary>{category.name}</summary>
-        <AdminForm action={saveCategoryAction} csrf={csrf} submitLabel="保存分类" variant="outline" className="grid gap-3 py-3 sm:grid-cols-2"><CategoryFields category={category} /></AdminForm>
-        <AdminForm action={deleteCategoryAction} csrf={csrf} submitLabel="删除分类" variant="danger" inline confirmText="删除后，该分类下的商品会变为无分类。确认删除？"><input type="hidden" name="id" value={category.id} /></AdminForm>
+        <AdminForm action={saveCategoryAction} editVersion={category.editVersion} csrf={csrf} submitLabel="保存分类" variant="outline" className="grid gap-3 py-3 sm:grid-cols-2"><CategoryFields category={category} /></AdminForm>
+        <AdminForm action={deleteCategoryAction} editVersion={category.editVersion} csrf={csrf} submitLabel="删除分类" variant="danger" inline confirmText="删除后，该分类下的商品会变为无分类。确认删除？"><input type="hidden" name="id" value={category.id} /></AdminForm>
       </details>)}
     </CardContent></Card>
     </div>
