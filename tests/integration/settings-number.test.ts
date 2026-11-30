@@ -4,7 +4,7 @@ import { generateMetadata } from "@/app/layout";
 import { getGatewayStatus } from "@/server/payments";
 import { db } from "@/db";
 import { encryptSecret } from "@/lib/secret-box";
-import { getConfig, getSiteUrl, getSmtpConfig, getTurnstileClientConfig, invalidateConfig, updateConfig } from "@/server/settings";
+import { getConfig, getSiteUrl, getSmtpConfig, getSupportUrl, getTurnstileClientConfig, invalidateConfig, updateConfig } from "@/server/settings";
 import { resetDb } from "../helpers";
 
 /** 有类型的站点配置：默认值、逐字段容错、并发自增、缓存失效、凭据只认密文 */
@@ -52,6 +52,12 @@ describe("站点配置（app_config）", () => {
     await updateConfig({ lowStockThreshold: 0 });
     invalidateConfig();
     expect((await getConfig()).lowStockThreshold).toBe(0);
+  });
+
+  it("客服链接在 HTTPS 店铺中仍指向配置的外部主机", async () => {
+    await updateConfig({ supportUrl: "https:support.example.test/contact" });
+    expect(new URL((await getSupportUrl())!, "https://shop.example.test/account").href)
+      .toBe("https://support.example.test/contact");
   });
 
   it("并发自增不丢失（行锁）", async () => {

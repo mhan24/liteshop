@@ -6,8 +6,9 @@ import { env } from "@/lib/env";
 import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
+import { resetRateLimit } from "@/lib/rate-limit";
 import { getLitepayConfig, isLitepayReady } from "@/server/payments/litepay";
-import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, loginAction, resolveReconcilingAction, saveCategoryAction, saveLitepayAction, saveSkuAction, saveSmtpAction, saveTurnstileAction, updateProductAction } from "@/actions/admin";
+import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, loginAction, resolveReconcilingAction, saveCategoryAction, saveLitepayAction, saveSiteSettingsAction, saveSkuAction, saveSmtpAction, saveTurnstileAction, updateProductAction } from "@/actions/admin";
 import { createOrder } from "@/server/orders";
 import { listAllProducts, productDeletionVersion } from "@/server/catalog";
 import { createOperator, revokeOperator } from "@/actions/operators";
@@ -44,6 +45,7 @@ async function deletionVersionFor(id: number) {
 describe("管理员鉴权", () => {
   beforeEach(async () => {
     cookiesJar.clear();
+    resetRateLimit("login-ip:unknown");
     await resetDb();
     await db.insert(admins).values({ username: "admin", role: "owner", passwordHash: await hashPassword("super-secret-1") });
   });
@@ -59,6 +61,23 @@ describe("管理员鉴权", () => {
     expect(await db.$count(adminSessions)).toBe(0);
     form.set("username", " admin ");
     expect(await loginAction(null, form)).toMatchObject({ ok: true });
+  });
+
+  it("店铺名超长时保留整组原设置，长度上限仍可保存", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    await updateConfig({ siteName: "原店名", lowStockThreshold: 8 });
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("editVersion", configVersion(await getConfig(), "site"));
+    form.set("threshold", "12");
+    for (const name of ["字".repeat(51), "字".repeat(49) + "🌱"]) {
+      form.set("siteName", name);
+      expect(await saveSiteSettingsAction(null, form)).toMatchObject({ ok: false, message: expect.stringContaining("50") });
+      expect(await getConfig()).toMatchObject({ siteName: "原店名", lowStockThreshold: 8 });
+    }
+    form.set("siteName", "字".repeat(50));
+    expect((await saveSiteSettingsAction(null, form)).ok).toBe(true);
+    expect(await getConfig()).toMatchObject({ siteName: "字".repeat(50), lowStockThreshold: 12 });
   });
 
   it("导入卡密拒绝文件和无法入库的文本，整批不写入", async () => {

@@ -275,6 +275,7 @@ describe("发卡恢复与支付尝试", () => {
   });
 
   it("重新支付：需要查单密码；旧尝试作废，旧交易到账记 late", async () => {
+    const cancellation = vi.spyOn(mockAdapter, "cancelPayment");
     const { skuId } = await seedAutoProduct("rp1", 1);
     const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const { order, payment: first } = await orderWithPayment(r.orderNo);
@@ -283,6 +284,7 @@ describe("发卡恢复与支付尝试", () => {
     const resumed = await resumePayment(r.orderNo, "buyer@test.dev", r.queryPassword);
     expect(resumed.ok).toBe(true);
     expect(resumed.data?.paymentUrl).toBeTruthy();
+    expect(cancellation).not.toHaveBeenCalled();
 
     const current = await db
       .select()

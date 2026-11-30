@@ -29,3 +29,9 @@ it("按 UTF-8 字节限制正文，分块时正确还原字符", async () => {
   expect(await (await POST(streamed([wide]))).text()).toBe("fail");
   expect(handlePaymentWebhook).not.toHaveBeenCalled();
 });
+
+it("拒绝残缺的 UTF-8 正文", async () => {
+  vi.mocked(handlePaymentWebhook).mockClear();
+  expect(await (await POST(streamed([Uint8Array.of(0xe4, 0xbb)]))).text()).toBe("fail");
+  expect(handlePaymentWebhook).not.toHaveBeenCalled();
+});

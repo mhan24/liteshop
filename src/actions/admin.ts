@@ -513,13 +513,14 @@ export async function saveSiteSettingsAction(
   formData: FormData
 ): Promise<AdminActionResult> {
   return withOwner(formData, async (session) => {
-    const siteName = String(formData.get("siteName") ?? "").trim().slice(0, 50);
+    const siteName = String(formData.get("siteName") ?? "").trim();
     const rawSiteUrl = String(formData.get("siteUrl") ?? "").trim();
     const siteUrl = rawSiteUrl ? normalizeSiteOrigin(rawSiteUrl) : "";
     const supportUrl = String(formData.get("supportUrl") ?? "").trim();
     const threshold = Number(formData.get("threshold") ?? 5);
 
     // 先全部校验，再一次性写入：不会出现「站点名已改、地址校验失败」的半保存状态
+    if (siteName.length > 50) return { ok: false, message: "店铺名称最多 50 个字符，请缩短后保存。" };
     if (siteUrl === null) return { ok: false, message: "请填写站点根地址，例如 https://shop.example.com" };
     if (supportUrl && !normalizeHttpUrl(supportUrl)) return { ok: false, message: "客服地址需为 http:// 或 https:// 链接" };
     if (!Number.isInteger(threshold) || threshold < 0 || threshold > 100_000) {

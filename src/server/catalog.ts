@@ -3,6 +3,7 @@ import { and, asc, eq, exists, inArray, ilike, or, sql, type SQL, type SQLWrappe
 import { cache } from "react";
 import { db } from "@/db";
 import { cards, categories, products, skus } from "@/db/schema";
+import { normalizeHttpUrl } from "@/lib/http-url";
 import { isPostgresText } from "@/lib/postgres-text";
 
 export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "priceCents" | "status" | "fulfillmentType" | "inputFields"> & { stock: number; editVersion?: number };
@@ -56,7 +57,8 @@ async function selectProducts(conditions: SQL[], includeUnlisted = false): Promi
     let view = grouped.get(product.id);
     if (!view) {
       view = {
-        ...product, categoryName: category?.name ?? null, categorySlug: category?.slug ?? null,
+        ...product, imageUrl: includeUnlisted ? product.imageUrl : normalizeHttpUrl(product.imageUrl),
+        categoryName: category?.name ?? null, categorySlug: category?.slug ?? null,
         skus: [], stock: 0, priceCents: 0,
       };
       grouped.set(product.id, view);

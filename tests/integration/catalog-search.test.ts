@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db, pool } from "@/db";
 import sitemap from "@/app/sitemap";
 import { categories, products, skus } from "@/db/schema";
@@ -8,6 +8,19 @@ import HomePage from "@/app/(shop)/page";
 import { countCardReads, resetDb, seedAutoProduct } from "../helpers";
 
 beforeEach(resetDb);
+
+it("商品目录和详情输出规范图片地址，已有的无效地址不传给前台", async () => {
+  const { productId } = await seedAutoProduct("photo", 1);
+  for (const [stored, expected] of [
+    ["https:cdn.example.test/photo.png", "https://cdn.example.test/photo.png"],
+    ["file:///unavailable", null],
+  ] as const) {
+    await db.update(products).set({ imageUrl: stored }).where(eq(products.id, productId));
+    expect((await getProductBySlug("photo"))?.imageUrl).toBe(expected);
+    expect((await listStoreProducts())[0]?.imageUrl).toBe(expected);
+    expect((await listAllProducts())[0]?.imageUrl).toBe(stored);
+  }
+});
 
 it("目录遇到无法存入数据库的搜索词或路径时返回无匹配结果", async () => {
   await seedAutoProduct("visible", 1);

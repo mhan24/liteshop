@@ -1,38 +1,21 @@
 import { handlePaymentWebhook } from "@/server/orders";
+import { MAX_LITEPAY_BODY_BYTES, readLitepayBody } from "@/server/payments/litepay-body";
 import { clientIpFromHeaders, rateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
-const MAX_BODY_BYTES = 64 * 1024;
-
 // 只有网关可结束重试的结果才应答 success。
 export async function POST(request: Request) {
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) return plain("fail");
+  if (declaredLength > MAX_LITEPAY_BODY_BYTES) return plain("fail");
   const limited = rateLimit(`webhook:${clientIpFromHeaders(request.headers)}`, 120, 60_000);
   if (!limited.ok) return plain("fail");
 
-  const reader = request.body?.getReader();
-  if (!reader) return plain("fail");
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let rawBody = "";
+  let rawBody: string;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > MAX_BODY_BYTES) {
-        await reader.cancel();
-        return plain("fail");
-      }
-      rawBody += decoder.decode(value, { stream: true });
-    }
-    rawBody += decoder.decode();
+    rawBody = await readLitepayBody(request.body);
   } catch {
     return plain("fail");
-  } finally {
-    reader.releaseLock();
   }
 
   const result = await handlePaymentWebhook("litepay", rawBody);

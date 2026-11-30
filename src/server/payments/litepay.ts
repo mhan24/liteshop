@@ -4,6 +4,7 @@ import { minorToNumber, SITE_CURRENCY, toMinorUnits } from "@/lib/money";
 import { isPostgresText } from "@/lib/postgres-text";
 import { revealSecret } from "@/lib/secret-box";
 import { readConfig } from "@/server/settings";
+import { readLitepayBody } from "./litepay-body";
 import type {
   CreateOutcome,
   CreatePaymentInput,
@@ -191,7 +192,7 @@ export const litepayAdapter: PaymentAdapter = {
 
     let json: unknown;
     try {
-      json = parseLitepayJson(await res.text());
+      json = parseLitepayJson(await readLitepayBody(res.body));
     } catch {
       return { kind: "unknown", message: "创建订单响应无法解析（网关可能已建单）" };
     }
@@ -301,7 +302,7 @@ export const litepayAdapter: PaymentAdapter = {
         await res.body?.cancel().catch(() => undefined);
         return { ok: false, message: `网关未受理撤销（HTTP ${res.status}）` };
       }
-      const json = (await res.json().catch(() => null)) as {
+      const json = (await readLitepayBody(res.body).then(JSON.parse).catch(() => null)) as {
         status_code?: number; message?: string; data?: { order_id?: string; trade_id?: string };
       } | null;
       if (json?.status_code === 200 && json.message === "success") {

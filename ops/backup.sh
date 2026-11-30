@@ -25,19 +25,24 @@ status() {
 public_tables='admin_sessions admins app_config audit_logs buyer_challenges buyer_sessions buyers card_batches cards categories
 deliveries notifications notify_logs order_items order_owners orders payments products skus support_cases support_events telegram_cooldowns'
 counts_sql='SELECT (SELECT count(*) FROM drizzle.__drizzle_migrations)'
+required_tables='drizzle.__drizzle_migrations'
 for table in $public_tables; do
   counts_sql="$counts_sql, (SELECT count(*) FROM public.$table)"
+  required_tables="$required_tables public.$table"
 done
 
 dump_snapshot() (
   cd "$work" || exit 1
   # 启动迁移器依赖非空的迁移记录。在 pg_dump 的同一快照中检查，演练时再统计行数。
-  psql -XqAt -v ON_ERROR_STOP=1 -v drill="$drill" -v counts_sql="$counts_sql" <<'SQL' || exit 1
+  psql -XqAt -v ON_ERROR_STOP=1 -v drill="$drill" -v counts_sql="$counts_sql" -v required_tables="$required_tables" <<'SQL' || exit 1
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT pg_export_snapshot() AS snapshot \gset
 \setenv LITESHOP_SNAPSHOT :snapshot
-SELECT EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations) AS migrated \gset
-\if :migrated
+SELECT EXISTS (SELECT 1 FROM drizzle.__drizzle_migrations) AND NOT EXISTS (
+  SELECT FROM unnest(string_to_array(:'required_tables', ' ')) AS expected(name)
+  WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid = to_regclass(name) AND relkind IN ('r', 'p'))
+) AS valid_schema \gset
+\if :valid_schema
 \o snapshot-time
 SELECT to_char(transaction_timestamp(), 'YYYYMMDD-HH24MISS_US');
 \o
@@ -48,7 +53,7 @@ SELECT to_char(transaction_timestamp(), 'YYYYMMDD-HH24MISS_US');
 \endif
 \! pg_dump --snapshot="$LITESHOP_SNAPSHOT" -Fc -f archive && touch dump-complete
 \else
-\warn 迁移记录为空，本次备份已中止
+\warn 迁移记录为空或所需对象不是数据表，本次备份已中止
 \endif
 COMMIT;
 SQL

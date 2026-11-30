@@ -153,10 +153,6 @@ export async function endBuyerSession() {
   jar.delete(COOKIE);
 }
 
-export async function assignOrderOwner(tx: Tx, orderId: string, buyerId: number) {
-  await tx.insert(orderOwners).values({ orderId, buyerId });
-}
-
 export async function guestOrder(email: string, orderNo: string, password: string) {
   if (!isPostgresText(email) || !isPostgresText(orderNo)) return null;
   const [order] = await db

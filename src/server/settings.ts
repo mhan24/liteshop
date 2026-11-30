@@ -132,8 +132,7 @@ export async function getSiteUrl(): Promise<string> {
 
 /** 联系客服地址（输出为 <a href>，必须严格 http/https；未配置返回 null） */
 export async function getSupportUrl(): Promise<string | null> {
-  const raw = (await getConfig()).supportUrl;
-  return raw && normalizeHttpUrl(raw) ? raw : null;
+  return normalizeHttpUrl((await getConfig()).supportUrl);
 }
 
 export interface SmtpConfig {

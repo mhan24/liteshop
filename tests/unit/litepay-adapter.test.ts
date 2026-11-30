@@ -35,6 +35,27 @@ function stubFetch(responder: (url: string, init?: RequestInit) => Response) {
 }
 
 describe("LitePay 建单", () => {
+  it("无长度头的超大回执在超限时取消读取，建单与撤销均保留待核实", async () => {
+    const cancel = vi.fn();
+    stubFetch(() => {
+      const chunks = [
+        '{"status_code":200,"message":"success","data":{"status":4,"amount":"12.34","trade_id":"T1","order_id":"' + input.orderNo + '"},"extra":"',
+        "付".repeat(22_000),
+        '"}',
+      ];
+      return new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          const next = chunks.shift();
+          if (next === undefined) controller.close();
+          else controller.enqueue(new TextEncoder().encode(next));
+        },
+        cancel,
+      }, { highWaterMark: 0 }));
+    });
+    expect((await litepayAdapter.createPayment(gateway, input)).kind).toBe("unknown");
+    expect((await litepayAdapter.cancelPayment(gateway, "T1", input.orderNo)).ok).toBe(false);
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
   it("成功后返回 trade_id、收银台地址与有效期，请求带签名且 fiat 固定 USD", async () => {
     const mock = stubFetch(
       () =>

@@ -28,4 +28,3 @@ export const pool =
 if (process.env.NODE_ENV !== "production") globalForDb.__liteshopPool = pool;
 
 export const db = drizzle(pool, { schema });
-export { schema };

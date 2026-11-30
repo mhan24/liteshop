@@ -9,7 +9,7 @@ import { sha256Hex } from "@/lib/litepay-sign";
 import { generateOrderNo } from "@/lib/order-no";
 import { isPostgresText } from "@/lib/postgres-text";
 import { hashQueryPassword, queryPasswordFromBytes, verifyQueryPassword } from "@/lib/query-password";
-import { assertBuyerSession, assignOrderOwner } from "./buyers";
+import { assertBuyerSession } from "./buyers";
 import { reserveStock } from "./inventory";
 import { notifyLowStockCrossings } from "./notify";
 import { activePaymentUrl, paymentLinkFields } from "./order-query";
@@ -200,7 +200,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
       totalCents, note: note || null,
     }).returning({ id: orders.id, orderNo: orders.orderNo, totalCents: orders.totalCents });
     await tx.insert(orderItems).values(lines.map((line) => ({ ...line, orderId: order!.id })));
-    if (memberId !== undefined) await assignOrderOwner(tx, order!.id, memberId);
+    if (memberId !== undefined) await tx.insert(orderOwners).values({ orderId: order!.id, buyerId: memberId });
     await reserveStock(tx, order!.id, lines);
     await notifyLowStockCrossings(tx, lines, config.lowStockThreshold);
     if (memberId !== undefined) await assertBuyerSession(memberId, tx);

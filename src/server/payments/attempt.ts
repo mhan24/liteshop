@@ -63,11 +63,9 @@ export async function startPaymentAttempt(input: {
     const gateway = input.gateway;
     if (!gateway?.token?.trim())
       return { kind: "inactive" as const, message: "支付网关未配置或已停用" };
-    const superseded = await tx
-      .update(payments)
-      .set({ isCurrent: false, status: "expired", updatedAt: new Date() })
-      .where(and(eq(payments.orderId, input.orderId), eq(payments.isCurrent, true)))
-      .returning({ channel: payments.channel, origin: payments.gatewayOrigin, providerRef: payments.providerRef });
+    // 真实收银台已在上面复用；这里只需在本地作废原模拟交易。
+    if (existing) await tx.update(payments).set({ isCurrent: false, status: "expired", updatedAt: new Date() })
+      .where(and(eq(payments.orderId, order.id), eq(payments.isCurrent, true)));
     const inserted = await tx
       .insert(payments)
       .values({
@@ -80,16 +78,11 @@ export async function startPaymentAttempt(input: {
         amountCents: input.amountCents,
       })
       .returning({ id: payments.id });
-    return { kind: "reserved" as const, gateway, paymentId: inserted[0]!.id, superseded };
+    return { kind: "reserved" as const, gateway, paymentId: inserted[0]!.id };
   });
   if (attempt.kind !== "reserved") return attempt;
   const { gateway } = attempt;
   const adapter = getAdapter(gateway.type);
-  // 旧交易通知网关撤销（best-effort）；若买家仍向旧交易付款，回调会记为 late 人工核对
-  for (const o of attempt.superseded) {
-    if (o.providerRef) cancelAtGateway(o.channel, o.origin, o.providerRef, input.orderNo, "supersede");
-  }
-
   let outcome: CreateOutcome;
   try {
     outcome = await adapter.createPayment(gateway, {
@@ -141,7 +134,7 @@ export async function startPaymentAttempt(input: {
       });
       if (state.status !== "pending" || !state.current) {
         if (created.providerRef && (state.status === "closed" || !state.current)) {
-          cancelAtGateway(gateway.type, gateway.apiBase, created.providerRef, input.orderNo, "closed-during-create");
+          cancelAtGateway(gateway.type, gateway.apiBase, created.providerRef, input.orderNo);
         }
         return { kind: "inactive", message: "订单状态已更新，请查看订单" };
       }
@@ -196,14 +189,14 @@ async function finishUnsuccessfulAttempt(orderNo: string, paymentId: number,
 }
 
 /** 通知网关撤销未到账交易（best-effort，不阻塞调用方） */
-function cancelAtGateway(channel: GatewayType, origin: string | null, providerRef: string, orderNo: string, tag: string): void {
+function cancelAtGateway(channel: GatewayType, origin: string | null, providerRef: string, orderNo: string): void {
   void getCancellationGateway(channel, origin)
     .then(async (gateway) => {
       if (!gateway) return;
       const receipt = await getAdapter(channel).cancelPayment(gateway, providerRef, orderNo);
-      console.log(`[cancel:${tag}] ${channel} ok=${receipt.ok}`);
+      console.log(`[cancel:closed-during-create] ${channel} ok=${receipt.ok}`);
     })
-    .catch((err) => console.warn(`[cancel:${tag}] ${channel} failed`, errorCategory(err)));
+    .catch((err) => console.warn(`[cancel:closed-during-create] ${channel} failed`, errorCategory(err)));
 }
 
 // A different order may have claimed the same trade while the gateway request was in flight.
