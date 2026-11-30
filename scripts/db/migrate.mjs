@@ -3,10 +3,15 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { Pool } from "pg";
 
+const args = process.argv.slice(2);
+const checkOnly = args.length === 1 && args[0] === "--check";
+if (args.length && !checkOnly) {
+  console.error("用法：node scripts/db/migrate.mjs [--check]");
+  process.exit(2);
+}
 if (!process.env.DATABASE_URL) throw new Error("缺少 DATABASE_URL");
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
 const client = await pool.connect();
-const checkOnly = process.argv.includes("--check");
 try {
   if (checkOnly) await client.query("SET default_transaction_read_only = on");
   await client.query("SELECT pg_advisory_lock(hashtextextended('liteshop:migrate', 0))");

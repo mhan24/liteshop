@@ -24,6 +24,11 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
   });
   try {
     const migrations = readMigrationFiles({ migrationsFolder: "./drizzle" });
+    for (const args of [["--chek"], ["--check", "extra"]]) {
+      await expect(migrate(undefined, ...args)).rejects.toThrow("用法");
+    }
+    expect((await test.query("SELECT to_regclass('drizzle.__drizzle_migrations') AS journal, to_regclass('public.orders') AS orders")).rows[0])
+      .toEqual({ journal: null, orders: null });
     await test.query("CREATE SCHEMA tenant");
     await test.query(`ALTER DATABASE ${name} SET search_path TO tenant, public`);
     for (const args of [["--check"], []]) {

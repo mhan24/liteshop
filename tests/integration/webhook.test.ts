@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { cards, deliveries, notifyLogs, orders, payments } from "@/db/schema";
+import { cards, deliveries, notifyLogs, orderItems, orders, payments } from "@/db/schema";
 import { adminCloseOrder, createOrder, getOrderWithItems, handlePaymentWebhook, resumePayment } from "@/server/orders";
 import { activePaymentUrl } from "@/server/order-query";
 import { litepaySign } from "@/lib/litepay-sign";
@@ -248,6 +248,37 @@ describe("LitePay 渠道回调", () => {
     const attempts = await db.select().from(payments).where(eq(payments.orderId, order.id));
     expect(attempts).toHaveLength(1);
     expect(attempts[0]).toMatchObject({ id: payment.id, providerRef: payment.providerRef, isCurrent: true });
+  });
+
+  it("继续使用已签发的 LitePay 收银台无需再读取新交易配置", async () => {
+    const { r, order, payment } = await lipayTestHelpers.prepareLitepayOrder("resume-config");
+    const gateway = vi.spyOn(gateways, "getActiveGateway").mockRejectedValue(new Error("新交易配置暂不可读"));
+    try {
+      expect(await resumePayment(r.orderNo, order.email, r.queryPassword)).toMatchObject({
+        ok: true, data: { paymentUrl: payment.paymentUrl },
+      });
+      expect(gateway).not.toHaveBeenCalled();
+      expect(await db.$count(payments)).toBe(1);
+      await db.delete(orderItems).where(eq(orderItems.orderId, order.id));
+      expect(await resumePayment(r.orderNo, order.email, r.queryPassword)).toMatchObject({ ok: false, message: "订单缺少商品明细" });
+    } finally {
+      gateway.mockRestore();
+    }
+  });
+
+  it("复用收银台前等待正在提交的关单，返回最新状态", async () => {
+    const { r, order } = await lipayTestHelpers.prepareLitepayOrder("resume-closing");
+    let resumed: ReturnType<typeof resumePayment>;
+    await db.transaction(async (tx) => {
+      await tx.update(orders).set({ status: "closed" }).where(eq(orders.id, order.id));
+      resumed = resumePayment(r.orderNo, order.email, r.queryPassword);
+      await vi.waitFor(async () => {
+        const result = await tx.execute(sql`SELECT EXISTS (SELECT FROM pg_locks
+          WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`);
+        expect(result.rows[0]?.waiting).toBe(true);
+      });
+    });
+    expect(await resumed!).toEqual({ ok: false, message: "订单不在待支付状态" });
   });
 
   it("回调认领丢失响应时同时核对渠道和金额，关闭后到账留作人工核对", async () => {

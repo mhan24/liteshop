@@ -56,9 +56,13 @@ export async function sendMail(cfg: SmtpConfig, to: string, subject: string, tex
     return { ok: true };
   } catch (err) {
     if (err instanceof Error) {
-      const { code, originalCode, responseCode, command } = err as Error & { code?: string; originalCode?: string; responseCode?: number; command?: string };
+      const { code, originalCode, responseCode, response, command } = err as Error & {
+        code?: string; originalCode?: string; responseCode?: number; response?: string; command?: string;
+      };
       if (code === "EAUTH" || (command === "MAIL FROM" && responseCode === 530))
         return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据及连接设置", channelUnavailable: true };
+      if (command === "MAIL FROM" && /^\d{3}[ -][45]\.1\.[78]\b/.test(response ?? ""))
+        return { ok: false, error: "SMTP 拒绝发件地址，请核对发件邮箱及其域名", channelUnavailable: true };
       if (responseCode === 421 || code === "EDNS" || code === "ETLS" || (originalCode && smtpSetupErrors.has(originalCode)))
         return { ok: false, error: "无法连接 SMTP 服务，请检查邮件服务器和连接设置", channelUnavailable: true };
     }

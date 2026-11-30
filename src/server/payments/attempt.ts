@@ -9,7 +9,7 @@ import { releaseStock } from "../inventory";
 import { assertTransition } from "../order-state";
 import { notifyReconciling } from "../notify";
 import { getAdapter, getCancellationGateway, webhookPath } from "./index";
-import { activePaymentUrl } from "../order-query";
+import { activePaymentUrl, paymentLinkFields } from "../order-query";
 import type { CreateOutcome, GatewayRuntime, GatewayType } from "./types";
 
 export async function markReconcilingInTx(tx: Tx, order: Pick<typeof orders.$inferSelect, "id" | "status" | "orderNo" | "totalCents">, reason: string): Promise<void> {
@@ -43,13 +43,14 @@ export async function startPaymentAttempt(input: {
   // 先落一条 pending 支付记录（作废旧尝试），让「unknown」也有归属。
   // 订单行锁 + 状态复核：并发的「重新支付」/回调/关单不会与本次尝试交错。
   const attempt = await db.transaction(async (tx) => {
-    const rows = await tx.select().from(orders).where(eq(orders.id, input.orderId)).limit(1).for("update");
+    const rows = await tx.select({ id: orders.id, status: orders.status, expiresAt: orders.expiresAt })
+      .from(orders).where(eq(orders.id, input.orderId)).limit(1).for("update");
     const order = rows[0];
     if (!order || order.status !== "pending" || (order.expiresAt && order.expiresAt.getTime() <= Date.now())) {
       return { kind: "inactive" as const, message: "订单已结束付款" };
     }
     // LitePay 以商户订单号幂等建单。撤销后再发同一个订单号仍会得到原交易。
-    const [existing] = await tx.select().from(payments).where(and(
+    const [existing] = await tx.select(paymentLinkFields).from(payments).where(and(
       eq(payments.orderId, order.id), eq(payments.isCurrent, true),
     )).limit(1);
     // A callback for an attempt without a known trade ID may only be claimed by that attempt.
@@ -108,7 +109,7 @@ export async function startPaymentAttempt(input: {
       const state = await db.transaction(async (tx) => {
         // 锁顺序与建尝试时一致：先订单行，再支付行（避免 40P01 死锁）
         const rows = await tx
-          .select()
+          .select({ status: orders.status })
           .from(orders)
           .where(eq(orders.id, input.orderId))
           .limit(1)
@@ -310,6 +311,9 @@ export async function requestClose(orderNo: string, recordAudit?: RecordOrderAud
 }
 
 export async function lockOrderByNo(tx: Tx, orderNo: string) {
-  const rows = await tx.select().from(orders).where(eq(orders.orderNo, orderNo)).limit(1).for("update");
+  const rows = await tx.select({
+    id: orders.id, orderNo: orders.orderNo, status: orders.status, totalCents: orders.totalCents,
+    updatedAt: orders.updatedAt, cancelRequestedAt: orders.cancelRequestedAt,
+  }).from(orders).where(eq(orders.orderNo, orderNo)).limit(1).for("update");
   return rows[0] ?? null;
 }

@@ -5,13 +5,14 @@ import { cards, deliveries, orderItems, orders, payments, skus } from "@/db/sche
 import {
   cancelPendingOrder,
   createOrder,
+  getOrderWithItems,
   resolveReconcilingAsNotCreated,
   resolveReconcilingAsPaid,
   retryDelivery,
   sweepExpired,
 } from "@/server/orders";
 import * as support from "@/server/support";
-import { guestOrder } from "@/server/buyers";
+import { guestOrder, ownedOrder } from "@/server/buyers";
 import { queryOrder, readOrderView } from "@/server/order-query";
 import { listOperations, operationCounts } from "@/server/operations";
 import { deliverPaidLines } from "@/server/fulfillment";
@@ -19,6 +20,14 @@ import { recordOrderAudit, payOrderWithMock, resetDb, seedAutoProduct } from "..
 
 /** 查单密码验证、过期清扫、取消、对账与重试发卡 */
 describe("订单查询与生命周期", () => {
+  it("付款页、会员详情和游客查单将无法存储的查询文本视为无匹配", async () => {
+    for (const text of ["复制\0内容", "\ud800"]) {
+      await expect(getOrderWithItems(text)).resolves.toBeNull();
+      await expect(ownedOrder(1, text)).resolves.toBeNull();
+      await expect(guestOrder("buyer@test.dev", text, "2AAAAAAA")).resolves.toBeNull();
+      await expect(guestOrder(text, "LS0001", "2AAAAAAA")).resolves.toBeNull();
+    }
+  });
   beforeEach(async () => {
     await resetDb();
   });

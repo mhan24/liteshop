@@ -1,7 +1,8 @@
 import { and, asc, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orderItems, orders, payments } from "@/db/schema";
-import type { RecordOrderAudit } from "./db-tx";
+import { isPostgresText } from "@/lib/postgres-text";
+import type { RecordOrderAudit, Tx } from "./db-tx";
 import { activePaymentUrl, paymentLinkFields } from "./order-query";
 import { guestOrder } from "./buyers";
 import { deliverPaidLines } from "./fulfillment";
@@ -91,19 +92,28 @@ export async function resumePayment(
 ): Promise<{ ok: boolean; message: string; data?: { paymentUrl: string | null } }> {
   const order = await guestOrder(email, orderNo, password);
   if (!order) return { ok: false, message: "订单不存在，或下单邮箱与查单密码不匹配" };
-  if (order.status !== "pending") return { ok: false, message: "订单不在待支付状态" };
   const items = await db.select({ productName: orderItems.productName }).from(orderItems).where(eq(orderItems.orderId, order.id));
-  if (items.length === 0) return { ok: false, message: "订单缺少商品明细" };
-  const outcome = await startPaymentAttempt({
-    gateway: await getActiveGateway(),
-    siteUrl: await getSiteUrl(),
-    orderId: order.id,
-    orderNo: order.orderNo,
-    amountCents: order.totalCents,
-    subject: items.map((i) => i.productName).join(" + "),
+  if (!items.length) return { ok: false, message: "订单缺少商品明细" };
+  let current = await db.transaction(async tx => {
+    // 等待在途的收款或关单提交，再用新快照读取订单和当前交易。
+    await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, order.id)).for("share");
+    return getOrderPayment(order.orderNo, tx);
   });
-  if (outcome.kind === "inactive") return { ok: false, message: outcome.message };
-  const current = await getOrderPayment(order.orderNo);
+  if (current?.order.status !== "pending") return { ok: false, message: "订单不在待支付状态" };
+  if (current.payment && !current.payment.providerRef)
+    return { ok: false, message: "正在确认收银台结果，请稍后查看订单" };
+  if (current.payment?.channel !== "litepay") {
+    const outcome = await startPaymentAttempt({
+      gateway: await getActiveGateway(),
+      siteUrl: await getSiteUrl(),
+      orderId: order.id,
+      orderNo: order.orderNo,
+      amountCents: current.order.totalCents,
+      subject: items.map((i) => i.productName).join(" + "),
+    });
+    if (outcome.kind === "inactive") return { ok: false, message: outcome.message };
+    current = await getOrderPayment(order.orderNo);
+  }
   const paymentUrl = current && activePaymentUrl(current.order, current.payment);
   return paymentUrl ? { ok: true, message: "请继续付款", data: { paymentUrl } }
     : { ok: false, message: "付款链接已失效，请查看订单状态" };
@@ -172,8 +182,8 @@ export async function retryDelivery(orderNo: string, recordAudit: RecordOrderAud
   });
 }
 
-async function getOrderPayment(orderNo: string) {
-  const [row] = await db.select({
+async function getOrderPayment(orderNo: string, connection: Tx | typeof db = db) {
+  const [row] = await connection.select({
     order: { id: orders.id, orderNo: orders.orderNo, status: orders.status, totalCents: orders.totalCents, expiresAt: orders.expiresAt },
     payment: paymentLinkFields,
   }).from(orders)
@@ -184,6 +194,7 @@ async function getOrderPayment(orderNo: string) {
 
 /** 公开付款状态页只读取展示所需的订单、商品与当前付款链接。 */
 export async function getOrderWithItems(orderNo: string) {
+  if (!isPostgresText(orderNo)) return null;
   const row = await getOrderPayment(orderNo);
   if (!row) return null;
   const items = await db.select({

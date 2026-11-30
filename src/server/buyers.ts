@@ -6,6 +6,7 @@ import { db } from "@/db";
 import { buyerChallenges, buyers, buyerSessions, orderOwners } from "@/db/identity";
 import { orders } from "@/db/schema";
 import { env } from "@/lib/env";
+import { isPostgresText } from "@/lib/postgres-text";
 import { verifyQueryPassword } from "@/lib/query-password";
 import type { Tx } from "./db-tx";
 import { getSmtpConfig } from "./settings";
@@ -171,15 +172,15 @@ export async function assignOrderOwner(tx: Tx, orderId: string, buyerId: number)
 }
 
 export async function guestOrder(email: string, orderNo: string, password: string) {
+  if (!isPostgresText(email) || !isPostgresText(orderNo)) return null;
   const [order] = await db
     .select({
-      id: orders.id, orderNo: orders.orderNo, status: orders.status, totalCents: orders.totalCents,
-      queryPasswordHash: orders.queryPasswordHash,
+      id: orders.id, orderNo: orders.orderNo, queryPasswordHash: orders.queryPasswordHash,
     })
     .from(orders)
     .where(and(eq(orders.email, email.trim().toLowerCase()), eq(orders.orderNo, orderNo.trim())));
   const valid = await verifyQueryPassword(order?.queryPasswordHash ?? null, password);
-  return valid ? order : null;
+  return valid && order ? { id: order.id, orderNo: order.orderNo } : null;
 }
 
 export async function claimGuestOrder(buyer: Buyer, orderNo: string, password: string) {
@@ -195,6 +196,7 @@ export async function claimGuestOrder(buyer: Buyer, orderNo: string, password: s
 }
 
 export async function ownedOrder(buyerId: number, orderNo: string) {
+  if (!isPostgresText(orderNo)) return null;
   const [row] = await db
     .select({ id: orders.id, orderNo: orders.orderNo })
     .from(orderOwners)
