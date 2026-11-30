@@ -4,6 +4,8 @@ import { db } from "@/db";
 import { cards, deliveries, notifyLogs, orderItems, orders, payments } from "@/db/schema";
 import { adminCloseOrder, createOrder, getOrderWithItems, handlePaymentWebhook, resumePayment } from "@/server/orders";
 import { litepaySign } from "@/lib/litepay-sign";
+import { queryOrder } from "@/server/order-query";
+import { recoverCheckout } from "@/server/checkout";
 import { encryptSecret, revealSecret } from "@/lib/secret-box";
 import * as gateways from "@/server/payments";
 import { getLitepayConfig, toGatewayRuntime } from "@/server/payments/litepay";
@@ -124,9 +126,14 @@ describe("支付回调（webhook）", () => {
   });
 
   it("支付尝试与订单的美元金额不一致时保留交易和库存", async () => {
-    const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("attempt-amount");
+    const { order, payment, r, checkoutKey } = await lipayTestHelpers.prepareLitepayOrder("attempt-amount");
     const originalRef = payment.providerRef!;
-    await db.update(payments).set({ amountCents: 99, providerRef: null }).where(eq(payments.id, payment.id));
+    await db.update(payments).set({ amountCents: 99 }).where(eq(payments.id, payment.id));
+    expect((await getOrderWithItems(order.orderNo))?.paymentUrl).toBeNull();
+    expect((await queryOrder(order.email, order.orderNo, r.queryPassword))?.paymentUrl).toBeNull();
+    expect((await recoverCheckout(checkoutKey, order.email))?.paymentUrl).toBeNull();
+    expect((await resumePayment(order.orderNo, order.email, r.queryPassword)).ok).toBe(false);
+    await db.update(payments).set({ providerRef: null }).where(eq(payments.id, payment.id));
     const notify = () => handlePaymentWebhook("litepay", lipayTestHelpers.signedNotify({
       orderNo: order.orderNo, providerRef: originalRef, amountCents: order.totalCents, status: 2,
     }));

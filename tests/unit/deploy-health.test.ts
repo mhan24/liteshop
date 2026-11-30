@@ -24,7 +24,7 @@ it("部署健康检查仅接受 HTTP 200 并明确报告 ok 的应用", async ()
     requests[path] = (requests[path] ?? 0) + 1;
     switch (req.url) {
       case "/redirect": res.writeHead(302, { location: "/healthy" }).end(); break;
-      case "/html": res.end("<html>proxy</html>"); break;
+      case "/html": res.end("PRIVATE_FIXTURE"); break;
       case "/unavailable": res.writeHead(503).end('{"ok":true}'); break;
       case "/unhealthy": res.end('{"ok":false}'); break;
       case "/healthy": res.end('{"ok":true}'); break;
@@ -48,7 +48,10 @@ it("部署健康检查仅接受 HTTP 200 并明确报告 ok 的应用", async ()
   try {
     await expect(probe("healthy")).resolves.toBeDefined();
     await expect(probe("oversized")).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("64 KiB") });
-    for (const path of ["redirect", "html", "unavailable", "unhealthy"]) {
+    await expect(probe("html")).rejects.toMatchObject({
+      code: 1, stderr: expect.not.stringContaining("PRIVATE_FIXTURE"),
+    });
+    for (const path of ["redirect", "unavailable", "unhealthy"]) {
       await expect(probe(path)).rejects.toMatchObject({ code: 1 });
     }
     await expect(probe("recover", "--retry")).resolves.toBeDefined();

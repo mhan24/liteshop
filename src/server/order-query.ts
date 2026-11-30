@@ -17,22 +17,23 @@ import { supportHistory } from "./support";
 export type OrderQueryView = NonNullable<Awaited<ReturnType<typeof readOrderView>>>;
 
 export const paymentLinkFields = {
-  status: payments.status, expiresAt: payments.expiresAt, paymentUrl: payments.paymentUrl,
+  status: payments.status, amountCents: payments.amountCents, expiresAt: payments.expiresAt, paymentUrl: payments.paymentUrl,
   isCurrent: payments.isCurrent, channel: payments.channel, providerRef: payments.providerRef, gatewayOrigin: payments.gatewayOrigin,
 };
 
 export function activePaymentUrl(
-  order: Pick<typeof orders.$inferSelect, "orderNo" | "status" | "expiresAt">,
+  order: Pick<typeof orders.$inferSelect, "orderNo" | "status" | "totalCents" | "expiresAt">,
   payment:
     | Pick<
         typeof payments.$inferSelect,
-        "status" | "expiresAt" | "paymentUrl" | "isCurrent" | "channel" | "providerRef" | "gatewayOrigin"
+        "status" | "amountCents" | "expiresAt" | "paymentUrl" | "isCurrent" | "channel" | "providerRef" | "gatewayOrigin"
       >
     | null
     | undefined
 ): string | null {
   const now = Date.now();
   if (order.status !== "pending" || !payment?.isCurrent || payment.status !== "pending") return null;
+  if (order.totalCents !== payment.amountCents) return null;
   if (
     (order.expiresAt && order.expiresAt.getTime() <= now) ||
     (payment.expiresAt && payment.expiresAt.getTime() <= now)
@@ -68,7 +69,7 @@ export async function readOrderView(orderId: string) {
       id: orderItems.id, productName: orderItems.productName, skuName: orderItems.skuName,
       inputValues: orderItems.inputValues, fulfillmentType: orderItems.fulfillmentType,
       fulfillmentStatus: orderItems.fulfillmentStatus, quantity: orderItems.quantity,
-      unitPriceCents: orderItems.unitPriceCents, lineTotalCents: orderItems.lineTotalCents,
+      lineTotalCents: orderItems.lineTotalCents,
       deliveryContent: paid ? deliveries.content : sql<null>`null`,
     }).from(orderItems);
     const lines = await (paid ? details.leftJoin(deliveries, eq(deliveries.orderItemId, orderItems.id)) : details)

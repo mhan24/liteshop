@@ -37,6 +37,7 @@ function Operation({
       <summary className="cursor-pointer py-2 text-sm font-medium">{labels[action]}</summary>
       <AdminForm
         csrf={csrf}
+        lastEventId={lastEventId}
         action={processWorkbenchAction}
         submitLabel={labels[action]}
         variant={danger ? "danger" : "outline"}
@@ -50,7 +51,6 @@ function Operation({
       >
         <input type="hidden" name="kind" value={action} />
         <input type="hidden" name="id" value={id} />
-        {lastEventId !== undefined && <input type="hidden" name="lastEventId" value={lastEventId} />}
         {orderNo && <input type="hidden" name="orderNo" value={orderNo} />}
         {action === "refund" && (
           <>

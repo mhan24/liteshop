@@ -138,7 +138,6 @@ export function CheckoutClient({
     }
     void finish();
   }, [receipt, removePurchased]);
-  const [cfToken, setCfToken] = useState("");
   const [verifyKey, setVerifyKey] = useState(0);
 
   // 提交失败后 token 已被 siteverify 消费：清空并重挂 widget 让买家重新验证
@@ -147,7 +146,6 @@ export function CheckoutClient({
   if (state !== lastState) {
     setLastState(state);
     if (state && !state.ok) {
-      setCfToken("");
       setVerifyKey((k) => k + 1);
     }
   }
@@ -324,8 +322,7 @@ export function CheckoutClient({
           {human.enabled ? (
             <div className="space-y-1.5">
               <Label>人机验证</Label>
-              <TurnstileWidget key={verifyKey} siteKey={human.siteKey} onToken={setCfToken} />
-              <input type="hidden" name="cfToken" value={cfToken} />
+              <TurnstileWidget key={`${human.siteKey}:${verifyKey}`} siteKey={human.siteKey} />
               {human.fallback ? (
                 <p className="text-xs text-muted">
                   如验证组件加载失败，仍可直接提交（下单频率限制保持生效）。

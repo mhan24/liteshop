@@ -24,18 +24,12 @@ function sweep(now: number): void {
   }
 }
 
-export interface RateLimitResult {
-  ok: boolean;
-  remaining: number;
-  retryAfterSeconds: number;
-}
-
-export function rateLimit(key: string, limit: number, windowMs: number): RateLimitResult {
+export function rateLimit(key: string, limit: number, windowMs: number) {
   const now = Date.now();
   sweep(now);
   const existing = buckets.get(key);
   if (!existing && buckets.size >= MAX_KEYS) {
-    return { ok: false, remaining: 0, retryAfterSeconds: Math.max(1, Math.ceil((lastSweep + SWEEP_INTERVAL_MS - now) / 1000)) };
+    return { ok: false, retryAfterSeconds: Math.max(1, Math.ceil((lastSweep + SWEEP_INTERVAL_MS - now) / 1000)) };
   }
   const bucket = existing ?? { hits: [], expiresAt: now + windowMs };
   bucket.hits = bucket.hits.filter((t) => now - t < windowMs);
@@ -44,14 +38,13 @@ export function rateLimit(key: string, limit: number, windowMs: number): RateLim
     const oldest = bucket.hits[0] ?? now;
     return {
       ok: false,
-      remaining: 0,
       retryAfterSeconds: Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000)),
     };
   }
   bucket.hits.push(now);
   bucket.expiresAt = now + windowMs;
   buckets.set(key, bucket);
-  return { ok: true, remaining: limit - bucket.hits.length, retryAfterSeconds: 0 };
+  return { ok: true, retryAfterSeconds: 0 };
 }
 
 export function resetRateLimit(key: string): void {

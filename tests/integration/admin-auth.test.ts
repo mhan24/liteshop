@@ -61,6 +61,14 @@ describe("管理员鉴权", () => {
     expect(await loginAction(null, form)).toMatchObject({ ok: false, message: "请输入用户名与密码" });
     expect(await db.$count(adminSessions)).toBe(0);
     form.set("username", " admin ");
+    for (const key of ["username", "password"]) {
+      const original = form.get(key)!;
+      form.append(key, "另一份凭据");
+      expect(await loginAction(null, form)).toMatchObject({ ok: false, message: expect.stringContaining("重复") });
+      form.set(key, original);
+    }
+    expect(await db.$count(adminSessions)).toBe(0);
+    expect(await db.$count(auditLogs)).toBe(0);
     expect(await loginAction(null, form)).toMatchObject({ ok: true });
   });
 

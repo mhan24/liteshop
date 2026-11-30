@@ -103,8 +103,6 @@ export async function resumePayment(
       gateway: await getActiveGateway(),
       siteUrl: await getSiteUrl(),
       orderId: order.id,
-      orderNo: order.orderNo,
-      amountCents: current.order.totalCents,
       subject: items.map((i) => i.productName).join(" + "),
     });
     if (outcome.kind === "inactive") return { ok: false, message: outcome.message };

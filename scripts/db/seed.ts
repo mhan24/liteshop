@@ -28,6 +28,11 @@ const demos = [
 ];
 
 async function main() {
+  if (process.argv.length > 2) {
+    console.error("用法：npm run db:seed");
+    process.exitCode = 2;
+    return;
+  }
   const pool = new Pool({ connectionString: localDatabaseUrl(), max: 1 });
   const db = drizzle(pool);
 

@@ -133,7 +133,7 @@ HATOBA_HOST=${transport === "hatoba" ? "fixture" : ""}
   copyFileSync(resolve("src/lib/http-url.ts"), join(repo, "src/lib/http-url.ts"));
   const app = { image: "liteshop:latest", pull_policy: "never" };
   writeFileSync(join(repo, "docker-compose.yml"), JSON.stringify({ services: { app, worker: app } }));
-  for (const file of ["Caddyfile", "ops/backup.sh", "scripts/check-health.mjs"]) {
+  for (const file of ["Caddyfile", "ops/backup.sh", "ops/offsite.sh", "scripts/check-health.mjs"]) {
     writeFileSync(join(repo, file), "");
   }
   writeFileSync(join(repo, "scripts/db/migrate.mjs"), "// migration probe\n");
@@ -142,6 +142,8 @@ HATOBA_HOST=${transport === "hatoba" ? "fixture" : ""}
   writeFileSync(join(repo, "scripts/build-image.sh"), '#!/bin/sh\necho archive > "$2"\n');
   writeFileSync(join(repo, "scripts/switch-release.sh"), `# switch probe
 set -eu
+grep -q '^// migration probe' "$2/check-migrations.mjs"
+test -f "$2/ops/offsite.sh"
 echo started >> "$1/started"
 cat >> "$1/stdin"
 # ${"x".repeat(16_384)}
@@ -154,8 +156,9 @@ echo "\${6-switch}" >> "$1/completed"
   stub(transport, `if [ "$1" = cp ]; then cp "$4" "\${5#*:}"; exit; fi
     for command do :; done
     cat > "$FIXTURE/wire"
-    if [ "$TRUNCATE" = migration ] && grep -q '^// migration probe' "$FIXTURE/wire"; then
-      sh -c "$command" </dev/null
+    if [ "$TRUNCATE" = bundle ] && tar -tf "$FIXTURE/wire" 2>/dev/null | grep -qx 'ops/offsite.sh'; then
+      tar -cf "$FIXTURE/partial.tar" -C "$FIXTURE/repo" docker-compose.yml Caddyfile ops/backup.sh
+      sh -c "$command" < "$FIXTURE/partial.tar"
     elif [ "$TRUNCATE" = switch ] && grep -q '^# switch probe' "$FIXTURE/wire"; then
       head -c 8192 "$FIXTURE/wire" | sh -c "$command"
     else
@@ -164,9 +167,9 @@ echo "\${6-switch}" >> "$1/completed"
   const run = (truncate: string) => spawnSync("bash", ["scripts/deploy.sh", "HEAD"], {
     cwd: repo, env: { ...env, TRUNCATE: truncate }, encoding: "utf8",
   });
-  const migration = run("migration");
-  expect(migration.status).not.toBe(0);
-  expect(migration.stderr).toContain("迁移检查程序校验失败");
+  const partial = run("bundle");
+  expect(partial.status).not.toBe(0);
+  expect(partial.stderr).toContain("发布文件校验失败");
   expect(existsSync(join(live, "started"))).toBe(false);
   const interrupted = run("switch");
   expect(interrupted.status).not.toBe(0);

@@ -2,6 +2,10 @@ import { localDatabaseUrl } from "./db/local-database.mts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 
+if (process.argv.length > 2) {
+  console.error("用法：npm run dev:shop");
+  process.exit(2);
+}
 localDatabaseUrl();
 
 const children = new Set();

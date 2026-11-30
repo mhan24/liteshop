@@ -26,7 +26,8 @@ for (let n = 1; n <= attempts; n++) {
     if (body?.ok !== true) throw new Error("健康响应缺少 ok=true");
     break;
   } catch (error) {
-    console.error(`健康检查失败（${n}/${attempts}）：${error.message}`);
+    const reason = error instanceof SyntaxError ? "健康响应不是有效 JSON" : error.message;
+    console.error(`健康检查失败（${n}/${attempts}）：${reason}`);
     if (n === attempts) process.exitCode = 1;
     else await setTimeout(1000);
   }

@@ -1,7 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
 import { localDatabaseUrl } from "../../scripts/db/local-database.mjs";
 
 afterEach(() => vi.unstubAllEnvs());
+
+it.each([
+  { script: "scripts/dev-shop.mjs", loader: [] },
+  { script: "scripts/db/seed.ts", loader: ["--import", "tsx"] },
+])("$script 在初始化前拒绝未支持的参数", ({ script, loader }) => {
+  const result = spawnSync(process.execPath, [...loader, script, "--dry-run"], {
+    env: { ...process.env, DATABASE_URL: "" }, encoding: "utf8",
+  });
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("用法");
+});
 
 it.each([
   ["production", "postgres://localhost/dev"],

@@ -10,7 +10,7 @@ import { productDeletionVersion } from "@/server/catalog";
 import { categories, cards, orderItems, orders, products, skus } from "@/db/schema";
 import { adminFormError, auditAdminWrite, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
-import { isPositiveInt32 } from "@/lib/form-data";
+import { isPositiveInt32, textFormError } from "@/lib/form-data";
 import { toMinorUnits } from "@/lib/money";
 import { isPostgresText } from "@/lib/postgres-text";
 import { encryptSecret, revealSecret } from "@/lib/secret-box";
@@ -55,6 +55,8 @@ export async function loginAction(
   const password = formData.get("password");
   if (!username || !isPostgresText(username) || typeof password !== "string" || !password)
     return { ok: false, message: "请输入用户名与密码" };
+  const formError = textFormError(formData);
+  if (formError) return { ok: false, message: formError };
   try {
     const session = await loginAdmin(username, password);
     if (!session) return { ok: false, message: "用户名或密码错误（连续失败 5 次将锁定 15 分钟）" };

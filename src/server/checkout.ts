@@ -198,7 +198,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
     const [order] = await tx.insert(orders).values({
       orderNo: generateOrderNo(), email, checkoutKeyHash, checkoutFingerprint: fingerprint, queryPasswordHash,
       totalCents, note: note || null,
-    }).returning({ id: orders.id, orderNo: orders.orderNo, totalCents: orders.totalCents });
+    }).returning({ id: orders.id });
     await tx.insert(orderItems).values(lines.map((line) => ({ ...line, orderId: order!.id })));
     if (memberId !== undefined) await tx.insert(orderOwners).values({ orderId: order!.id, buyerId: memberId });
     await reserveStock(tx, order!.id, lines);
@@ -221,7 +221,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
   if (result.replay) return recoverReceipt(key, result.order, memberId);
   const { order } = result;
   await startPaymentAttempt({
-    gateway, siteUrl, orderId: order.id, orderNo: order.orderNo, amountCents: order.totalCents, subject: result.subject,
+    gateway, siteUrl, orderId: order.id, subject: result.subject,
   });
   return readCheckoutReceipt(order.id, queryPassword, memberId);
 }

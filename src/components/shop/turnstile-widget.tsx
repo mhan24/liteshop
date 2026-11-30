@@ -26,7 +26,7 @@ const ERROR_HINTS: Record<string, string> = {
 
 /**
  * Cloudflare Turnstile 显式渲染组件。
- * - onToken 产出一次性验证 token（过期/出错置空）；父级以 hidden input 随表单提交
+ * - 验证凭据随当前实例提交；父表单在站点密钥更换或提交后重新挂载实例
  * - 脚本加载失败 / 渲染超时 / 挑战错误 → 显示可读提示与「重试」按钮
  *   （常见原因：访客网络到 challenges.cloudflare.com 不稳定；Site Key 未包含当前域名）
  * - 重试用 cache-bust 重新插入脚本：旧脚本可能"加载完成"但内容无效
@@ -34,32 +34,10 @@ const ERROR_HINTS: Record<string, string> = {
  *   复用旧 script 节点会导致重试死锁
  * - 提交失败后 token 已被消费：父级可通过变更 key 强制重新挂载
  */
-export function TurnstileWidget({
-  siteKey,
-  onToken,
-}: {
-  siteKey: string;
-  onToken: (token: string) => void;
-}) {
+export function TurnstileWidget({ siteKey }: { siteKey: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  const onTokenRef = useRef(onToken);
-
-  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
-  const [errorText, setErrorText] = useState<string>("");
-  /** 重试代数：自增后 effect 重新执行（重新挂脚本/渲染） */
+  const [result, setResult] = useState<{ token: string } | { error: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [lastAttempt, setLastAttempt] = useState(attempt);
-
-  // 重试时重置状态：渲染期调整（官方推荐模式），避免在 effect 里同步 setState
-  if (lastAttempt !== attempt) {
-    setLastAttempt(attempt);
-    setState("loading");
-    setErrorText("");
-  }
-
-  useEffect(() => {
-    onTokenRef.current = onToken;
-  }, [onToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,9 +49,7 @@ export function TurnstileWidget({
       if (cancelled) return;
       cancelled = true;
       window.clearTimeout(timer);
-      setState("error");
-      setErrorText(text);
-      onTokenRef.current("");
+      setResult({ error: text });
     };
 
     const timedOut = () => fail("人机验证超时无响应，请重试；多次失败请更换网络或联系客服");
@@ -95,13 +71,11 @@ export function TurnstileWidget({
           callback: (token: string) => {
             if (cancelled) return;
             window.clearTimeout(timer);
-            setState("ready");
-            onTokenRef.current(token);
+            setResult({ token });
           },
           "expired-callback": () => {
             if (cancelled) return;
-            onTokenRef.current("");
-            setState("loading");
+            setResult(null);
             window.clearTimeout(timer);
             timer = window.setTimeout(timedOut, SOLVE_TIMEOUT_MS);
           },
@@ -132,7 +106,7 @@ export function TurnstileWidget({
       if (cancelled || widgetId === null || renderedTheme === getThemePreference()) return;
       // 更换主题需要创建新的验证实例，旧 token 和迟到的回调均不再属于当前表单。
       cancelled = true;
-      onTokenRef.current("");
+      setResult(null);
       setAttempt((value) => value + 1);
     });
 
@@ -151,25 +125,26 @@ export function TurnstileWidget({
     };
   }, [siteKey, attempt]);
 
-  if (state === "error") {
-    return (
-      <div className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2.5 text-sm text-tint-red-fg">
-        {errorText}
-        <button
-          type="button"
-          onClick={() => setAttempt((a) => a + 1)}
-          className="ml-2 inline-flex items-center gap-1 font-medium underline underline-offset-4"
-        >
-          重试
-        </button>
-      </div>
-    );
-  }
-
   return (
     <div>
-      <div ref={ref} className="min-h-[65px]" />
-      {state === "loading" ? <p className="mt-1 text-xs text-muted">人机验证加载中…</p> : null}
+      <input type="hidden" name="cfToken" value={result && "token" in result ? result.token : ""} />
+      {result && "error" in result ? (
+        <div className="rounded-sm border border-tint-red-fg/25 bg-tint-red px-3 py-2.5 text-sm text-tint-red-fg">
+          {result.error}
+          <button
+            type="button"
+            onClick={() => { setResult(null); setAttempt((a) => a + 1); }}
+            className="ml-2 inline-flex items-center gap-1 font-medium underline underline-offset-4"
+          >
+            重试
+          </button>
+        </div>
+      ) : (
+        <>
+          <div ref={ref} className="min-h-[65px]" />
+          {!result && <p className="mt-1 text-xs text-muted">人机验证加载中…</p>}
+        </>
+      )}
     </div>
   );
 }

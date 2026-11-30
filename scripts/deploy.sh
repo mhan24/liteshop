@@ -116,15 +116,16 @@ echo "  ${ENV_BEFORE:0:16}"
 staging_path=$(run_remote "mktemp -d /tmp/liteshop-deploy-$SHA.XXXXXX")
 [[ "$staging_path" =~ ^/tmp/liteshop-deploy-[a-f0-9]+\.[a-zA-Z0-9]+$ ]] || { echo "暂存目录无效" >&2; exit 1; }
 STAGE=$staging_path
-git archive "$SHA" docker-compose.yml Caddyfile ops | run_remote "tar -x -C $STAGE"
 # 回滚目标可能还没有只读检查参数。使用当前版本的检查程序和目标镜像中的迁移清单。
 git show HEAD:scripts/db/migrate.mjs > "$local_stage/check-migrations.mjs"
-checker_digest=$(sha256_stdin < "$local_stage/check-migrations.mjs")
-run_remote "cat > $STAGE/check-migrations.mjs" < "$local_stage/check-migrations.mjs"
-remote_script "$REMOTE_DIR" "$STAGE" "${checker_digest%% *}" <<'REMOTE'
+git archive --format=tar --add-file="$local_stage/check-migrations.mjs" "$SHA" docker-compose.yml Caddyfile ops > "$local_stage/release.tar"
+release_digest=$(sha256_stdin < "$local_stage/release.tar")
+run_remote "cat > $STAGE/release.tar" < "$local_stage/release.tar"
+remote_script "$REMOTE_DIR" "$STAGE" "${release_digest%% *}" <<'REMOTE'
 set -eu
-digest=$(sha256sum < "$2/check-migrations.mjs")
-[ "${digest%% *}" = "$3" ] || { echo "迁移检查程序校验失败" >&2; exit 1; }
+digest=$(sha256sum < "$2/release.tar")
+[ "${digest%% *}" = "$3" ] || { echo "发布文件校验失败" >&2; exit 1; }
+tar -xf "$2/release.tar" -C "$2"
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" config -q
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" pull --policy missing db backup offsite caddy
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" run --rm --no-deps -T caddy \

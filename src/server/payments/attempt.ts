@@ -36,15 +36,13 @@ export async function startPaymentAttempt(input: {
   gateway: GatewayRuntime | null;
   siteUrl: string;
   orderId: string;
-  orderNo: string;
-  amountCents: number;
   subject: string;
 }): Promise<AttemptOutcome> {
   const { siteUrl: base } = input;
   // 先落一条 pending 支付记录（作废旧尝试），让「unknown」也有归属。
   // 订单行锁 + 状态复核：并发的「重新支付」/回调/关单不会与本次尝试交错。
   const attempt = await db.transaction(async (tx) => {
-    const rows = await tx.select({ id: orders.id, orderNo: orders.orderNo, status: orders.status, expiresAt: orders.expiresAt })
+    const rows = await tx.select({ id: orders.id, orderNo: orders.orderNo, totalCents: orders.totalCents, status: orders.status, expiresAt: orders.expiresAt })
       .from(orders).where(eq(orders.id, input.orderId)).limit(1).for("update");
     const order = rows[0];
     if (!order || order.status !== "pending" || (order.expiresAt && order.expiresAt.getTime() <= Date.now())) {
@@ -76,22 +74,22 @@ export async function startPaymentAttempt(input: {
         callbackTokenEnc: gateway.type === "litepay" ? encryptSecret(gateway.token) : null,
         status: "pending",
         isCurrent: true,
-        amountCents: input.amountCents,
+        amountCents: order.totalCents,
       })
       .returning({ id: payments.id });
-    return { kind: "reserved" as const, gateway, paymentId: inserted[0]!.id };
+    return { kind: "reserved" as const, gateway, paymentId: inserted[0]!.id, orderNo: order.orderNo, amountCents: order.totalCents };
   });
   if (attempt.kind !== "reserved") return attempt;
-  const { gateway } = attempt;
+  const { gateway, orderNo, amountCents } = attempt;
   const adapter = getAdapter(gateway.type);
   let outcome: CreateOutcome;
   try {
     outcome = await adapter.createPayment(gateway, {
-      orderNo: input.orderNo,
-      amountCents: input.amountCents,
+      orderNo,
+      amountCents,
       subject: input.subject,
       notifyUrl: `${base}${webhookPath(gateway.type)}`,
-      redirectUrl: `${base}/pay/${input.orderNo}`,
+      redirectUrl: `${base}/pay/${orderNo}`,
     });
   } catch (err) {
     outcome = { kind: "unknown", message: `网关调用异常: ${errorCategory(err)}` };
@@ -137,20 +135,20 @@ export async function startPaymentAttempt(input: {
       });
       if (state.status !== "pending" || !state.current) {
         if (created.providerRef && (state.status === "closed" || !state.current)) {
-          cancelAtGateway(gateway.type, gateway.apiBase, created.providerRef, input.orderNo);
+          cancelAtGateway(gateway.type, gateway.apiBase, created.providerRef, orderNo);
         }
         return { kind: "inactive", message: "订单状态已更新，请查看订单" };
       }
     } catch (err) {
       console.error("[payment] 网关已建单但回填失败，转对账", errorCategory(err));
-      return finishUnsuccessfulAttempt(input.orderNo, attempt.paymentId, { kind: "unknown", message: "网关已建单但本地记录失败" });
+      return finishUnsuccessfulAttempt(orderNo, attempt.paymentId, { kind: "unknown", message: "网关已建单但本地记录失败" });
     }
     return { kind: "created" };
   }
 
   if (outcome.kind === "closed") {
     const status = await db.transaction(async (tx) => {
-      const order = await lockOrderByNo(tx, input.orderNo);
+      const order = await lockOrderByNo(tx, orderNo);
       if (!order || (order.status !== "pending" && order.status !== "reconciling")) return order?.status ?? "closed";
       if (!await bindClosingTrade(tx, attempt.paymentId, outcome.providerRef)) {
         if (order.status === "pending") await markReconcilingInTx(tx, order, "网关关单交易号与支付记录不符");
@@ -162,7 +160,7 @@ export async function startPaymentAttempt(input: {
     return { kind: "inactive", message: status === "reconciling" ? "收银台结果待核实，请勿重复付款" : outcome.message };
   }
 
-  return finishUnsuccessfulAttempt(input.orderNo, attempt.paymentId, outcome);
+  return finishUnsuccessfulAttempt(orderNo, attempt.paymentId, outcome);
 }
 
 // Apply both state changes under the same order lock. A delayed response has no authority over a newer attempt.

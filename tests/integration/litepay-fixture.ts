@@ -29,7 +29,8 @@ async function configureGateway(): Promise<void> {
 async function prepareLitepayOrder(slug: string, quantity = 1, cardCount = 3) {
   await configureGateway();
   const { skuId } = await seedAutoProduct(slug, cardCount, 100);
-  const r = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity }] });
+  const checkoutKey = crypto.randomUUID();
+  const r = await createOrder({ checkoutKey, email: "buyer@test.dev", items: [{ skuId, unitPriceCents: 100, quantity }] });
   const orderRows = await db.select().from(orders).where(eq(orders.orderNo, r.orderNo));
   const order = orderRows[0]!;
   const providerRef = `LP${Date.now().toString(36)}`;
@@ -38,7 +39,7 @@ async function prepareLitepayOrder(slug: string, quantity = 1, cardCount = 3) {
     .set({ channel: "litepay", gatewayOrigin: "https://pay.test.local", callbackTokenEnc: encryptSecret(LITEPAY_TEST_TOKEN), providerRef, paymentUrl: `https://pay.test.local/pay/${providerRef}`, expectedAmount: null })
     .where(eq(payments.orderId, order.id));
   const payRows = await db.select().from(payments).where(eq(payments.orderId, order.id));
-  return { r, order, payment: payRows[0]! };
+  return { r, order, payment: payRows[0]!, checkoutKey };
 }
 
 function signedNotify(input: {

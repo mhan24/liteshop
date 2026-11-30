@@ -43,6 +43,26 @@ export async function checkManualQueue(page, admin) {
     await pager.getByRole("link", { name: "上一页" }).click();
     await queue.getByText(prefix + "1", { exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("tab"), "closed");
+    const { rows: [ticket] } = await pool.query(`
+      INSERT INTO support_cases (item_id, reason)
+      SELECT i.id, '请核对交付' FROM order_items i JOIN orders o ON o.id=i.order_id
+        WHERE o.order_no=$1 RETURNING id`, [prefix + "51"]);
+    await page.getByRole("link", { name: "待处理", exact: true }).click();
+    const support = page.locator("#support .desk-case").filter({ hasText: prefix + "51" });
+    await support.locator("summary").getByText("回复买家").click();
+    const draft = support.getByLabel("买家可见的处理说明").filter({ visible: true });
+    await draft.fill("已核对交付记录");
+    await pool.query("INSERT INTO support_events (case_id, action, actor, message) VALUES ($1,'reply','other','请先核对新记录')", [ticket.id]);
+    await page.evaluate(() => window.next.router.refresh());
+    await support.getByText("请先核对新记录").waitFor();
+    const send = support.getByRole("button", { name: "回复买家" });
+    assert.equal(await send.isDisabled(), true, "已编辑回复必须核对新记录才能提交");
+    assert.equal(await draft.inputValue(), "已核对交付记录");
+    await support.getByRole("button", { name: "已核对最新记录" }).click();
+    await send.click();
+    await support.getByText("已核对交付记录", { exact: true }).waitFor();
+    const messages = await pool.query("SELECT message FROM support_events WHERE case_id=$1 ORDER BY id", [ticket.id]);
+    assert.deepEqual(messages.rows.map(row => row.message), ["请先核对新记录", "已核对交付记录"]);
   } finally {
     try {
       await pool.query("DELETE FROM orders WHERE order_no LIKE $1", [prefix + "%"]);
@@ -271,10 +291,23 @@ export async function checkBuyerFlows(browser, base) {
     const value = await time.innerText();
     assert.ok(html.includes(value), "首次渲染与浏览器应展示同一商店时间");
     assert.equal(value, "2026/5/5 07:45:00（北京时间）");
+    const closedNo = orderNo + "-closed";
+    await pool.query(`WITH closed AS (
+      INSERT INTO orders (order_no, email, checkout_key_hash, checkout_fingerprint, query_password_hash, status, total_cents)
+      VALUES ($1, $2, $1, $1, $3, 'closed', 100) RETURNING id
+    ) INSERT INTO order_items (order_id, product_name, sku_name, sku_code, fulfillment_type, unit_price_cents, quantity, line_total_cents)
+      SELECT id, '未付款商品', '卡密', 'browser', 'auto', 100, 1, 100 FROM closed`, [closedNo, email, await hash(password)]);
+    await page.goto(base + "/orders/query");
+    await noField.fill(closedNo);
+    await emailField.fill(email);
+    await passwordField.fill(password);
+    await page.getByRole("button", { name: "查询", exact: true }).click();
+    await page.getByText("已关闭", { exact: true }).waitFor();
+    assert.ok((await page.getByText("自动发卡 · 已取消", { exact: true }).count()) > 0);
   } finally {
     await context.close();
     try {
-      await pool.query("DELETE FROM orders WHERE order_no = $1", [orderNo]);
+      await pool.query("DELETE FROM orders WHERE order_no IN ($1, $2)", [orderNo, orderNo + "-closed"]);
       await pool.query("DELETE FROM buyers WHERE email = $1", [email]);
     } finally {
       await pool.end();

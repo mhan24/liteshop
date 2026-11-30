@@ -24,7 +24,6 @@ const STATUS_META: Record<string, { label: string; tone: "neutral" | "green" | "
 
 /** 订单查询表单 + 结果（订单号 + 邮箱 + 查单密码三因子） */
 export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
-  const [cfToken, setCfToken] = useState("");
   const [verifyKey, setVerifyKey] = useState(0);
   const [state, formAction, pending] = useActionState(
     async (_previous: (Awaited<ReturnType<typeof queryOrderAction>> & { email: string }) | null, form: FormData) => {
@@ -35,7 +34,6 @@ export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
         return { ok: false, message: "未收到查单结果，请重新查询。", email };
       } finally {
         // 每次请求都可能已消费 token，包括成功查单和回执丢失。
-        setCfToken("");
         setVerifyKey((key) => key + 1);
       }
     },
@@ -95,8 +93,7 @@ export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
           {human.enabled ? (
             <div className="space-y-1.5">
               <Label>人机验证</Label>
-              <TurnstileWidget key={verifyKey} siteKey={human.siteKey} onToken={setCfToken} />
-              <input type="hidden" name="cfToken" value={cfToken} />
+              <TurnstileWidget key={`${human.siteKey}:${verifyKey}`} siteKey={human.siteKey} />
               {human.fallback ? (
                 <p className="text-xs text-muted">
                   如验证组件加载失败，仍可直接查询（查询频率限制保持生效）。
@@ -191,7 +188,7 @@ export function QueryResult({
             </div>
             <p className="text-muted">
               {item.fulfillmentType === "auto" ? "自动发卡" : "人工交付"} ·{" "}
-              {item.fulfillmentStatus === "delivered" ? "已交付" : "待交付"}
+              {item.fulfillmentStatus === "delivered" ? "已交付" : order.status === "closed" ? "已取消" : "待交付"}
             </p>
             {Object.entries(item.inputValues).map(([k, v]) => (
               <p key={k} className="break-all">
