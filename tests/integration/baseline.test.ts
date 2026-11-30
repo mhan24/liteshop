@@ -26,18 +26,29 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
     const migrations = readMigrationFiles({ migrationsFolder: "./drizzle" });
     await test.query("CREATE TABLE orders (id serial)");
     await expect(migrate()).rejects.toThrow("独立空库");
-    await test.query("DROP TABLE orders");
+    await test.query("ALTER TABLE orders RENAME TO unrelated_table");
+    await expect(migrate(undefined, "--check")).rejects.toThrow("独立空库");
+    await expect(migrate()).rejects.toThrow("独立空库");
+    await test.query("DROP TABLE unrelated_table");
     await migrate(undefined, "--check");
     expect((await test.query("SELECT to_regclass('drizzle.__drizzle_migrations') AS journal")).rows[0].journal).toBeNull();
-    await migrate();
-    await migrate();
-    expect((await test.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations")).rows[0].n).toBe(migrations.length);
-    await expect(test.query("SELECT count(*) FROM admin_sessions, skus, order_owners, support_cases")).resolves.toBeDefined();
     const fixture = await mkdtemp(join(tmpdir(), "liteshop-journal-"));
     try {
       await cp("drizzle", join(fixture, "drizzle"), { recursive: true });
       const file = join(fixture, "drizzle/meta/_journal.json");
       const journal = JSON.parse(await readFile(file, "utf8"));
+      await writeFile(file, JSON.stringify({ ...journal, entries: [] }));
+      for (const args of [["--check"], []]) {
+        await expect(migrate(fixture, ...args)).rejects.toThrow("迁移清单为空");
+      }
+      expect((await test.query("SELECT to_regclass('drizzle.__drizzle_migrations') AS journal")).rows[0].journal).toBeNull();
+      await writeFile(file, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 1) }));
+      await migrate(fixture);
+      await migrate(undefined, "--check");
+      await migrate();
+      await migrate();
+      expect((await test.query("SELECT count(*)::int AS n FROM drizzle.__drizzle_migrations")).rows[0].n).toBe(migrations.length);
+      await expect(test.query("SELECT count(*) FROM admin_sessions, skus, order_owners, support_cases")).resolves.toBeDefined();
       // 在已迁移的库上追加同时间戳的迁移，Drizzle 会直接跳过且返回成功。
       journal.entries.push({ ...journal.entries.at(-1), idx: migrations.length, tag: "clock_collision" });
       await writeFile(file, JSON.stringify(journal));
@@ -46,6 +57,11 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
     } finally {
       await rm(fixture, { recursive: true, force: true });
     }
+    await test.query("ALTER TABLE public.payments RENAME TO payments_in_restore");
+    for (const args of [["--check"], []]) {
+      await expect(migrate(undefined, ...args)).rejects.toThrow("public.payments");
+    }
+    await test.query("ALTER TABLE public.payments_in_restore RENAME TO payments");
     await expect(seed("")).rejects.toThrow("ADMIN_PASSWORD");
     await test.query("ALTER TABLE admins ADD CONSTRAINT reject_test_owner CHECK (username <> 'fixture-owner')");
     const refused = await seed("dev-only-password", "fixture-owner").then(() => "", (error: { stderr: string }) => error.stderr);

@@ -10,6 +10,7 @@ import { categories, cards, cardBatches, orderItems, orders, products, skus } fr
 import { adminFormError, auditAdminWrite, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
 import { toMinorUnits } from "@/lib/money";
+import { isPostgresText } from "@/lib/postgres-text";
 import { encryptSecret, revealSecret } from "@/lib/secret-box";
 import {
   audit,
@@ -282,7 +283,7 @@ const skuSchema = z.object({
   status: z.enum(["on", "off"]),
   fulfillmentType: z.enum(["auto", "manual"]),
   manualStock: z.coerce.number().int().min(0).max(1_000_000),
-  inputFields: z.array(z.string().min(1).max(50)).max(10),
+  inputFields: z.array(z.string().min(1).max(50).refine(isPostgresText)).max(10),
 });
 
 function parseSkuForm(form: FormData) {

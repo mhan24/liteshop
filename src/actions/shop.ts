@@ -9,6 +9,7 @@ import { db } from "@/db";
 import { orders } from "@/db/schema";
 import { rateLimit, clientIpFromHeaders } from "@/lib/rate-limit";
 import { formatMoney } from "@/lib/money";
+import { checkoutKeyPattern } from "@/lib/checkout-request";
 import { env } from "@/lib/env";
 import {
   createOrder,
@@ -40,7 +41,7 @@ const skuIdSchema = z.int32().positive();
 const checkoutSchema = z.object({
   email: z.string().trim().email().max(200),
   note: z.string().max(500).optional(),
-  checkoutKey: z.string().uuid(),
+  checkoutKey: z.string().regex(checkoutKeyPattern),
   items: z
     .array(z.object({ skuId: skuIdSchema, unitPriceCents: z.number().int().nonnegative(), quantity: z.number().int().min(1).max(99),
       cartLineId: z.string().regex(/^[0-9a-f]{32}$/).optional(),

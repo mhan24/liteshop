@@ -9,16 +9,17 @@ const client = await pool.connect();
 try {
   await client.query("SELECT pg_advisory_lock(hashtextextended('liteshop:migrate', 0))");
   const { rows: [tables] } = await client.query(
-    "SELECT to_regclass('drizzle.__drizzle_migrations') AS journal, to_regclass('public.orders') AS orders"
+    "SELECT to_regclass('drizzle.__drizzle_migrations') AS journal, EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') AS populated"
   );
   const applied = tables.journal ? (await client.query(
     "SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id"
   )).rows : [];
-  if (!applied.length && tables.orders) {
-    throw new Error("数据库已有其他版本的订单结构。请为 LiteShop 3.0 指定独立空库。");
+  if (!applied.length && tables.populated) {
+    throw new Error("数据库已有业务表，却没有已应用的迁移记录。请为 LiteShop 3.0 指定独立空库。");
   }
   const config = { migrationsFolder: "./drizzle" };
   const expected = readMigrationFiles(config);
+  if (!expected.length) throw new Error("镜像的迁移清单为空，请检查 drizzle 目录。");
   // Drizzle 只运行时间戳晚于库中最后一条记录的迁移。
   for (const [index, entry] of expected.entries()) {
     if (!Number.isSafeInteger(entry.folderMillis) || (index > 0 && entry.folderMillis <= expected[index - 1].folderMillis)) {
@@ -30,6 +31,16 @@ try {
     if (!entry || row.hash !== entry.hash || row.created_at !== String(entry.folderMillis)) {
       throw new Error(`数据库第 ${index + 1} 条迁移与当前版本不符。请使用与该数据库匹配的镜像。`);
     }
+  }
+  if (applied.length) {
+    // 交易所需的这些表都从第一条迁移开始存在，旧镜像也能执行同一预检。
+    const { rows: missing } = await client.query(
+      `SELECT name FROM (VALUES ('public.orders'), ('public.order_items'), ('public.payments'),
+                               ('public.cards'), ('public.deliveries')) AS expected(name)
+       WHERE NOT EXISTS (SELECT FROM pg_class WHERE oid = to_regclass(name) AND relkind IN ('r', 'p'))
+       ORDER BY name`
+    );
+    if (missing.length) throw new Error(`迁移记录对应的业务表缺失，请核对数据库恢复状态：${missing.map(row => row.name).join("、")}`);
   }
   if (process.argv.includes("--check")) {
     console.info("[migrate] 迁移历史兼容");

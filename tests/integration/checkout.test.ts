@@ -13,6 +13,7 @@ import { cancelOrderAction, checkoutAction, queryOrderAction, resumePaymentActio
 import { mockAdapter } from "@/server/payments/mock";
 import { resetRateLimit } from "@/lib/rate-limit";
 import * as queryPasswords from "@/lib/query-password";
+import { GET as health } from "@/app/api/health/route";
 import { env } from "@/lib/env";
 import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
@@ -75,6 +76,7 @@ describe("游客下单（createOrder）", () => {
     form.set("orderNo", "LS-unavailable");
     form.set("email", "private-lookup@example.test");
     form.set("password", "TEST2345");
+    expect((await health()).status).toBe(200);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     await db.execute(sql`ALTER TABLE orders RENAME TO temporarily_unavailable_orders`);
     try {
@@ -84,10 +86,53 @@ describe("游客下单（createOrder）", () => {
       expect(results.every((result) => !result.ok)).toBe(true);
       expect(log).toHaveBeenCalledTimes(3);
       for (const args of log.mock.calls) expect(args).toEqual(["[buyer] 数据库操作失败", "SQLSTATE 42P01"]);
+      expect((await health()).status).toBe(503);
     } finally {
       await db.execute(sql`ALTER TABLE temporarily_unavailable_orders RENAME TO orders`);
       log.mockRestore();
     }
+  });
+
+  it("原单重试不再读取收款配置或生成新密码哈希", async () => {
+    const { skuId } = await seedAutoProduct("checkout-replay", 2);
+    const input = { email: "retry@example.test", checkoutKey: crypto.randomUUID(),
+      items: [{ skuId, quantity: 1, unitPriceCents: 100 }] };
+    const original = await createOrder(input);
+    const gateway = vi.spyOn(gateways, "getActiveGateway").mockRejectedValue(new Error("配置读取失败"));
+    const hash = vi.spyOn(queryPasswords, "hashQueryPassword");
+    try {
+      await expect(createOrder(input)).resolves.toEqual(original);
+      await expect(createOrder({ ...input, note: "另一笔订单" })).rejects.toMatchObject({ code: "CHECKOUT_CONFLICT" });
+      expect(hash).not.toHaveBeenCalled();
+      expect(gateway).not.toHaveBeenCalled();
+      expect(await db.$count(orders)).toBe(1);
+      expect(await db.$count(payments)).toBe(1);
+    } finally {
+      gateway.mockRestore();
+      hash.mockRestore();
+    }
+  });
+
+  it("备注或交付资料含无法入库的字符时明确拒单，修正后可以正常提交", async () => {
+    const { productId } = await seedAutoProduct("checkout-text", 0);
+    const [manual] = await db.insert(skus).values({ productId, code: "text-manual", name: "开通",
+      fulfillmentType: "manual", manualStock: 1, priceCents: 100, inputFields: ["账号"] }).returning({ id: skus.id });
+    const line = { skuId: manual!.id, quantity: 1, unitPriceCents: 100, inputValues: { 账号: "用户🌿" } };
+    const form = new FormData();
+    form.set("buyerId", "");
+    form.set("email", "text@example.test");
+    form.set("checkoutKey", crypto.randomUUID());
+    form.set("items", JSON.stringify([line]));
+    form.set("note", "复制的备注\0");
+    expect(await checkoutAction(form)).toMatchObject({ ok: false, submissionRejected: true });
+    form.delete("note");
+    for (const value of ["复制的账号\0", "\uD800"]) {
+      form.set("items", JSON.stringify([{ ...line, inputValues: { 账号: value } }]));
+      expect(await checkoutAction(form)).toMatchObject({ ok: false, submissionRejected: true });
+    }
+    expect(await db.$count(orders)).toBe(0);
+    form.set("items", JSON.stringify([line]));
+    expect(await checkoutAction(form)).toMatchObject({ ok: true });
   });
 
   it("库存不足：整体失败且不留任何订单/占用", async () => {
@@ -321,12 +366,12 @@ describe("游客下单（createOrder）", () => {
       const original = await placing;
       expect(original.paymentUrl).toEqual(expect.any(String));
 
-      // Payment commits just after the replay transaction reads this pending receipt.
-      const transaction = db.transaction.bind(db);
-      const hook = vi.spyOn(db, "transaction").mockImplementationOnce(async (...args) => {
-        const value = await transaction(...args);
+      // 在读取原单与返回回执之间到账，买家应当看到已付款的最新状态。
+      const verify = queryPasswords.verifyQueryPassword;
+      const hook = vi.spyOn(queryPasswords, "verifyQueryPassword").mockImplementationOnce(async (...args) => {
+        const valid = await verify(...args);
         await payOrderWithMock(orderNo);
-        return value;
+        return valid;
       });
       try {
         expect(await createOrder(input)).toMatchObject({ orderNo, status: "completed", paymentUrl: null });

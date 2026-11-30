@@ -65,11 +65,13 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     await page.goto(productUrl);
     await add.click();
     await page.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
-    await page.goto(base + "/checkout");
     const email = sku + "@example.test";
+    await page.evaluate((slot) => sessionStorage.setItem(slot, "incomplete"), ticketSlot(email));
+    await page.goto(base + "/checkout");
     await page.getByLabel("下单邮箱").fill(email);
     const account = page.getByLabel("服务账号（必填）");
     await account.fill("buyer-account");
+    assert.equal(await page.getByRole("button", { name: "取回订单回执", exact: true }).count(), 0);
     await pool.query("UPDATE skus SET input_fields=$1 WHERE code=$2", [JSON.stringify(["地区", "服务账号"]), sku]);
     const submit = page.getByRole("button", { name: /提交订单/ });
     await submit.click();

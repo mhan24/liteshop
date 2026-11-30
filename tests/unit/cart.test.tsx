@@ -30,6 +30,28 @@ afterEach(() => {
 });
 
 describe("购物车", () => {
+  it("损坏的结算凭据既不能取回回执，也不影响重新下单及其他邮箱的有效凭据", async () => {
+    const { checkoutDigest, checkoutScope, pendingCheckout, useHasPendingCheckout } = await import("@/lib/pending-checkout");
+    const scope = checkoutScope();
+    const slot = scope + await checkoutDigest("buyer@test.dev");
+    const otherSlot = scope + await checkoutDigest("other@test.dev");
+    const values: Record<string, string> = { [slot]: "incomplete" };
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("sessionStorage", Object.assign(values, {
+      getItem: (key: string) => values[key] ?? null,
+      setItem: (key: string, value: string) => { values[key] = value; },
+    }));
+    expect(useHasPendingCheckout(scope)).toBe(false);
+    expect(await pendingCheckout(scope, "Buyer@Test.dev", true)).toBeNull();
+    const existing = crypto.randomUUID().toUpperCase();
+    values[otherSlot] = existing;
+    expect(useHasPendingCheckout(scope)).toBe(true);
+    const ticket = await pendingCheckout(scope, "buyer@test.dev", false);
+    expect(ticket).toMatchObject({ slot, isNew: true, key: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(values[slot]).toBe(ticket!.key);
+    expect(await pendingCheckout(scope, "other@test.dev", true)).toEqual({ slot: otherSlot, key: existing, isNew: false });
+  });
+
   it("复制结算标签页后同一订单的回执只扣一次，另一笔订单仍独立扣车", async () => {
     let raw: string | null = null;
     const getCart = await cartFrom({ getItem: () => raw, setItem: (_key, value) => { raw = value; } });

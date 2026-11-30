@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { checkoutKeyPattern } from "./checkout-request";
 
 /** 每个标签页按账户和邮箱暂存未确认的结算凭据。浏览器禁用存储时仍可在本页重试。 */
 const memory = new Map<string, string>();
@@ -14,9 +15,9 @@ function subscribePendingCheckout(notify: () => void) {
 }
 
 function hasPendingCheckout(scope: string) {
-  if (Array.from(memory.keys()).some((key) => key.startsWith(scope))) return true;
+  for (const key of memory.keys()) if (key.startsWith(scope)) return true;
   try {
-    return Object.keys(sessionStorage).some((key) => key.startsWith(scope));
+    return Object.keys(sessionStorage).some((slot) => slot.startsWith(scope) && checkoutKeyPattern.test(sessionStorage.getItem(slot) ?? ""));
   } catch {
     return false;
   }
@@ -34,7 +35,12 @@ export async function checkoutDigest(value: string) {
 export async function pendingCheckout(scope: string, email: string, recover: boolean) {
   const slot = scope + await checkoutDigest(email.trim().toLowerCase());
   let key = memory.get(slot);
-  try { key ??= sessionStorage.getItem(slot) ?? undefined; } catch { /* 只用内存。 */ }
+  if (!key) {
+    try {
+      const stored = sessionStorage.getItem(slot);
+      if (stored && checkoutKeyPattern.test(stored)) key = stored;
+    } catch { /* 只用内存。 */ }
+  }
   const isNew = !key;
   if (!key) {
     if (recover) return null;

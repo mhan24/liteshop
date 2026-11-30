@@ -4,9 +4,10 @@ import { db } from "@/db";
 import { orderOwners } from "@/db/identity";
 import { orders, orderItems, payments, products, skus } from "@/db/schema";
 import { env } from "@/lib/env";
-import { checkoutRequestIdentity } from "@/lib/checkout-request";
+import { checkoutKeyPattern, checkoutRequestIdentity } from "@/lib/checkout-request";
 import { sha256Hex } from "@/lib/litepay-sign";
 import { generateOrderNo } from "@/lib/order-no";
+import { isPostgresText } from "@/lib/postgres-text";
 import { hashQueryPassword, queryPasswordFromBytes, verifyQueryPassword } from "@/lib/query-password";
 import { assertBuyerSession, assignOrderOwner } from "./buyers";
 import { reserveStock } from "./inventory";
@@ -102,8 +103,8 @@ function normalizeItems(items: CheckoutItemInput[]) {
     const values = item.inputValues ?? {};
     if (typeof values !== "object" || Array.isArray(values)) throw new OrderError("INVALID_INPUT", "交付资料格式有误");
     const fields = Object.entries(values).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-    if (fields.length > 10 || fields.some(([k, v]) => !k || k.length > 50 || k === "prototype" || k in Object.prototype ||
-        typeof v !== "string" || !v.trim() || v.length > 500)) throw new OrderError("INVALID_INPUT", "交付资料格式有误");
+    if (fields.length > 10 || fields.some(([k, v]) => !k || k.length > 50 || !isPostgresText(k) || k === "prototype" || k in Object.prototype ||
+        typeof v !== "string" || !v.trim() || v.length > 500 || !isPostgresText(v))) throw new OrderError("INVALID_INPUT", "交付资料格式有误");
     const inputValues = Object.fromEntries(fields.map(([k, v]) => [k, v.trim()]));
     const prev = merged.get(item.skuId);
     if ((item.cartLineId !== undefined && !/^[0-9a-f]{32}$/.test(item.cartLineId)) || (prev && prev.cartLineId !== item.cartLineId))
@@ -150,16 +151,34 @@ async function readLines(tx: Tx, items: ReturnType<typeof normalizeItems>) {
 
 export async function createOrder(input: CreateOrderInput, memberId?: number): Promise<CreateOrderResult> {
   const email = input.email.trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200)
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200 || !isPostgresText(email))
     throw new OrderError("INVALID_INPUT", "请输入有效的下单邮箱");
-  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(input.checkoutKey))
+  if (!checkoutKeyPattern.test(input.checkoutKey))
     throw new OrderError("INVALID_INPUT", "结算凭据已失效，请刷新后重试");
   const items = normalizeItems(input.items);
   const note = input.note?.trim().slice(0, 500) ?? "";
+  if (!isPostgresText(note)) throw new OrderError("INVALID_INPUT", "备注含有无法保存的字符，请修改后重新提交。");
   const key = input.checkoutKey.toLowerCase();
   const checkoutKeyHash = sha256Hex(key);
   const fingerprintFor = (buyerId: number | null) => sha256Hex(checkoutRequestIdentity(buyerId, email, note, items));
   const fingerprint = fingerprintFor(memberId ?? null);
+  async function existingOrder(reader: Tx | typeof db) {
+    const [order] = await reader.select({ id: orders.id, email: orders.email, checkoutFingerprint: orders.checkoutFingerprint,
+      queryPasswordHash: orders.queryPasswordHash, ownerId: orderOwners.buyerId }).from(orders)
+      .leftJoin(orderOwners, eq(orderOwners.orderId, orders.id))
+      .where(eq(orders.checkoutKeyHash, checkoutKeyHash));
+    if (!order) return;
+    if (order.email === email) {
+      assertCheckoutOwner(order.ownerId, memberId);
+      // A member can claim an order after the original guest request was fingerprinted.
+      if (order.checkoutFingerprint === fingerprint || (memberId !== undefined && order.checkoutFingerprint === fingerprintFor(null)))
+        return order;
+    }
+    throw new OrderError("CHECKOUT_CONFLICT", "上次提交的订单已存在，请先取回订单回执，再继续选购。");
+  }
+  const existing = await existingOrder(db);
+  if (existing) return recoverReceipt(key, existing, memberId);
+
   // Neither the request key nor a recoverable guest password is stored. Identical retries can recover a lost receipt.
   const queryPassword = receiptPassword(key, fingerprint);
   const [gateway, siteUrl, config, queryPasswordHash] = await Promise.all([
@@ -168,19 +187,8 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
 
   const place = () => db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${checkoutKeyHash}, 0))`);
-    const [existing] = await tx.select({ order: orders, ownerId: orderOwners.buyerId }).from(orders)
-      .leftJoin(orderOwners, eq(orderOwners.orderId, orders.id))
-      .where(eq(orders.checkoutKeyHash, checkoutKeyHash));
-    if (existing) {
-      if (existing.order.email === email) {
-        assertCheckoutOwner(existing.ownerId, memberId);
-        // A member can claim an order after the original guest request was fingerprinted.
-        const stored = existing.order.checkoutFingerprint;
-        if (stored === fingerprint || (memberId !== undefined && stored === fingerprintFor(null)))
-          return { ...existing, replay: true as const };
-      }
-      throw new OrderError("CHECKOUT_CONFLICT", "上次提交的订单已存在，请先取回订单回执，再继续选购。");
-    }
+    const concurrent = await existingOrder(tx);
+    if (concurrent) return { order: concurrent, replay: true as const };
     if (!gateway) throw new OrderError("NO_PAYMENT_CHANNEL", "收款通道暂不可用，请稍后再试或联系客服");
     const lines = await readLines(tx, items);
     const totalCents = lines.reduce((sum, line) => sum + line.lineTotalCents, 0);
@@ -208,8 +216,8 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
     }
   }
   if (!result) throw new OrderError("ORDER_NO_COLLISION", "订单号生成失败");
+  if (result.replay) return recoverReceipt(key, result.order, memberId);
   const { order } = result;
-  if (result.replay) return recoverReceipt(key, order, memberId);
   await startPaymentAttempt({
     gateway, siteUrl, orderId: order.id, orderNo: order.orderNo, amountCents: order.totalCents, subject: result.subject,
   });

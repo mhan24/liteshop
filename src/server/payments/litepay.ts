@@ -1,6 +1,7 @@
 import { normalizeHttpUrl } from "@/lib/http-url";
 import { litepaySign, safeEqualHex } from "@/lib/litepay-sign";
 import { minorToNumber, SITE_CURRENCY, toMinorUnits } from "@/lib/money";
+import { isPostgresText } from "@/lib/postgres-text";
 import { revealSecret } from "@/lib/secret-box";
 import { readConfig } from "@/server/settings";
 import type {
@@ -64,7 +65,7 @@ export function normalizeTimeout(raw: number | string | null | undefined): numbe
 
 /** 同一编号必须能从回调查到、写入 PostgreSQL 并编码到收银台路径。 */
 export function litepayReference(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > 128 || value.includes("\0") || !value.isWellFormed()) return null;
+  if (typeof value !== "string" || value.length > 128 || !isPostgresText(value)) return null;
   return value.trim() || null;
 }
 

@@ -503,6 +503,8 @@ describe("管理员鉴权", () => {
     form.set("priceUsd", "0.01");
     form.set("fulfillmentType", "manual");
     form.set("manualStock", "3");
+    form.set("inputFields", "服务\0账号");
+    expect(await saveSkuAction(null, form)).toMatchObject({ ok: false, message: expect.stringContaining("交付字段") });
     form.set("inputFields", "服务账号");
     expect(await saveSkuAction(null, form)).toMatchObject({ok: true});
     const [manual] = await db.select().from(skus).where(eq(skus.code, "SERVICE"));
