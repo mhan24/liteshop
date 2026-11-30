@@ -16,20 +16,13 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## 发布流程（必须遵守）
 
-**代码改动只推送到 GitHub，不要自动部署到生产环境。**
+**日常审计、修复、验证、提交和镜像构建均在本机完成。GitHub 推送和生产部署各自需要用户当次明确指令。**
 
-1. 改完代码 → 本地验证（`npm test`、`npx tsc --noEmit`、`npm run lint`）→ `git push`
-2. **停下**，等待用户明确下达部署指令（例如「部署」「上线」「推到生产」）
-3. 收到指令后才执行 `./scripts/deploy.sh`
+1. 在本机运行 `npm test`、`npx tsc --noEmit` 和 `npm run lint`，更新审计报告并本地提交。
+2. 用本机 Docker 运行 `./scripts/build-image.sh`，为指定提交构建 Linux ARM64 镜像。GitHub CI 负责验证代码。
+3. 收到「推送和部署」时，推送本地提交，再从本机对同一提交运行 `./scripts/deploy.sh <提交号>`。只要求推送或只要求部署时，仅执行指令中明确要求的操作。
 
-不要因为「改动很小」「CI 已通过」「用户之前同意过部署」就自行部署。
-每次部署都必须是用户当次的显式指令。
-
-原因：生产承载真实交易与卡密数据，部署是不可逆动作，且
-`/opt/liteshop/.env` 含有真实支付网关凭证。把「构建/部署」与「提交代码」
-解耦，可以让用户在任何一次上线前决定时机。
-
-例外：用户明确说「部署」时正常执行；用户说「只推 GitHub」时仅推送。
+服务器接收本机导出的镜像，用 Docker Compose 运行。生产 `.env` 保存在服务器。
 
 ## 生产环境信息
 
@@ -40,4 +33,4 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## 审计工作流程
 
-用户约定：每轮审计都包含修复发现的问题、补充回归测试、本地验证、提交并推送 GitHub，以及更新审计报告。不要只出具报告后停止。生产部署仍遵守上述发布流程，等待用户当次明确部署指令。
+每轮审计包含修复、补充回归测试、本地验证、更新审计报告及本地提交。推送和部署遵守上述发布流程。

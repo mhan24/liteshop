@@ -1,0 +1,103 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { gunzipSync } from "node:zlib";
+import { expect, it, onTestFinished } from "vitest";
+
+function imageFixture() {
+  const dir = mkdtempSync(join(tmpdir(), "liteshop-image-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const repo = join(dir, "repo");
+  const bin = join(dir, "bin");
+  mkdirSync(join(repo, "scripts"), { recursive: true });
+  mkdirSync(bin);
+  for (const file of ["build-image.sh", "deploy.sh"]) copyFileSync(resolve("scripts", file), join(repo, "scripts", file));
+  const source = join(repo, "Dockerfile");
+  writeFileSync(source, "FROM scratch\n");
+  writeFileSync(join(repo, ".dockerignore"), "private\n");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=test@example.test",
+    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-qm", "fixture");
+  const sha = git("rev-parse", "HEAD");
+  writeFileSync(source, "uncommitted");
+  writeFileSync(join(repo, "private"), "untracked");
+  const stub = (name: string, body: string) => {
+    const path = join(bin, name);
+    writeFileSync(path, "#!/bin/sh\nset -eu\n" + body);
+    chmodSync(path, 0o700);
+  };
+  const id = "sha256:" + "1".repeat(64);
+  stub("docker", `echo "$*" >> "$FIXTURE/docker.log"
+    case "$*" in
+      "context show") echo audit;;
+      "context inspect audit --format "*) echo "$ENDPOINT";;
+      "image inspect --format "*) cat "$FIXTURE/metadata";;
+      "buildx build --builder default --platform linux/arm64 --provenance=false --load "*)
+        [ "$DOCKER_HOST" = "$ENDPOINT" ] && [ -z "\${BUILDKIT_HOST:-}\${BUILDX_BUILDER:-}\${DOCKER_CONTEXT:-}" ] || exit 41
+        for arg do context=$arg; done
+        [ "$(cat "$context/Dockerfile")" = 'FROM scratch' ] && [ -f "$context/.dockerignore" ] && [ ! -e "$context/private" ] || exit 42
+        echo "$context" > "$FIXTURE/context"
+        echo "linux/arm64 $REV $IMAGE_ID" > "$FIXTURE/metadata";;
+      "image save liteshop:$REV") echo archive; [ "\${BAD_SAVE:-}" != 1 ];;
+      *) exit 40;;
+    esac`);
+  const env = { ...process.env, FIXTURE: dir, REV: sha, IMAGE_ID: id, PATH: bin + ":" + process.env.PATH,
+    ENDPOINT: "unix:///tmp/local.sock", DOCKER_CONTEXT: "audit", BUILDKIT_HOST: "tcp://unused.invalid", BUILDX_BUILDER: "remote" };
+  const run = (args: string[], extra: Record<string, string> = {}) => spawnSync("bash", [join(repo, "scripts/build-image.sh"), ...args],
+    { cwd: dir, encoding: "utf8", env: { ...env, ...extra } });
+  return { dir, repo, sha, id, env, run, stub, git };
+}
+
+it("只构建选定提交并清理临时目录，离线导出失败时保留原归档", () => {
+  const { dir, sha, id, run } = imageFixture();
+  const built = run([sha, "release.tar.gz"]);
+  expect(built.stderr).toContain(sha);
+  expect(built.status).toBe(0);
+  expect(built.stdout.trim()).toBe(id);
+  expect(existsSync(readFileSync(join(dir, "context"), "utf8").trim())).toBe(false);
+  const archive = join(dir, "release.tar.gz");
+  expect(gunzipSync(readFileSync(archive)).toString()).toBe("archive\n");
+  writeFileSync(archive, "existing");
+  expect(run([sha, "release.tar.gz"], { BAD_SAVE: "1" }).status).not.toBe(0);
+  expect(readFileSync(archive, "utf8")).toBe("existing");
+  expect(readFileSync(join(dir, "docker.log"), "utf8").match(/^buildx build /gm)).toHaveLength(1);
+});
+
+it("拒绝将构建或 Docker 导出发送到远程 daemon", () => {
+  const { dir, run } = imageFixture();
+  const result = run([], { ENDPOINT: "ssh://server.invalid" });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("本机 Docker Unix socket");
+  expect(readFileSync(join(dir, "docker.log"), "utf8").split("\n").filter(Boolean)).toHaveLength(2);
+});
+
+it("部署前在本地核对目标提交的所有服务，旧构建配置在读取部署凭证前即被拒绝", () => {
+  const { repo, env, stub, git } = imageFixture();
+  // Compose 已解析的 JSON 也是合法的 Compose 输入，替身只负责将其读出。
+  stub("docker", `case "$*" in
+    *" --env-file /dev/null "*" --profile * -f - config --no-interpolate --no-env-resolution --format json") cat;;
+    *) exit 33;;
+  esac`);
+  const app = { image: "liteshop:latest", pull_policy: "never" };
+  const check = (services: object) => {
+    writeFileSync(join(repo, "docker-compose.yml"), JSON.stringify({ services }));
+    git("add", "docker-compose.yml");
+    git("commit", "-qm", "compose");
+    return spawnSync("bash", ["scripts/deploy.sh", "HEAD"], { cwd: repo, env, encoding: "utf8" });
+  };
+  for (const services of [
+    { app, worker: app, unrelated: { build: "." } },
+    { app, worker: { ...app, image: "other:latest" } },
+    { app: { ...app, pull_policy: "always" }, worker: app },
+  ]) {
+    const rejected = check(services);
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toContain("纯镜像编排");
+  }
+  const valid = check({ app, worker: app });
+  expect(valid.status).toBe(1);
+  expect(valid.stdout).toContain("缺少 .deploy.env");
+});

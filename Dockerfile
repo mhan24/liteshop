@@ -4,14 +4,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 
-FROM node:24-bookworm-slim AS builder
-WORKDIR /app
-COPY --from=deps /app/node_modules ./node_modules
+FROM deps AS builder
 COPY . .
-# 构建期注入站点地址（metadataBase 等），运行时可被 settings.site_url 覆盖
-ARG SITE_URL=http://localhost:3000
-ENV SITE_URL=$SITE_URL
-# 构建时只用占位配置，运行时由 Compose 提供。
+# 构建只用占位值，对外地址与商城凭据在容器启动时提供。
 RUN AUTH_SECRET=build-placeholder-secret-0123456789abcdef \
     DATABASE_URL=postgres://build@127.0.0.1:1/build npm run build
 

@@ -14,7 +14,18 @@ function releaseFixture() {
   writeFileSync(join(bin, "flock"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   writeFileSync(join(bin, "docker"), `#!/bin/sh
     case "$*" in
-      tag*) ;;
+      "image load -i "*) case "$(cat "$4")" in valid|repacked) ;; *) exit 44;; esac;;
+      "image inspect --format {{.Os}}/"*" liteshop:current") echo "$PLATFORM current image-id";;
+      "tag legacy-image liteshop:previous") echo legacy-image > previous-image;;
+      "tag image-id liteshop:latest") echo image-id > latest-image;;
+      "compose ps --all -q app") if [ -e app-image ]; then echo app-id; fi;;
+      "compose ps -q app") if [ ! -e stopped ] && [ -e app-image ]; then echo app-id; fi;;
+      "inspect -f {{.Image}} app-id") cat app-image;;
+      "image inspect --format {{index "*" legacy-image") echo "previous legacy-image";;
+      "image inspect --format {{index "*" image-id") echo "current image-id";;
+      "image inspect --format {{index "*" liteshop:previous") test -f previous-image && echo "previous $(cat previous-image)";;
+      "image inspect --format {{index "*" ghcr.io/mhan24/liteshop:previous") cat legacy-tag;;
+      "image inspect --format {{.Id}} liteshop:latest") cat latest-image;;
       "compose --project-directory "*"--entrypoint node app --input-type=module - --check")
         cat >/dev/null; [ "$INCOMPATIBLE" != yes ] || exit 45;;
       "compose exec -T db sh "*) echo archive;;
@@ -23,8 +34,7 @@ function releaseFixture() {
       "compose ps -q backup") echo backup-id;;
       "compose ps -q offsite") cat offsite-id;;
       "compose up "*) echo switch >> switches; [ "$FAIL_UP" = no ] || exit 2
-        echo replacement-id > offsite-id; echo image-id > worker-image;;
-      "image inspect --format {{.Id}} test-shop:current") echo image-id;;
+        echo replacement-id > offsite-id; echo image-id > worker-image; cp latest-image app-image;;
       "compose config --services") printf 'app\nworker\nbackup\n';;
       "compose ps --status running -q app") echo app-id;;
       "compose ps --status running -q worker") echo worker-id;;
@@ -42,17 +52,21 @@ function releaseFixture() {
     writeFileSync(join(path, "docker-compose.yml"), version);
     writeFileSync(join(path, "Caddyfile"), version);
     writeFileSync(join(path, "check-migrations.mjs"), "process.exit(0)");
+    writeFileSync(join(path, "image.tar.gz"), name === "corrupt" ? "truncated" : name === "repacked" ? "repacked" : "valid");
     return path;
   };
   stage("live", "old");
   writeFileSync(join(live, ".env"), "test-only");
   writeFileSync(join(live, "DEPLOYED_REVISION"), "previous");
+  writeFileSync(join(live, "app-image"), "legacy-image");
   writeFileSync(join(live, "offsite-id"), "old-id\n");
   const envHash = createHash("sha256").update("test-only").digest("hex");
   const run = (name: string, mode: "switch" | "confirm" | "incompatible" | "fail-up" = "switch", keep = "2") => spawnSync("sh", [
-    "scripts/switch-release.sh", live, stage(name, "new"), "test-shop", "current", envHash, mode === "confirm" ? mode : "switch",
+    "scripts/switch-release.sh", live, stage(name, "new"),
+    createHash("sha256").update(name === "repacked" ? "repacked" : "valid").digest("hex"), "current", envHash, mode === "confirm" ? mode : "switch",
   ], { env: {
     ...process.env, PATH: bin + ":" + process.env.PATH, TEST_KEEP: keep,
+    PLATFORM: name === "mismatch" ? "linux/amd64" : "linux/arm64",
     FAIL_UP: mode === "fail-up" ? "yes" : "no", INCOMPATIBLE: mode === "incompatible" ? "yes" : "no",
   } });
   return { dir, live, run };
@@ -148,4 +162,44 @@ it("发布前配置复制失败时，清除本次临时文件并保留已有恢�
   expect(run("current").status).not.toBe(0);
   expect(readdirSync(backups)).toEqual(["previous.dump"]);
   expect(existsSync(join(live, "switches"))).toBe(false);
+});
+
+it("本地镜像传输不完整或平台不符时保留线上运行中的版本", () => {
+  const { live, run } = releaseFixture();
+  expect(run("corrupt").status).toBe(1);
+  expect(run("mismatch").status).toBe(1);
+  expect(existsSync(join(live, "backups"))).toBe(false);
+  expect(existsSync(join(live, "latest-image"))).toBe(false);
+  expect(existsSync(join(live, "switches"))).toBe(false);
+});
+
+it("首次导入本地镜像从已停止的旧容器留存回退镜像，重试时保留它", () => {
+  const { live, run } = releaseFixture();
+  writeFileSync(join(live, "stopped"), "yes");
+  expect(run("first").status).toBe(0);
+  expect(readFileSync(join(live, "previous-image"), "utf8").trim()).toBe("legacy-image");
+  writeFileSync(join(live, "worker-image"), "unrelated");
+  expect(run("retry").status).toBe(0);
+  expect(readFileSync(join(live, "previous-image"), "utf8").trim()).toBe("legacy-image");
+  expect(run("retry", "confirm").status).toBe(0);
+});
+
+it("同一镜像重新导出的包字节变化时继续验收，避免重复切换和备份", () => {
+  const { live, run } = releaseFixture();
+  expect(run("first").status).toBe(0);
+  expect(run("repacked").status).toBe(0);
+  expect(run("repacked", "confirm").status).toBe(0);
+  expect(readFileSync(join(live, "switches"), "utf8")).toBe("switch\n");
+  expect(readdirSync(join(live, "backups"))).toHaveLength(3);
+});
+
+it("旧容器已被删除时从本地缓存识别原发布镜像，并拒绝标签指向其他提交", () => {
+  const { live, run } = releaseFixture();
+  rmSync(join(live, "app-image"));
+  writeFileSync(join(live, "legacy-tag"), "another legacy-image");
+  expect(run("wrong-legacy").status).toBe(1);
+  expect(existsSync(join(live, "switches"))).toBe(false);
+  writeFileSync(join(live, "legacy-tag"), "previous legacy-image");
+  expect(run("correct-legacy").status).toBe(0);
+  expect(readFileSync(join(live, "previous-image"), "utf8").trim()).toBe("legacy-image");
 });

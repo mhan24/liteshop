@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 # 同一分支的新推送取消上一次未完成的运行
 concurrency:
   group: ci-${{ github.ref }}
@@ -122,12 +125,14 @@ jobs:
           trap 'rm -f .env' EXIT
           printf '\nNODE_ENV=development\nPORT=3999\nHOSTNAME=localhost\nBACKUP_KEEP=3\n' >> .env
           DOMAIN=shop.example.test POSTGRES_PASSWORD='ci:/@test' docker compose config --format json |
-            jq -e '.services.worker.stop_grace_period == "1m30s" and
+            jq -e 'all(.services[]; has("build") | not) and
+              all(.services.app, .services.worker; .image == "liteshop:latest" and .pull_policy == "never") and
+              .services.worker.stop_grace_period == "1m30s" and
               .services.backup.environment.BACKUP_KEEP == "3" and
               .services.worker.environment.NODE_ENV == "production" and
               (.services.app.environment | .NODE_ENV == "production" and .PORT == "3000" and .HOSTNAME == "0.0.0.0")'
 
-      - name: Build
+      - name: Compile standalone application for tests
         env:
           DATABASE_URL: postgres://build@127.0.0.1:1/build
         run: npm run build
@@ -168,7 +173,7 @@ jobs:
       - name: Shell checks
         run: |
           set -euo pipefail
-          bash -n scripts/deploy.sh
+          for f in scripts/build-image.sh scripts/deploy.sh; do bash -n "$f"; done
           for f in scripts/switch-release.sh ops/*.sh; do sh -n "$f"; done
           # 变量名后紧跟全角字符会被 bash 并入变量名（$SHA（ → 变量 "SHA（"）
           if grep -nE '\$[A-Za-z_][A-Za-z0-9_]*[（），。：；、！？]' scripts/*.sh ops/*.sh; then
@@ -188,39 +193,3 @@ jobs:
             any(.match[]?.host[]?; . == $host) and any(.. | objects | .upstreams[]?; .dial == $upstream));
             proxies("shop.example.com"; "app:3000") and proxies("pay.example.com"; "litepay:3000")
             and proxies("efpay.9527.tr"; "172.18.0.1:8090")' "$RUNNER_TEMP/caddy.json"
-
-  # 测试全部通过后，在原生 arm64 机器上构建生产镜像并推送到 GHCR（标签 = 提交号）。
-  # 只构建、不部署：部署仍由 scripts/deploy.sh 在用户明确指令下执行（见 AGENTS.md）。
-  image:
-    needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: docker/setup-buildx-action@v4
-
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/arm64
-          push: true
-          build-args: SITE_URL=https://shop.9527.tr
-          tags: |
-            ghcr.io/${{ github.repository }}:${{ github.sha }}
-            ghcr.io/${{ github.repository }}:main
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max

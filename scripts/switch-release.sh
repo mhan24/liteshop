@@ -3,11 +3,22 @@
 set -eu
 export LC_ALL=C
 cd "$1"
-stage=$2 repo=$3 sha=$4 env_before=$5
+stage=$2 archive_sha=$3 sha=$4 env_before=$5
+image="liteshop:$sha"
 exec 9>.deploy.lock
 flock -n 9 || { echo "另一项部署正在切换，请稍后重试" >&2; exit 1; }
 test "$env_before" = "$(sha256sum .env | cut -d' ' -f1)"
-revision_config="$sha $env_before"
+# 经典 Docker 与 containerd 对同一归档可能给出不同的 image ID。传输按原始归档校验，
+# 后续切换与验收使用服务器自己的 ID，独立于重新导出时归档元数据的变化。
+if [ "${6:-switch}" != confirm ]; then
+  digest=$(sha256sum < "$stage/image.tar.gz")
+  [ "${digest%% *}" = "$archive_sha" ] || { echo "镜像归档校验失败" >&2; exit 1; }
+  docker image load -i "$stage/image.tar.gz"
+fi
+identity=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{index .Config.Labels "org.opencontainers.image.revision"}} {{.Id}}' "$image")
+image_id=${identity##* }
+[ -n "$image_id" ] && [ "$identity" = "linux/arm64 $sha $image_id" ] || { echo "镜像的提交或平台不符" >&2; exit 1; }
+revision_config="$sha $image_id $env_before"
 if [ -f .env.offsite ]; then
   offsite=$(sha256sum .env.offsite)
   revision_config="$revision_config ${offsite%% *}"
@@ -51,14 +62,15 @@ running_target() {
   for source in "$stage/docker-compose.yml" "$stage/Caddyfile" "$stage"/ops/*.sh; do
     cmp -s "$source" "${source#"$stage"/}" || return 1
   done
-  image=$(docker image inspect --format '{{.Id}}' "$repo:$sha") || return 1
+  latest=$(docker image inspect --format '{{.Id}}' liteshop:latest) || return 1
+  [ "$latest" = "$image_id" ] || return 1
   services=$(docker compose config --services) || return 1
   for service in $services; do
     id=$(docker compose ps --status running -q "$service") || return 1
     [ -n "$id" ] || return 1
     state=$(docker inspect --format '{{.Image}} {{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id") || return 1
     case "${state##* }" in running|healthy) ;; *) return 1;; esac
-    case "$service" in app|worker) [ "${state% *}" = "$image" ] || return 1;; esac
+    case "$service" in app|worker) [ "${state% *}" = "$image_id" ] || return 1;; esac
   done
 }
 
@@ -76,9 +88,9 @@ if [ "${6:-switch}" = confirm ]; then
 fi
 
 # 先用目标镜像读取自己的迁移清单；回退到不兼容的旧版时，原容器继续接单。
-printf 'services:\n  app:\n    image: "%s"\n' "$repo:$sha" > "$stage/check-image.yml"
+printf 'services:\n  app:\n    image: "%s"\n' "$image" > "$stage/check-image.yml"
 docker compose --project-directory "$PWD" -f "$stage/docker-compose.yml" -f "$stage/check-image.yml" \
-  run --rm --no-deps -T -e PGOPTIONS=-cdefault_transaction_read_only=on \
+  run --rm --no-deps --pull never -T -e PGOPTIONS=-cdefault_transaction_read_only=on \
   --entrypoint node app --input-type=module - --check < "$stage/check-migrations.mjs"
 
 if [ -s .deploy-attempt ] && [ -n "$(head -n 1 .deploy-attempt)" ] &&
@@ -88,15 +100,31 @@ if [ -s .deploy-attempt ] && [ -n "$(head -n 1 .deploy-attempt)" ] &&
   exit 0
 fi
 
-# 在发布新 revision 之前始终保留上次验证通过的版本，失败后重试也能回滚。
+# 首次从旧发布方式切换时，已登记的镜像可能只有正在运行的容器和旧仓库标签可供定位。
+containers=$(docker compose ps --all -q app)
 if [ -s DEPLOYED_REVISION ]; then
   good=$(cat DEPLOYED_REVISION)
-  if [ "$good" != "$sha" ]; then docker tag "$repo:$good" liteshop:previous; fi
+  saved=
+  set --
+  for current in $containers; do
+    id=$(docker inspect -f '{{.Image}}' "$current")
+    set -- "$@" "$id"
+  done
+  for candidate in "$@" liteshop:previous "liteshop:$good" liteshop:latest "ghcr.io/mhan24/liteshop:$good"; do
+    previous=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{.Id}}' "$candidate" 2>/dev/null) || continue
+    [ "${previous%% *}" = "$good" ] || continue
+    saved=${previous#* }
+    break
+  done
+  [ -n "$saved" ] || { echo "找不到已验收提交 $good 的镜像，已停止切换" >&2; exit 1; }
+  if [ "$saved" != "$image_id" ]; then docker tag "$saved" liteshop:previous; fi
 elif ! docker image inspect liteshop:previous >/dev/null 2>&1; then
-  current=$(docker compose ps -q app)
-  if [ -n "$current" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' "$current")" = healthy ]; then
-    docker tag "$(docker inspect -f '{{.Image}}' "$current")" liteshop:previous
-  fi
+  for current in $containers; do
+    if [ "$(docker inspect -f '{{.State.Health.Status}}' "$current")" = healthy ]; then
+      docker tag "$(docker inspect -f '{{.Image}}' "$current")" liteshop:previous
+      break
+    fi
+  done
 fi
 
 mkdir -p backups
@@ -127,11 +155,11 @@ for service in backup offsite; do
   fi
 done
 record_attempt ""
-docker tag "$repo:$sha" liteshop:latest
+docker tag "$image_id" liteshop:latest
 mkdir -p ops
 cp -R "$stage/ops/." ops/
 cp "$stage/docker-compose.yml" "$stage/Caddyfile" .
-docker compose up -d --no-build --remove-orphans --wait --wait-timeout 180
+docker compose up -d --no-build --pull never --remove-orphans --wait --wait-timeout 180
 docker compose exec -T caddy caddy reload --config - --adapter caddyfile < Caddyfile
 # 保留待重启实例直到成功。中途失败后即使新脚本已经复制，下次发布仍能接着执行。
 for service in backup offsite; do

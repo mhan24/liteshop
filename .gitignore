@@ -22,6 +22,9 @@ next-env.d.ts
 /data
 /backups
 
+# 本机导出的发布镜像
+/dist/*.tar.gz
+
 # misc
 .DS_Store
 *.pem

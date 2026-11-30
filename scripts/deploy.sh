@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
-#
-# 生产部署：拉取 CI 构建好的镜像（ghcr.io，标签 = 提交号）→ 服务器滚动更新。
-#
-# 约定（见 AGENTS.md）：
-# - 每次部署都必须是用户当次的显式指令；
-# - 服务器 .env 是生产配置（含真实网关凭证），脚本从不上传它，并在部署前后校验 sha256 指纹；
-# - 镜像只由 CI 在测试全部通过后构建（.github/workflows/ci.yml 的 image 任务），本机不需要 Docker。
-#
-# 用法：
-#   scripts/deploy.sh            # 部署 origin/main 当前提交
-#   scripts/deploy.sh <提交号>    # 部署指定提交（回滚也用它）
-#   HATOBA_HOST=ORACLE scripts/deploy.sh   # 经 Hatoba 执行远程命令（不用本机 SSH 密钥）
+# 仅在收到当次部署指令后运行。在本机构建指定提交，把成品镜像交给服务器 Docker。
+# 用法：scripts/deploy.sh [提交]，默认 HEAD。连接由 .deploy.env 中的 SSH 或 Hatoba 设置决定。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,6 +8,30 @@ node -e 'process.exit(typeof fetch === "function" && typeof AbortSignal.timeout 
   echo "部署端健康检查需要支持 fetch 和 AbortSignal.timeout 的 Node.js，请安装项目使用的 Node.js 24" >&2
   exit 1
 }
+
+[ "$#" -le 1 ] || { echo "用法：$0 [提交]" >&2; exit 2; }
+SHA=$(git rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
+if [ "$#" -eq 0 ] && [ -n "$(git status --porcelain)" ]; then
+  echo "工作区有未提交的改动。请先提交要发布的内容，或明确指定要部署的提交。" >&2
+  exit 1
+fi
+local_stage=$(mktemp -d)
+STAGE=
+cleanup() {
+  rm -rf "$local_stage"
+  if [ -n "$STAGE" ]; then run_remote "rm -rf $STAGE" >/dev/null || true; fi
+}
+trap cleanup EXIT
+# 在本地按目标提交验证全部服务。无需加载店铺配置或联系 Docker daemon。
+git show "$SHA:docker-compose.yml" | docker --host unix:///var/run/docker.sock compose --project-directory "$local_stage" \
+  --env-file /dev/null --project-name liteshop --profile '*' -f - config --no-interpolate --no-env-resolution --format json | node -e '
+  const { services } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  if (Object.values(services).some(service => service.build !== undefined) ||
+      !["app", "worker"].every(name => services[name]?.image === "liteshop:latest" && services[name].pull_policy === "never")) {
+    console.error("目标提交须使用纯镜像编排，Web 和 Worker 必须运行本地 liteshop:latest 并禁止拉取");
+    process.exit(1);
+  }
+'
 
 DEPLOY_ENV_FILE=".deploy.env"
 [ -f "$DEPLOY_ENV_FILE" ] || { echo "✗ 缺少 ${DEPLOY_ENV_FILE}（参照 .deploy.env.example）"; exit 1; }
@@ -30,7 +44,6 @@ SSH_PORT="${SSH_PORT:-22}"
 SSH_USER="${SSH_USER:-root}"
 REMOTE_DIR="${REMOTE_DIR:-/opt/liteshop}"
 SITE_URL="${SITE_URL:-https://shop.9527.tr}"
-REPO="${IMAGE_REPO:-ghcr.io/mhan24/liteshop}"
 SSH_OPTS=(-p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15)
 
 # 远程执行通道：默认 SSH 密钥；设置 HATOBA_HOST（Hatoba 里保存的主机名）则改用 hatoba exec，
@@ -53,28 +66,14 @@ remote_script() {
   run_remote "$command"
 }
 
-# ---- 1. 确定要部署的提交，并确认 CI 已为它构建镜像 ----
-git fetch -q origin main
-SHA="$(git rev-parse "${1:-origin/main}")"
-IMAGE="$REPO:$SHA"
-echo "▶ 部署提交 ${SHA:0:12}（$(git log -1 --format=%s "$SHA")）"
-
-if ! git merge-base --is-ancestor "$SHA" origin/main; then
-  echo "✗ 该提交不在 origin/main 上（未推送或不属于主分支），CI 不会为它构建镜像"
-  exit 1
+echo "▶ 准备本机镜像 liteshop:$SHA"
+scripts/build-image.sh "$SHA" "$local_stage/image.tar.gz"
+if command -v sha256sum >/dev/null; then
+  digest=$(sha256sum < "$local_stage/image.tar.gz")
+else
+  digest=$(shasum -a 256 < "$local_stage/image.tar.gz")
 fi
-if [ -n "$(git status --porcelain)" ] && [ -z "${1:-}" ]; then
-  echo "  注意：本地有未提交改动，它们不会被部署（部署的是 origin/main 上的提交）"
-fi
-
-echo "▶ 确认镜像已构建：$IMAGE"
-TOKEN="$(curl -fsS "https://ghcr.io/token?scope=repository:${REPO#ghcr.io/}:pull" | sed -E 's/.*"token":"([^"]+)".*/\1/')"
-if ! curl -fsS -o /dev/null -H "Authorization: Bearer $TOKEN" \
-  -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-  "https://ghcr.io/v2/${REPO#ghcr.io/}/manifests/$SHA"; then
-  echo "✗ 镜像不存在。CI 可能还在运行或失败了：gh run list --commit $SHA"
-  exit 1
-fi
+ARCHIVE_SHA=${digest%% *}
 
 # ---- 2. 服务器前置检查 ----
 SITE_HOST="$(printf '%s' "$SITE_URL" | sed -E 's#^https?://##; s#[/:].*$##')"
@@ -91,28 +90,33 @@ REMOTE
 echo "  ${ENV_BEFORE:0:16}"
 
 # ---- 3. 校验提交中的编排文件 ----
-STAGE="$(run_remote "mktemp -d /tmp/liteshop-deploy-$SHA.XXXXXX")"
-[[ "$STAGE" =~ ^/tmp/liteshop-deploy-[a-f0-9]+\.[a-zA-Z0-9]+$ ]] || { echo "暂存目录无效" >&2; exit 1; }
-trap 'run_remote "rm -rf $STAGE" >/dev/null || true' EXIT
+staging_path=$(run_remote "mktemp -d /tmp/liteshop-deploy-$SHA.XXXXXX")
+[[ "$staging_path" =~ ^/tmp/liteshop-deploy-[a-f0-9]+\.[a-zA-Z0-9]+$ ]] || { echo "暂存目录无效" >&2; exit 1; }
+STAGE=$staging_path
 git archive "$SHA" docker-compose.yml Caddyfile ops | run_remote "tar -x -C $STAGE"
-# 回滚目标可能还没有只读检查参数。使用已推送的检查程序和目标镜像中的迁移清单。
-git show origin/main:scripts/db/migrate.mjs | run_remote "cat > $STAGE/check-migrations.mjs"
+# 回滚目标可能还没有只读检查参数。使用当前版本的检查程序和目标镜像中的迁移清单。
+git show HEAD:scripts/db/migrate.mjs | run_remote "cat > $STAGE/check-migrations.mjs"
 remote_script "$REMOTE_DIR" "$STAGE" <<'REMOTE'
 set -eu
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" config -q
+docker compose --project-directory "$1" -f "$2/docker-compose.yml" pull --policy missing db backup offsite caddy
 docker compose --project-directory "$1" -f "$2/docker-compose.yml" run --rm --no-deps -T caddy \
   caddy adapt --config - --adapter caddyfile < "$2/Caddyfile" > /dev/null
 REMOTE
 
-echo "▶ 服务器拉取镜像"
-run_remote "docker pull -q $IMAGE"
+echo "▶ 传输本机生成的镜像"
+if [ -n "${HATOBA_HOST:-}" ]; then
+  hatoba cp --mode 600 "$local_stage/image.tar.gz" "$HATOBA_HOST:$STAGE/image.tar.gz"
+else
+  run_remote "cat > $STAGE/image.tar.gz" < "$local_stage/image.tar.gz"
+fi
 
 # ---- 4. 备份与切换 ----
 echo "▶ 部署前备份并等待新版本健康"
-remote_script "$REMOTE_DIR" "$STAGE" "$REPO" "$SHA" "$ENV_BEFORE" < scripts/switch-release.sh
+remote_script "$REMOTE_DIR" "$STAGE" "$ARCHIVE_SHA" "$SHA" "$ENV_BEFORE" < scripts/switch-release.sh
 
 # ---- 5. 外部验收和确认 ----
 echo "▶ 从部署端验证 $SITE_URL"
 NODE_USE_ENV_PROXY=1 node scripts/check-health.mjs "${SITE_URL%/}/api/health" --retry
-remote_script "$REMOTE_DIR" "$STAGE" "$REPO" "$SHA" "$ENV_BEFORE" confirm < scripts/switch-release.sh
+remote_script "$REMOTE_DIR" "$STAGE" "$ARCHIVE_SHA" "$SHA" "$ENV_BEFORE" confirm < scripts/switch-release.sh
 echo "✓ 部署完成：${SHA:0:12}"

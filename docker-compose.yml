@@ -1,10 +1,7 @@
 services:
   app:
-    build:
-      context: .
-      args:
-        SITE_URL: ${SITE_URL:-http://localhost:3000}
     image: liteshop:latest
+    pull_policy: never
     restart: unless-stopped
     env_file: .env
     environment:
@@ -84,6 +81,7 @@ services:
 
   worker:
     image: liteshop:latest
+    pull_policy: never
     restart: unless-stopped
     # 让当前轮的网关撤销和通知完成并写回，再结束进程。
     stop_grace_period: 90s

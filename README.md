@@ -50,7 +50,42 @@ PAYMENT_DRIVER=auto npm run build
 
 ## 发布、切换与恢复
 
-GitHub CI 验证通过后，推送到 main 的提交会生成带完整提交号的 ARM64 镜像。Web 和 Worker 使用同一镜像，Worker 直接访问 PostgreSQL。Caddy 代理商店、LitePay、EFPay 和外部验证服务。每次生产切换均须获得当次明确部署指令，再运行 `./scripts/deploy.sh`。
+发布机使用本机 Docker、Buildx 和 Git，发布后的 HTTP 验收使用 Node.js 24。服务器使用 Docker Engine 和 Compose 运行商城。Web、Worker 与数据库迁移共用一个 Linux ARM64 应用镜像。PostgreSQL、Caddy 和 rclone 使用各自的官方镜像。Caddy 同时为已有的 LitePay、EFPay 和外部验证服务提供反向代理。
+
+### 在本机构建
+
+在仓库根目录运行以下命令。构建输入来自指定的 Git 提交，默认取本地 `HEAD`。产物留在本机 Docker，标签为 `liteshop:<完整提交号>`。有多个 Docker context 时，用 `DOCKER_CONTEXT` 选择连接本机 Unix socket 的 context。同一镜像可用于不同站点，站点地址和凭据在运行时从服务器配置读取。
+
+```sh
+./scripts/build-image.sh
+# 需要离线交付时，第二个参数指定压缩镜像文件
+mkdir -p dist
+./scripts/build-image.sh HEAD "dist/liteshop-$(git rev-parse HEAD)-linux-arm64.tar.gz"
+```
+
+### 更新已在运行的商城
+
+在发布机按 `.deploy.env.example` 配置连接信息。日常审计和提交留在本机。收到当次「推送和部署」指令后，执行下列命令。GitHub CI 运行代码和编排验证。
+
+```sh
+SHA=$(git rev-parse HEAD) &&
+  git push origin "$SHA:refs/heads/main" &&
+  ./scripts/deploy.sh "$SHA"
+```
+
+部署脚本从本机导出目标镜像，传到服务器后校验归档的 SHA-256，装载并核对提交号和架构，再执行迁移预检、发布前备份和 Compose 切换。服务器只需应用镜像、`docker-compose.yml`、`Caddyfile`、`ops/` 和运行配置。公网健康检查通过后才登记版本。
+
+已有商城可直接升级。回退时也会检查目标提交的 Compose 和数据库迁移历史。需要恢复本次改造前的业务代码时，将该代码与纯镜像 Compose 一起提交，在本机构建，并确认目标迁移清单包含数据库已应用的全部记录。
+
+### 首次安装
+
+在全新的 ARM64 主机，将同一提交的 `docker-compose.yml`、`Caddyfile`、`ops/` 及导出的镜像放入 `/opt/liteshop`，按 `.env.example` 在服务器配置 `.env`。先确认 Caddy 使用的 `liteshop_default` 网络存在，并将独立部署的 LitePay 接入该网络。仅需启动商城 Web 和 Worker 时可只启动 `app worker`。在目标目录执行以下命令，`SHA` 填构建镜像的完整提交号。
+
+```sh
+docker load --input "liteshop-$SHA-linux-arm64.tar.gz"
+docker tag "liteshop:$SHA" liteshop:latest
+docker compose up -d --no-build --wait
+```
 
 生产 Compose 要求在服务器的 `.env` 中设置 `POSTGRES_PASSWORD`。已有数据库填写当前口令，新库可用 `openssl rand -hex 32` 生成。Web、Worker 和备份服务各自通过环境变量连接数据库。
 
