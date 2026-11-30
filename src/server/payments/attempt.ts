@@ -8,11 +8,11 @@ import { isUniqueViolation, type RecordOrderAudit, type Tx } from "../db-tx";
 import { releaseStock } from "../inventory";
 import { assertTransition } from "../order-state";
 import { notifyReconciling } from "../notify";
-import { type ActiveGateway, getAdapter, getCancellationGateway, webhookPath } from "./index";
+import { getAdapter, getCancellationGateway, webhookPath } from "./index";
 import { activePaymentUrl } from "../order-query";
-import type { CreateOutcome, GatewayType } from "./types";
+import type { CreateOutcome, GatewayRuntime, GatewayType } from "./types";
 
-export async function markReconcilingInTx(tx: Tx, order: typeof orders.$inferSelect, reason: string): Promise<void> {
+export async function markReconcilingInTx(tx: Tx, order: Pick<typeof orders.$inferSelect, "id" | "status" | "orderNo" | "totalCents">, reason: string): Promise<void> {
   assertTransition(order.status, "reconciling");
   await tx.update(orders)
     .set({ status: "reconciling", expiresAt: null, updatedAt: new Date() })
@@ -22,7 +22,7 @@ export async function markReconcilingInTx(tx: Tx, order: typeof orders.$inferSel
 
 type AttemptOutcome =
   | { kind: "inactive"; message: string }
-  | { kind: "created"; paymentUrl: string | null };
+  | { kind: "created" };
 
 /**
  * 为订单发起一次支付尝试（新建订单或重新支付共用）。
@@ -32,7 +32,7 @@ type AttemptOutcome =
  * 「pending + 无有效期」这种清扫永远扫不到、卡密永久占用的状态。
  */
 export async function startPaymentAttempt(input: {
-  gateway: ActiveGateway | null;
+  gateway: GatewayRuntime | null;
   siteUrl: string;
   orderId: string;
   orderNo: string;
@@ -56,14 +56,11 @@ export async function startPaymentAttempt(input: {
     if (existing && !existing.providerRef)
       return { kind: "inactive" as const, message: "正在确认收银台结果，请稍后查看订单" };
     if (existing?.channel === "litepay") {
-      const paymentUrl = activePaymentUrl(order, existing);
-      if (paymentUrl) {
-        return { kind: "created" as const, paymentUrl };
-      }
+      if (activePaymentUrl(order, existing)) return { kind: "created" as const };
       return { kind: "inactive" as const, message: "付款链接暂不可用，请查看订单状态" };
     }
     const gateway = input.gateway;
-    if (!gateway || !gateway.runtime.token?.trim())
+    if (!gateway?.token?.trim())
       return { kind: "inactive" as const, message: "支付网关未配置或已停用" };
     const superseded = await tx
       .update(payments)
@@ -75,8 +72,8 @@ export async function startPaymentAttempt(input: {
       .values({
         orderId: input.orderId,
         channel: gateway.type,
-        gatewayOrigin: gateway.runtime.apiBase,
-        callbackTokenEnc: gateway.type === "litepay" ? encryptSecret(gateway.runtime.token) : null,
+        gatewayOrigin: gateway.apiBase,
+        callbackTokenEnc: gateway.type === "litepay" ? encryptSecret(gateway.token) : null,
         status: "pending",
         isCurrent: true,
         amountCents: input.amountCents,
@@ -94,7 +91,7 @@ export async function startPaymentAttempt(input: {
 
   let outcome: CreateOutcome;
   try {
-    outcome = await adapter.createPayment(gateway.runtime, {
+    outcome = await adapter.createPayment(gateway, {
       orderNo: input.orderNo,
       amountCents: input.amountCents,
       subject: input.subject,
@@ -143,7 +140,7 @@ export async function startPaymentAttempt(input: {
       });
       if (state.status !== "pending" || !state.current) {
         if (created.providerRef && (state.status === "closed" || !state.current)) {
-          cancelAtGateway(gateway.type, gateway.runtime.apiBase, created.providerRef, input.orderNo, "closed-during-create");
+          cancelAtGateway(gateway.type, gateway.apiBase, created.providerRef, input.orderNo, "closed-during-create");
         }
         return { kind: "inactive", message: "订单状态已更新，请查看订单" };
       }
@@ -151,7 +148,7 @@ export async function startPaymentAttempt(input: {
       console.error("[payment] 网关已建单但回填失败，转对账", errorCategory(err));
       return finishUnsuccessfulAttempt(input.orderNo, attempt.paymentId, { kind: "unknown", message: "网关已建单但本地记录失败" });
     }
-    return { kind: "created", paymentUrl: created.paymentUrl };
+    return { kind: "created" };
   }
 
   if (outcome.kind === "closed") {
@@ -235,11 +232,11 @@ export async function closePendingInTx(tx: Tx, ...closing: { id: string; status:
   await releaseStock(tx, ids);
 }
 
-export async function queueCancellation(tx: Tx, orderId: string) {
+export async function queueCancellation(tx: Tx, orderIds: string[]) {
   const now = new Date();
   await tx.update(orders).set({
     status: "reconciling", cancelRequestedAt: now, expiresAt: null, updatedAt: now,
-  }).where(eq(orders.id, orderId));
+  }).where(inArray(orders.id, orderIds));
 }
 
 // A process exit on either side of the external call leaves a durable, idempotent request for the worker.
@@ -302,7 +299,7 @@ export async function requestClose(orderNo: string, recordAudit?: RecordOrderAud
   const accepted = await db.transaction(async (tx) => {
     const order = await lockOrderByNo(tx, orderNo);
     if (order?.status !== "pending") return false;
-    await queueCancellation(tx, order.id);
+    await queueCancellation(tx, [order.id]);
     await recordAudit?.(tx, "order.close", orderNo);
     return true;
   });

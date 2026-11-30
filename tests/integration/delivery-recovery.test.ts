@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
-import { db } from "@/db";
+import { db, pool } from "@/db";
 import { cards, deliveries, orders, payments } from "@/db/schema";
 import { adminCloseOrder, createOrder, handlePaymentWebhook, resumePayment, retryDelivery, sweepExpired } from "@/server/orders";
 import { buildMockNotifyBody, mockAdapter } from "@/server/payments/mock";
@@ -201,6 +201,37 @@ describe("发卡恢复与支付尝试", () => {
     );
     expect(result.handled).toBe(true);
     expect((await orderRow(r.orderNo)).status).toBe("completed");
+  });
+
+  it("继续付款等到订单行锁释放时，新收银台链接已经到期", async () => {
+    const { skuId } = await seedAutoProduct("expired-cashier", 1);
+    const email = "buyer@test.dev";
+    const order = await createOrder({ checkoutKey: crypto.randomUUID(), email, items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    const client = await pool.connect();
+    const locked = Promise.withResolvers<void>();
+    const create = mockAdapter.createPayment;
+    vi.spyOn(mockAdapter, "createPayment").mockImplementationOnce(async (...args) => {
+      const result = await create(...args);
+      if (result.kind !== "created") throw new Error("测试网关未建单");
+      await client.query("SELECT id FROM orders WHERE order_no=$1 FOR UPDATE", [order.orderNo]);
+      result.payment.expiresAt = new Date(Date.now() + 200);
+      locked.resolve();
+      return result;
+    });
+    try {
+      await client.query("BEGIN");
+      const resumed = resumePayment(order.orderNo, email, order.queryPassword);
+      await Promise.race([locked.promise, resumed.then(() => { throw new Error("未进入网关"); })]);
+      await client.query("SELECT pg_sleep(0.25)");
+      await client.query("COMMIT");
+      const response = await resumed;
+      expect(response.ok).toBe(false);
+      expect(response.data?.paymentUrl).toBeUndefined();
+      expect((await orderRow(order.orderNo)).status).toBe("pending");
+      expect((await db.select().from(cards))[0]?.status).toBe("reserved");
+    } finally {
+      client.release(true);
+    }
   });
 
   it("重新支付：需要查单密码；旧尝试作废，旧交易到账记 late", async () => {

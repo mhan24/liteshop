@@ -20,19 +20,14 @@ export const MOCK_GATEWAY: GatewayRuntime = {
   reselect: false,
 };
 
-export interface ActiveGateway {
-  type: GatewayType;
-  runtime: GatewayRuntime;
-}
-
 /** 当前生效的网关；未配置（或已停用）时返回 null，下单会被拒绝 */
-export async function getActiveGateway(): Promise<ActiveGateway | null> {
+export async function getActiveGateway(): Promise<GatewayRuntime | null> {
   if (env.PAYMENT_DRIVER === "mock") {
-    return { type: "mock", runtime: MOCK_GATEWAY };
+    return MOCK_GATEWAY;
   }
   const cfg = await getLitepayConfig();
   if (!isLitepayReady(cfg)) return null;
-  return { type: "litepay", runtime: toGatewayRuntime(cfg) };
+  return toGatewayRuntime(cfg);
 }
 
 /** 撤销只能发往建单的网关；同一网关轮换令牌后使用当前凭据。 */

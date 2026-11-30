@@ -20,6 +20,7 @@ export async function verifyTurnstileToken(
   try {
     const res = await fetch(TURNSTILE_VERIFY_URL, {
       method: "POST",
+      redirect: "error",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body,
       signal: AbortSignal.timeout(10_000),

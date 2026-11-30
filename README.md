@@ -35,7 +35,7 @@ ADMIN_PASSWORD=local-development-only
 
 ## 验证
 
-测试使用独立的、本地 PostgreSQL 数据库，并会清空测试库的业务表。
+测试使用本机 PostgreSQL 的 `liteshop_test` 数据库，并会清空其中的业务表。默认端口为 54330。并行验证时可启动另一份测试数据库，将其宿主机端口通过 `LITESHOP_TEST_PORT` 传给 `npm test`。
 
 ```sh
 docker run -d --name liteshop-v3-test -p 127.0.0.1:54330:5432 \

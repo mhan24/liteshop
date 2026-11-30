@@ -7,6 +7,8 @@ it.each([
   ["production", "postgres://localhost/dev"],
   ["development", "postgres://database.invalid/dev"],
   ["development", "postgres://localhost/dev?host=database.invalid"],
+  ["development", "postgres://localhost:5432/"],
+  ["development", "postgres://localhost"],
   ["development", "https://localhost/dev"],
   ["development", ""],
 ])("演示初始化拒绝无效目标（%s，%s）", (mode, url) => {

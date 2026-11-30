@@ -139,7 +139,7 @@ describe("SKU 结算与分行履约", () => {
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
         await lipayTestHelpers.configureGateway();
         await updateConfig({ litepayApiBase: "http://127.0.0.1:" + (server.address() as AddressInfo).port });
-        vi.spyOn(gateways, "getActiveGateway").mockResolvedValue({ type: "litepay", runtime: toGatewayRuntime(await getLitepayConfig()) });
+        vi.spyOn(gateways, "getActiveGateway").mockResolvedValue(toGatewayRuntime(await getLitepayConfig()));
         const { skuId } = await seedAutoProduct("gateway-method-outage", 1);
         const input = { email: "a@test.dev", checkoutKey: crypto.randomUUID(), items: [{ skuId, unitPriceCents: 100, quantity: 1 }] };
         const receipt = await createOrder(input);
@@ -175,9 +175,7 @@ describe("SKU 结算与分行履约", () => {
       }));
       await lipayTestHelpers.configureGateway();
       await updateConfig({ litepayApiBase: first });
-      vi.spyOn(gateways, "getActiveGateway").mockImplementation(async () => ({
-        type: "litepay", runtime: toGatewayRuntime(await getLitepayConfig()),
-      }));
+      vi.spyOn(gateways, "getActiveGateway").mockImplementation(async () => toGatewayRuntime(await getLitepayConfig()));
       const { skuId } = await seedAutoProduct("gateway-change", 1);
       const { orderNo } = await createOrder({ email: "a@test.dev", checkoutKey: crypto.randomUUID(),
         items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });

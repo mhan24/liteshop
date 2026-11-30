@@ -37,6 +37,7 @@ describe("verifyTurnstileToken", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe(TURNSTILE_VERIFY_URL);
     expect(init.method).toBe("POST");
+    expect(init.redirect).toBe("error");
     const body = String(init.body);
     expect(body).toContain("secret=sec-1");
     expect(body).toContain("response=tok-1");

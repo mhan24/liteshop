@@ -188,9 +188,7 @@ describe("LitePay 渠道回调", () => {
     await lipayTestHelpers.configureGateway();
     const { skuId } = await seedAutoProduct("token-rotation", 3);
     const nextKey = "test-rotated-gateway-token";
-    const active = vi.spyOn(gateways, "getActiveGateway").mockImplementation(async () => ({
-      type: "litepay", runtime: toGatewayRuntime(await getLitepayConfig()),
-    }));
+    const active = vi.spyOn(gateways, "getActiveGateway").mockImplementation(async () => toGatewayRuntime(await getLitepayConfig()));
     const request = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
       const body = JSON.parse(String(init!.body));
       const { order_id, amount } = body;

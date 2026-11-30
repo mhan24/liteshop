@@ -1,8 +1,8 @@
-import { and, asc, desc, eq, isNotNull, isNull, lt, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { db } from "@/db";
 import { orderItems, orders, payments } from "@/db/schema";
 import type { RecordOrderAudit } from "./db-tx";
-import { paymentLinkFields } from "./order-query";
+import { activePaymentUrl, paymentLinkFields } from "./order-query";
 import { guestOrder } from "./buyers";
 import { deliverPaidLines } from "./fulfillment";
 import { assertTransition } from "./order-state";
@@ -29,19 +29,22 @@ export async function sweepExpired(limit = 200, signal?: AbortSignal): Promise<S
   const closed = await db.transaction(async (tx) => {
     const now = new Date();
     const stalledBefore = new Date(now.getTime() - 2 * 60_000);
-    const candidates = await tx.select().from(orders).where(and(eq(orders.status, "pending"), or(
+    const candidates = await tx.select({ id: orders.id, orderNo: orders.orderNo, status: orders.status,
+      expiresAt: orders.expiresAt, totalCents: orders.totalCents }).from(orders).where(and(eq(orders.status, "pending"), or(
       lt(orders.expiresAt, now), and(isNull(orders.expiresAt), lt(orders.updatedAt, stalledBefore)),
     ))).orderBy(asc(orders.id)).limit(limit).for("update", { skipLocked: true });
-    const closedBeforePayment: typeof candidates = [];
-    for (const order of candidates) {
+    signal?.throwIfAborted();
+    const expired = candidates.filter(order => order.expiresAt);
+    if (expired.length) await queueCancellation(tx, expired.map(order => order.id));
+    const stalled = candidates.filter(order => !order.expiresAt);
+    // 获取订单锁后再查支付记录，涵盖刚在锁释放前提交的尝试。
+    const attempts = stalled.length ? await tx.selectDistinct({ orderId: payments.orderId }).from(payments)
+      .where(inArray(payments.orderId, stalled.map(order => order.id))) : [];
+    const attemptedIds = new Set(attempts.map(row => row.orderId));
+    const closedBeforePayment = [];
+    for (const order of stalled) {
       signal?.throwIfAborted();
-      if (order.expiresAt) {
-        await queueCancellation(tx, order.id);
-        continue;
-      }
-      // Attempts take this same order lock and commit a payment row before contacting the gateway.
-      const [attempt] = await tx.select({ id: payments.id }).from(payments).where(eq(payments.orderId, order.id)).limit(1);
-      if (attempt) {
+      if (attemptedIds.has(order.id)) {
         await markReconcilingInTx(tx, order, "支付建单中断，未能确认网关订单状态");
       } else {
         closedBeforePayment.push(order);
@@ -89,7 +92,7 @@ export async function resumePayment(
   const order = await guestOrder(email, orderNo, password);
   if (!order) return { ok: false, message: "订单不存在，或下单邮箱与查单密码不匹配" };
   if (order.status !== "pending") return { ok: false, message: "订单不在待支付状态" };
-  const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
+  const items = await db.select({ productName: orderItems.productName }).from(orderItems).where(eq(orderItems.orderId, order.id));
   if (items.length === 0) return { ok: false, message: "订单缺少商品明细" };
   const outcome = await startPaymentAttempt({
     gateway: await getActiveGateway(),
@@ -99,10 +102,11 @@ export async function resumePayment(
     amountCents: order.totalCents,
     subject: items.map((i) => i.productName).join(" + "),
   });
-  if (outcome.kind === "created") {
-    return { ok: true, message: "请继续付款", data: { paymentUrl: outcome.paymentUrl } };
-  }
-  return { ok: false, message: outcome.message };
+  if (outcome.kind === "inactive") return { ok: false, message: outcome.message };
+  const current = await getOrderPayment(order.orderNo);
+  const paymentUrl = current && activePaymentUrl(current.order, current.payment);
+  return paymentUrl ? { ok: true, message: "请继续付款", data: { paymentUrl } }
+    : { ok: false, message: "付款链接已失效，请查看订单状态" };
 }
 
 /* ================= 管理员操作 ================= */
@@ -168,14 +172,19 @@ export async function retryDelivery(orderNo: string, recordAudit: RecordOrderAud
   });
 }
 
-/** 公开付款状态页只读取展示所需的订单、商品与当前付款链接。 */
-export async function getOrderWithItems(orderNo: string) {
+async function getOrderPayment(orderNo: string) {
   const [row] = await db.select({
     order: { id: orders.id, orderNo: orders.orderNo, status: orders.status, totalCents: orders.totalCents, expiresAt: orders.expiresAt },
     payment: paymentLinkFields,
   }).from(orders)
     .leftJoin(payments, and(eq(payments.orderId, orders.id), eq(payments.isCurrent, true)))
-    .where(eq(orders.orderNo, orderNo)).orderBy(desc(payments.id)).limit(1);
+    .where(eq(orders.orderNo, orderNo)).limit(1);
+  return row;
+}
+
+/** 公开付款状态页只读取展示所需的订单、商品与当前付款链接。 */
+export async function getOrderWithItems(orderNo: string) {
+  const row = await getOrderPayment(orderNo);
   if (!row) return null;
   const items = await db.select({
     id: orderItems.id, productName: orderItems.productName, skuName: orderItems.skuName,

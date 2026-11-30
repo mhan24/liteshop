@@ -114,6 +114,7 @@ describe("运营通知", () => {
     vi.stubGlobal("fetch", fetchMock);
     expect(await flushNotifications()).toEqual({ sent: 1, failed: 3, skipped: false });
     expect(String(fetchMock.mock.calls[0]![0])).toContain("SECRET-TOKEN");
+    expect(fetchMock.mock.calls[0]![1]).toMatchObject({ redirect: "error" });
     const rows = await db.select().from(notifications).orderBy(notifications.id);
     expect(rows[0]!.sentAt).not.toBeNull();
     expect(rows[1]!.attempts).toBe(1);

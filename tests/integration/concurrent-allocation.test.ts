@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import pg from "pg";
 import { db, pool } from "@/db";
-import { cards, orderItems, orders, skus } from "@/db/schema";
+import { cards, orderItems, orders, payments, skus } from "@/db/schema";
 import * as inventory from "@/server/inventory";
 import { createOrder, sweepExpired } from "@/server/orders";
 import { countCardReads, resetDb, seedAutoProduct } from "../helpers";
@@ -92,6 +92,23 @@ describe("并发卡密分配", () => {
       spy.mockRestore();
     }
     expect((await db.select().from(cards).where(eq(cards.status, "reserved"))).map((c) => c.content)).toEqual(["fifo-6001"]);
+  });
+
+  it("清扫一批中断订单时一次读取支付记录，已发起支付的订单保留待核实", async () => {
+    const stalled = await db.insert(orders).values(Array.from({ length: 40 }, (_, i) => ({
+      orderNo: "batch-" + i, email: "buyer@test.dev", checkoutKeyHash: "key-" + i,
+      checkoutFingerprint: "fingerprint", queryPasswordHash: "unused", totalCents: 100, updatedAt: new Date(0),
+    }))).returning({ id: orders.id, orderNo: orders.orderNo });
+    await db.insert(payments).values({ orderId: stalled[0]!.id, amountCents: 100, channel: "mock" });
+    const queries = vi.spyOn(pg.Client.prototype, "query");
+    try {
+      expect((await sweepExpired()).closedOrders.sort()).toEqual(stalled.slice(1).map(o => o.orderNo).sort());
+      expect(queries.mock.calls.filter(([q]: readonly unknown[]) => q && typeof q === "object" && "text" in q &&
+        typeof q.text === "string" && q.text.includes('from "payments"')).length).toBeLessThanOrEqual(1);
+    } finally {
+      queries.mockRestore();
+    }
+    expect((await db.select().from(orders).where(eq(orders.id, stalled[0]!.id)))[0]?.status).toBe("reconciling");
   });
 
   it("清扫多笔未发起支付的订单时，与正常多规格结算按同一顺序锁定人工库存", async () => {
