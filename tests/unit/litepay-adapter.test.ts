@@ -141,6 +141,8 @@ describe("LitePay 建单", () => {
   it.each([
     ["128 字符", "T".repeat(128), true],
     ["129 字符", "T".repeat(129), false],
+    ["带首尾空格", " T1 ", false],
+    ["含内部空格", "T 1", true],
     ["包含空字符", "T\0X", false],
     ["不完整的 Unicode 字符", "T\ud800", false],
   ] as const)("建单、已有链接、回调与按订单撤销一致处理%s的交易号", async (_label, tradeId, valid) => {

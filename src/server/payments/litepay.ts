@@ -33,14 +33,14 @@ import type {
 export const MIN_TIMEOUT_SECONDS = 120;
 export const MAX_TIMEOUT_SECONDS = 86_400;
 export const DEFAULT_TIMEOUT_SECONDS = 600;
-export const MIN_AMOUNT_CENTS = 1;
-export const MAX_AMOUNT_CENTS = 99_999_999;
+const MIN_AMOUNT_CENTS = 1;
+const MAX_AMOUNT_CENTS = 99_999_999;
 
 const CREATE_PATH = "/api/v1/order/create-order";
 const CANCEL_PATH = "/api/v1/order/cancel-transaction";
 const REQUEST_TIMEOUT_MS = 15_000;
 
-export interface LitepayConfig {
+interface LitepayConfig {
   /** 是否启用网关（关闭时前台不接受下单） */
   enabled: boolean;
   /** 网关地址（origin；非法或未填写为 null） */
@@ -55,27 +55,26 @@ export interface LitepayConfig {
   reselect: boolean;
 }
 
-export function normalizeTimeout(raw: number | string | null | undefined): number {
-  const n = typeof raw === "string" ? Number(raw) : raw;
-  if (n == null || !Number.isFinite(n)) return DEFAULT_TIMEOUT_SECONDS;
-  const sec = Math.trunc(n);
+function normalizeTimeout(seconds: number): number {
+  if (!Number.isFinite(seconds)) return DEFAULT_TIMEOUT_SECONDS;
+  const sec = Math.trunc(seconds);
   if (sec === 0) return DEFAULT_TIMEOUT_SECONDS;
   return Math.min(Math.max(sec, MIN_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS);
 }
 
 /** 同一编号必须能从回调查到、写入 PostgreSQL 并编码到收银台路径。 */
 export function litepayReference(value: unknown): string | null {
-  if (typeof value !== "string" || value.length > 128 || !isPostgresText(value)) return null;
-  return value.trim() || null;
+  if (typeof value !== "string" || !value || value.length > 128 || value !== value.trim() || !isPostgresText(value)) return null;
+  return value;
 }
 
 /** 网关对外的收银台域名可以与内部 API 不同，但路径必须指向同一笔交易。 */
 export function litepayCashierUrl(raw: string | null, tradeId: string | null, apiBase?: string | null): string | null {
   const safe = normalizeHttpUrl(raw);
   const ref = litepayReference(tradeId);
-  if (!safe || !ref || ref !== tradeId) return null;
+  if (!safe || !ref) return null;
   const cashier = new URL(safe);
-  if (cashier.pathname !== `/pay/${encodeURIComponent(tradeId)}` || cashier.search || cashier.hash) return null;
+  if (cashier.pathname !== `/pay/${encodeURIComponent(ref)}` || cashier.search || cashier.hash) return null;
   if (cashier.protocol === "http:" && !apiBase?.toLowerCase().startsWith("http://")) return null;
   return cashier.href;
 }
@@ -92,7 +91,7 @@ export async function getLitepayConfig(): Promise<LitepayConfig> {
     apiBase: c.litepayApiBase || null,
     hasToken: token !== null,
     token,
-    timeoutSeconds: normalizeTimeout(c.litepayTimeoutSeconds),
+    timeoutSeconds: c.litepayTimeoutSeconds,
     currencies: c.litepayCurrencies || null,
     reselect: c.litepayReselect,
   };

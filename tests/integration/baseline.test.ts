@@ -66,6 +66,19 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
     await expect(migrate(undefined, "--check")).rejects.toThrow("独立空库");
     await expect(migrate()).rejects.toThrow("独立空库");
     await test.query("DROP TABLE unrelated_table");
+    await test.query("CREATE VIEW public.orders AS SELECT 1 AS id");
+    for (const args of [["--check"], []]) {
+      await expect(migrate(undefined, ...args)).rejects.toThrow("独立空库");
+    }
+    expect((await test.query("SELECT to_regclass('drizzle.__drizzle_migrations') AS journal")).rows[0].journal).toBeNull();
+    expect((await test.query("SELECT id FROM public.orders")).rows).toEqual([{ id: 1 }]);
+    await test.query("DROP VIEW public.orders");
+    await test.query("CREATE TYPE public.orders AS ENUM ('archived')");
+    for (const args of [["--check"], []]) {
+      await expect(migrate(undefined, ...args)).rejects.toThrow("独立空库");
+    }
+    expect((await test.query("SELECT to_regclass('drizzle.__drizzle_migrations') AS journal")).rows[0].journal).toBeNull();
+    await test.query("DROP TYPE public.orders");
     await migrate(undefined, "--check");
     expect((await test.query("SELECT to_regclass('drizzle.__drizzle_migrations') AS journal")).rows[0].journal).toBeNull();
     const fixture = await mkdtemp(join(tmpdir(), "liteshop-journal-"));
@@ -93,6 +106,13 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
     } finally {
       await rm(fixture, { recursive: true, force: true });
     }
+    await test.query("ALTER TABLE drizzle.__drizzle_migrations RENAME TO saved_journal");
+    await test.query("CREATE VIEW drizzle.__drizzle_migrations AS SELECT * FROM drizzle.saved_journal");
+    for (const args of [["--check"], []]) {
+      await expect(migrate(undefined, ...args)).rejects.toThrow("迁移记录必须来自数据表");
+    }
+    await test.query("DROP VIEW drizzle.__drizzle_migrations");
+    await test.query("ALTER TABLE drizzle.saved_journal RENAME TO __drizzle_migrations");
     await test.query("ALTER TABLE public.order_owners RENAME TO temporarily_missing");
     for (const args of [["--check"], []]) {
       await expect(migrate(undefined, ...args)).rejects.toThrow("public.order_owners");

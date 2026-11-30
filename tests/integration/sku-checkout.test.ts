@@ -111,6 +111,22 @@ describe("SKU 结算与分行履约", () => {
     expect(cancel).toHaveBeenCalledTimes(5);
   });
 
+  it("网关终态回执的交易号带空格时保留库存，待有效回执后再关单", async () => {
+    const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("padded-close", 1, 1);
+    await db.update(payments).set({ providerRef: null }).where(eq(payments.id, payment.id));
+    const receipt = (ref: string) => Response.json({ status_code: 200, message: "success",
+      data: { order_id: order.orderNo, trade_id: ref } });
+    const request = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(receipt(" T1 "));
+    await adminCloseOrder(order.orderNo, recordOrderAudit);
+    expect((await db.select().from(orders))[0]?.status).toBe("reconciling");
+    expect((await db.select().from(payments))[0]?.providerRef).toBeNull();
+    expect((await db.select().from(cards))[0]).toMatchObject({ status: "reserved", reservedOrderId: order.id });
+    request.mockResolvedValueOnce(receipt("T1"));
+    expect((await sweepExpired()).closedOrders).toEqual([order.orderNo]);
+    expect((await db.select().from(payments))[0]).toMatchObject({ status: "expired", providerRef: "T1" });
+    expect((await db.select().from(cards))[0]).toMatchObject({ status: "available", reservedOrderId: null });
+  });
+
   it("建单响应丢失时，以 LitePay 撤销回执补全交易号并关单", async () => {
     const { order, payment } = await lipayTestHelpers.prepareLitepayOrder("cancel-by-number", 1, 1);
     await db.update(payments).set({ providerRef: null }).where(eq(payments.id, payment.id));

@@ -18,15 +18,19 @@ try {
   if (checkOnly) await client.query("SET default_transaction_read_only = on");
   await client.query("SELECT pg_advisory_lock(hashtextextended('liteshop:migrate', 0))");
   const { rows: [tables] } = await client.query(
-    `SELECT current_schema() AS schema, to_regclass('drizzle.__drizzle_migrations') AS journal,
-            EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') AS populated`
+    `SELECT current_schema() AS schema,
+            (SELECT relkind FROM pg_class WHERE oid = to_regclass('drizzle.__drizzle_migrations')) AS journal_kind,
+            EXISTS (SELECT FROM pg_class WHERE relnamespace = to_regnamespace('public')) OR
+            EXISTS (SELECT FROM pg_type WHERE typnamespace = to_regnamespace('public')) AS populated`
   );
   if (tables.schema !== "public") throw new Error("迁移与应用需要 public 作为默认 schema。请核对数据库连接的 search_path。");
-  const applied = tables.journal ? (await client.query(
+  if (tables.journal_kind && !["r", "p"].includes(tables.journal_kind))
+    throw new Error("迁移记录必须来自数据表 drizzle.__drizzle_migrations，请核对数据库恢复状态。");
+  const applied = tables.journal_kind ? (await client.query(
     "SELECT hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id"
   )).rows : [];
   if (!applied.length && tables.populated) {
-    throw new Error("数据库已有业务表，却没有已应用的迁移记录。请为 LiteShop 3.0 指定独立空库。");
+    throw new Error("public 中已有数据库对象，却没有已应用的迁移记录。请为 LiteShop 3.0 指定独立空库。");
   }
   const config = { migrationsFolder: "./drizzle" };
   const expected = readMigrationFiles(config);

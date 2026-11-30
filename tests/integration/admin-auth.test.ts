@@ -722,6 +722,22 @@ describe("管理员鉴权", () => {
       .toEqual([{ id: 1, content: "FIRST" }, { id: 2, content: "SECOND" }]);
   });
 
+  it("重传同一批卡密后，下一批只为真正新增的库存分配编号", async () => {
+    const { skuId, batchId } = await seedAutoProduct("repeat-batch", 0);
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const form = new FormData();
+    for (const [key, value] of Object.entries({ csrf: owner.csrf, skuId: String(skuId),
+      label: "测试批次", content: "FIRST\nSECOND" })) form.set(key, value);
+    expect((await importCardsAction(null, form)).message).toBe("已导入 2 条");
+    expect((await importCardsAction(null, form)).message).toBe("已导入 0 条，跳过重复 2 条");
+    form.set("content", "SECOND\nTHIRD\nFIRST\nFOURTH");
+    expect((await importCardsAction(null, form)).message).toBe("已导入 2 条，跳过重复 2 条");
+    expect(await db.select({ id: cards.id, content: cards.content, batchId: cards.batchId }).from(cards).orderBy(cards.id))
+      .toEqual(["FIRST", "SECOND", "THIRD", "FOURTH"].map((content, i) => ({
+        content, id: i + 1, batchId: batchId + (i < 2 ? 1 : 2),
+      })));
+  });
+
   it("从旧页面保存介绍或删除商品都不能覆盖其他人的下架操作", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     const { productId } = await seedAutoProduct("listed-product", 1);

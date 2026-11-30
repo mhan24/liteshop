@@ -6,7 +6,7 @@ import { z } from "zod";
 import { isUniqueViolation } from "@/server/db-tx";
 import { db } from "@/db";
 import { productDeletionVersion } from "@/server/catalog";
-import { categories, cards, cardBatches, orderItems, orders, products, skus } from "@/db/schema";
+import { categories, cards, orderItems, orders, products, skus } from "@/db/schema";
 import { adminFormError, auditAdminWrite, AdminInputError, type AdminActionResult, withAdmin, withOwner } from "@/server/admin-form";
 import { normalizeHttpUrl, normalizeSiteOrigin } from "@/lib/http-url";
 import { toMinorUnits } from "@/lib/money";
@@ -353,12 +353,22 @@ export async function importCardsAction(
       // 同一规格逐批入库，避免交叉批次按相反顺序等待唯一索引。
       const [sku] = await tx.select({ type: skus.fulfillmentType }).from(skus).where(eq(skus.id, skuId)).for("no key update");
       if (sku?.type !== "auto") return null;
-      const [batch] = await tx.insert(cardBatches).values({ skuId, label }).returning({id: cardBatches.id});
-      const { rowCount } = await tx.insert(cards).values([...new Set(lines)].map((content) => ({ skuId, batchId: batch!.id, content })))
-        .onConflictDoNothing();
+      // ON CONFLICT 在分配 serial 编号后才跳过。先在规格锁内筛掉已入库的卡。
+      const { rowCount } = await tx.execute(sql`
+        WITH fresh AS (
+          SELECT input.content, input.position
+          FROM unnest(${sql.param([...new Set(lines)])}::text[]) WITH ORDINALITY AS input(content, position)
+          WHERE NOT EXISTS (SELECT FROM cards WHERE sku_id = ${skuId} AND content = input.content)
+        ), batch AS (
+          INSERT INTO card_batches (sku_id, label)
+          SELECT ${skuId}, ${label} WHERE EXISTS (SELECT FROM fresh)
+          RETURNING id
+        )
+        INSERT INTO cards (sku_id, batch_id, content)
+        SELECT ${skuId}, batch.id, fresh.content FROM fresh CROSS JOIN batch ORDER BY fresh.position
+      `);
       const count = rowCount ?? 0;
       if (count) await tx.update(skus).set({ editVersion: sql`${skus.editVersion} + 1` }).where(eq(skus.id, skuId));
-      else await tx.delete(cardBatches).where(eq(cardBatches.id, batch!.id));
       await auditAdminWrite(tx, session, "cards.import", `${skuId} x${count}`);
       return count;
     });
