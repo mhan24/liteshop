@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
@@ -99,7 +101,7 @@ describe("运营通知", () => {
   });
 
   it("投递：未配置时跳过；成功标记已发；失败重试且错误信息不含令牌", async () => {
-    await db.insert(notifications).values(["a", "b", "c"].map((text) => ({ kind: "test" as const, text })));
+    await db.insert(notifications).values(["a", "b", "c", "d"].map((text) => ({ kind: "test" as const, text })));
     expect((await flushNotifications()).skipped).toBe(true);
 
     await updateConfig({ telegramEnabled: true, telegramBotTokenEnc: encryptSecret("SECRET-TOKEN"), telegramChatId: "123" });
@@ -107,15 +109,62 @@ describe("运营通知", () => {
       .fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
       .mockRejectedValueOnce(new Error("connect failed https://api.telegram.org/botSECRET-TOKEN/sendMessage"))
+      .mockResolvedValueOnce(Response.json({ ok: false, error_code: 400, description: "Bad Request: message text is empty" }, { status: 400 }))
       .mockResolvedValueOnce(Response.json({ ok: "false", description: "upstream /botSECRET-TOKEN/sendMessage" }));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await flushNotifications()).toEqual({ sent: 1, failed: 2, skipped: false });
+    expect(await flushNotifications()).toEqual({ sent: 1, failed: 3, skipped: false });
     expect(String(fetchMock.mock.calls[0]![0])).toContain("SECRET-TOKEN");
     const rows = await db.select().from(notifications).orderBy(notifications.id);
     expect(rows[0]!.sentAt).not.toBeNull();
     expect(rows[1]!.attempts).toBe(1);
     expect(rows[1]!.lastError).not.toContain("SECRET-TOKEN");
-    expect(rows[2]).toMatchObject({ attempts: 1, sentAt: null, lastError: "HTTP 200 upstream /bot***/sendMessage" });
+    expect(rows[2]).toMatchObject({ attempts: 1, sentAt: null, lastError: "HTTP 400 Bad Request: message text is empty" });
+    expect(rows[3]).toMatchObject({ attempts: 1, sentAt: null, lastError: "HTTP 200 upstream /bot***/sendMessage" });
+  });
+
+  it("Telegram 令牌失效、群组不存在或迁移时保留积压通知，修好设置后继续发送", async () => {
+    await updateConfig({ telegramEnabled: true, telegramBotTokenEnc: encryptSecret("TEST-TOKEN"), telegramChatId: "123" });
+    await db.insert(notifications).values(["a", "b"].map((text) => ({ kind: "test" as const, text, attempts: 4 })));
+    const failures = [
+      { status: 401, description: "Unauthorized" },
+      { status: 403, description: "Forbidden: bot was kicked from the group chat" },
+      { status: 400, description: "Bad Request: chat not found" },
+      { status: 400, description: "Bad Request: group chat was upgraded to a supergroup chat", parameters: { migrate_to_chat_id: -100123 } },
+      { status: 403, description: "denied TEST-TOKEN" },
+    ];
+    let reply: (typeof failures)[number] | undefined;
+    let requests = 0;
+    const server = createServer((_req, res) => {
+      requests++;
+      res.writeHead(reply?.status ?? 200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(reply ? { ok: false, error_code: reply.status, description: reply.description, parameters: reply.parameters } : { ok: true }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sendMessage`;
+    const localFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (_input: string, init: RequestInit) => localFetch(url, init));
+    try {
+      for (const failure of failures) {
+        reply = failure;
+        expect(await flushNotifications()).toEqual({ sent: 0, failed: 1, skipped: false });
+        if (failure.parameters) {
+          const [first] = await db.select().from(notifications).orderBy(notifications.id);
+          expect(first!.lastError).toContain(String(failure.parameters.migrate_to_chat_id));
+        }
+      }
+      expect(requests).toBe(5);
+      const rows = await db.select().from(notifications).orderBy(notifications.id);
+      expect(rows.map((row) => row.attempts)).toEqual([4, 4]);
+      expect(rows[0]).toMatchObject({ sentAt: null, leaseUntil: null, lastError: "HTTP 403 denied ***" });
+      expect(rows[1]).toMatchObject({ sentAt: null, leaseUntil: null, lastError: null });
+      await updateConfig({ telegramBotTokenEnc: encryptSecret("NEW-TOKEN"), telegramChatId: "456" });
+      reply = undefined;
+      expect(await flushNotifications()).toEqual({ sent: 2, failed: 0, skipped: false });
+      expect(requests).toBe(7);
+      expect((await db.select().from(notifications)).every((row) => row.sentAt && row.attempts === 4 && row.lastError === null)).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+    }
   });
 
   it("Telegram 慢响应耗尽时间预算后，余下通知留待下一轮", async () => {

@@ -126,18 +126,26 @@ export async function setBuyerCookie(session: { token: string; expiresAt: Date }
   });
 }
 
-export async function resolveBuyerSession(token: string): Promise<Buyer | null> {
+export async function resolveBuyerSession(token: string, tx?: Tx): Promise<Buyer | null> {
   if (!/^[0-9a-f]{64}$/.test(token)) return null;
-  const [buyer] = await db
+  const query = (tx ?? db)
     .select({ id: buyers.id, email: buyers.email })
     .from(buyerSessions)
     .innerJoin(buyers, eq(buyers.id, buyerSessions.buyerId))
-    .where(and(eq(buyerSessions.tokenHash, sessionDigest(token)), gt(buyerSessions.expiresAt, new Date())));
+    .where(and(eq(buyerSessions.tokenHash, sessionDigest(token)), gt(buyerSessions.expiresAt, sql`clock_timestamp()`)));
+  const [buyer] = tx ? await query.for("share", { of: buyerSessions }) : await query;
   return buyer ?? null;
 }
 
-export async function currentBuyer() {
-  return resolveBuyerSession((await cookies()).get(COOKIE)?.value ?? "");
+export async function currentBuyer(tx?: Tx) {
+  return resolveBuyerSession((await cookies()).get(COOKIE)?.value ?? "", tx);
+}
+
+export class BuyerSessionExpired extends Error {}
+
+export async function assertBuyerSession(buyerId: number, tx?: Tx) {
+  if ((await currentBuyer(tx))?.id !== buyerId)
+    throw new BuyerSessionExpired("登录已失效，请重新登录后再操作。");
 }
 
 export async function endBuyerSession() {
@@ -166,9 +174,13 @@ export async function guestOrder(email: string, orderNo: string, password: strin
 export async function claimGuestOrder(buyer: Buyer, orderNo: string, password: string) {
   const order = await guestOrder(buyer.email, orderNo, password);
   if (!order) return false;
-  await db.insert(orderOwners).values({ orderId: order.id, buyerId: buyer.id }).onConflictDoNothing();
-  const [owner] = await db.select().from(orderOwners).where(eq(orderOwners.orderId, order.id));
-  return owner?.buyerId === buyer.id;
+  return db.transaction(async (tx) => {
+    await tx.insert(orderOwners).values({ orderId: order.id, buyerId: buyer.id }).onConflictDoNothing();
+    const [owner] = await tx.select().from(orderOwners).where(eq(orderOwners.orderId, order.id));
+    if (owner?.buyerId !== buyer.id) return false;
+    await assertBuyerSession(buyer.id, tx);
+    return true;
+  });
 }
 
 export async function ownedOrder(buyerId: number, orderNo: string) {

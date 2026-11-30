@@ -102,7 +102,8 @@ export async function requestSupportAction(_: Previous, form: FormData) {
     const memberOrder = buyer ? await ownedOrder(buyer.id, no) : null;
     const order = memberOrder ?? (await guestOrder(email, no, value(form, "password")));
     if (!order) return { ok: false, message: "订单凭证不匹配，请重新查询。" };
-    const result = await openSupportCase(order.id, itemId, value(form, "reason"), Number(form.get("lastCaseId") ?? NaN));
+    const result = await openSupportCase(order.id, itemId, value(form, "reason"),
+      Number(form.get("lastCaseId") ?? NaN), memberOrder ? buyer?.id : undefined);
     if (result.ok) revalidatePath(`/account/orders/${order.orderNo}`);
     return result;
   } catch (error) {

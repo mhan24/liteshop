@@ -20,7 +20,7 @@ import {
 import { queryOrder, type OrderQueryView } from "@/server/order-query";
 import { ReceiptUnavailable, recoverCheckout, type CreateOrderResult } from "@/server/checkout";
 import { buyerActionError } from "@/server/buyer-form";
-import { currentBuyer } from "@/server/buyers";
+import { BuyerSessionExpired, currentBuyer } from "@/server/buyers";
 import { getCheckoutSkus } from "@/server/catalog";
 import { humanVerificationError } from "@/server/human-verify";
 import { buildMockNotifyBody } from "@/server/payments/mock";
@@ -115,6 +115,8 @@ async function checkout(formData: FormData): Promise<CheckoutResult> {
     const result = await createOrder(parsed, buyer?.id);
     return checkoutReceipt(result, parsed.items);
   } catch (err) {
+    if (err instanceof BuyerSessionExpired)
+      return { ok: false, message: "登录已失效。请重新登录，在此标签页取回回执或重试本次结算。" };
     if (err instanceof OrderError) {
       if (err instanceof ReceiptUnavailable)
         return { ok: false, message: err.message, releaseCheckoutKey: true, receiptOrderNo: err.orderNo };

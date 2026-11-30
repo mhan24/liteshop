@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { hash } from "@node-rs/argon2";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { buyers } from "@/db/identity";
@@ -15,11 +16,13 @@ import { verifyQueryPassword } from "@/lib/query-password";
 import { env } from "@/lib/env";
 import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
-vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => new Map() }));
+const cookieJar = vi.hoisted(() => new Map<string, { value: string }>());
+vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => cookieJar }));
 
 /** 游客下单：金额服务端计算、卡密锁定、一次性查单密码 */
 describe("游客下单（createOrder）", () => {
   beforeEach(async () => {
+    cookieJar.clear();
     resetRateLimit("checkout:unknown");
     await resetDb();
   });
@@ -128,9 +131,13 @@ describe("游客下单（createOrder）", () => {
     const input = { email: "claim@example.test", checkoutKey: crypto.randomUUID(),
       items: [{ skuId, quantity: 1, unitPriceCents: 100 }] };
     const original = await createOrder(input);
-    const [owner] = await db.insert(buyers).values({ email: input.email, passwordHash: "unused" })
+    const password = "ClaimedOrderPassword";
+    const [owner] = await db.insert(buyers).values({ email: input.email, passwordHash: await hash(password) })
       .returning({ id: buyers.id, email: buyers.email });
+    const session = await buyerSessions.authenticateBuyer(input.email, password);
+    cookieJar.set("ls_buyer_session", { value: session!.token });
     expect(await buyerSessions.claimGuestOrder(owner!, original.orderNo, original.queryPassword)).toBe(true);
+    cookieJar.clear();
 
     const wrongOwner = { code: "CHECKOUT_OWNER_CHANGED", message: expect.not.stringContaining(original.orderNo) };
     for (const buyerId of [undefined, owner!.id + 1]) {
@@ -155,6 +162,7 @@ describe("游客下单（createOrder）", () => {
       });
       expect(denied).not.toHaveProperty("receiptOrderNo");
     }
+    cookieJar.set("ls_buyer_session", { value: session!.token });
     await expect(createOrder({ ...input, note: "另一笔订单" }, owner!.id))
       .rejects.toMatchObject({ code: "CHECKOUT_CONFLICT" });
     expect(await createOrder(input, owner!.id)).toEqual(original);

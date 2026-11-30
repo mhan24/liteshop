@@ -1,19 +1,23 @@
 import { randomUUID } from "node:crypto";
+import { hash } from "@node-rs/argon2";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { requestSupportAction } from "@/actions/buyer";
+import { claimOrderAction, requestSupportAction } from "@/actions/buyer";
+import { checkoutAction } from "@/actions/shop";
 import { processWorkbenchAction } from "@/actions/workbench";
-import { buyerChallenges, buyers } from "@/db/identity";
-import { admins, adminSessions, auditLogs, deliveries, orderItems, orders } from "@/db/schema";
+import { buyerChallenges, buyers, orderOwners } from "@/db/identity";
+import { admins, adminSessions, auditLogs, cards, deliveries, orderItems, orders, payments, skus } from "@/db/schema";
 import { supportCases, supportEvents } from "@/db/support";
 import { hashQueryPassword } from "@/lib/query-password";
+import { resetRateLimit } from "@/lib/rate-limit";
 import { hashPassword } from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
 import { loginAdmin } from "@/server/admin-auth";
 import {
   authenticateBuyer,
   claimGuestOrder,
+  endBuyerSession,
   finishBuyerChallenge,
   ownedOrder,
   requestBuyerCode,
@@ -25,7 +29,8 @@ import { handleSupportCase as handleCaseInTransaction, openSupportCase, workbenc
 import { queryOrder } from "@/server/order-query";
 import { updateConfig } from "@/server/settings";
 import { sendMail } from "@/server/mail";
-import { resetDb } from "../helpers";
+import { mockAdapter } from "@/server/payments/mock";
+import { resetDb, seedAutoProduct } from "../helpers";
 
 const cookieJar = vi.hoisted(() => new Map<string, string>());
 vi.mock("next/headers", () => ({
@@ -33,6 +38,7 @@ vi.mock("next/headers", () => ({
   cookies: async () => ({
     get: (key: string) => ({ value: cookieJar.get(key) }),
     set: (key: string, value: string) => cookieJar.set(key, value),
+    delete: (key: string) => cookieJar.delete(key),
   }),
 }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -48,6 +54,7 @@ const operator = { username: "operator", role: "operator" } as const;
 
 beforeEach(async () => {
   cookieJar.clear();
+  resetRateLimit("checkout:unknown");
   await resetDb();
   vi.mocked(sendMail).mockClear();
 });
@@ -73,6 +80,32 @@ async function codeFor(purpose: Purpose) {
   await updateConfig({ smtpEnabled: true, smtpHost: "smtp.example.test", smtpFrom: "shop@example.test" });
   expect((await requestBuyerCode(email, purpose)).ok).toBe(true);
   return readCode(vi.mocked(sendMail).mock.lastCall![3]);
+}
+
+async function loginBuyer(currentPassword = password) {
+  const session = await authenticateBuyer(email, currentPassword);
+  expect(session).toBeTruthy();
+  cookieJar.set("ls_buyer_session", session!.token);
+  return session!.token;
+}
+
+async function logoutInAnotherRequest(token: string) {
+  await endBuyerSession();
+  // 正在处理的请求仍携带退出前的 Cookie。
+  cookieJar.set("ls_buyer_session", token);
+}
+
+async function memberCheckout() {
+  const { skuId } = await seedAutoProduct("buyer-checkout", 1);
+  const [buyer] = await db.insert(buyers).values({ email, passwordHash: await hash(password) })
+    .returning({ id: buyers.id });
+  const token = await loginBuyer();
+  const form = new FormData();
+  form.set("buyerId", String(buyer!.id));
+  form.set("email", email);
+  form.set("checkoutKey", randomUUID());
+  form.set("items", JSON.stringify([{ skuId, unitPriceCents: 100, quantity: 1 }]));
+  return { form, skuId, token };
 }
 
 async function orderFixture() {
@@ -113,6 +146,115 @@ async function orderFixture() {
 }
 
 describe("买家身份和订单归属", () => {
+  it.each([
+    ["claim", "reset"], ["claim", "logout"], ["support", "reset"], ["support", "logout"],
+  ])("会员 %s 等待写入期间 %s，旧会话的操作回滚，重新登录可重试", async (kind, revoke) => {
+    const { order, first } = await orderFixture();
+    expect(await finishBuyerChallenge(email, "register", await codeFor("register"), password)).toBe(true);
+    const [buyer] = await db.select({ id: buyers.id }).from(buyers).where(eq(buyers.email, email));
+    if (kind === "support") await db.insert(orderOwners).values({ buyerId: buyer!.id, orderId: order.id });
+    const token = await loginBuyer();
+    const code = revoke === "reset" ? await codeFor("reset") : "";
+    const form = new FormData();
+    form.set("orderNo", order.orderNo);
+    if (kind === "claim") form.set("password", queryPassword);
+    else {
+      form.set("itemId", String(first.id));
+      form.set("reason", "请核实交付内容");
+      form.set("lastCaseId", "0");
+    }
+    const submit = kind === "claim" ? claimOrderAction : requestSupportAction;
+    let writing: ReturnType<typeof submit> | undefined;
+    await db.transaction(async (tx) => {
+      if (kind === "claim") await tx.execute(sql`LOCK TABLE order_owners IN SHARE MODE`);
+      else await tx.select().from(orderItems).where(eq(orderItems.id, first.id)).for("update");
+      writing = submit(null, form);
+      await waitForBlockedReader(tx);
+      if (revoke === "reset") {
+        expect(await finishBuyerChallenge(email, "reset", code, "UpdatedBuyerPassword")).toBe(true);
+      } else {
+        await logoutInAnotherRequest(token);
+      }
+    });
+    expect(await writing).toMatchObject({ ok: false, message: expect.stringContaining("登录") });
+    expect(await db.$count(orderOwners)).toBe(kind === "claim" ? 0 : 1);
+    expect(await db.$count(supportCases)).toBe(0);
+    await loginBuyer(revoke === "reset" ? "UpdatedBuyerPassword" : password);
+    expect((await submit(null, form)).ok).toBe(true);
+  });
+
+  it("会员结算等待规格锁时退出，不建单或预留库存，重新登录可提交原购物车", async () => {
+    const { form, skuId, token } = await memberCheckout();
+    let placing: ReturnType<typeof checkoutAction> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.select().from(skus).where(eq(skus.id, skuId)).for("update");
+      placing = checkoutAction(form);
+      await waitForBlockedReader(tx);
+      await logoutInAnotherRequest(token);
+    });
+    expect(await placing).toMatchObject({ ok: false, message: expect.stringContaining("登录") });
+    expect(await db.$count(orders)).toBe(0);
+    expect(await db.$count(orderOwners)).toBe(0);
+    expect(await db.$count(payments)).toBe(0);
+    expect(await db.$count(cards, eq(cards.status, "available"))).toBe(1);
+    await loginBuyer();
+    expect(await checkoutAction(form)).toMatchObject({ ok: true });
+    expect(await db.$count(orders)).toBe(1);
+  });
+
+  it.each(["create", "recover"])("会员 %s 等待取回已有订单期间退出，重新登录后才返回回执", async (intent) => {
+    const { form, token } = await memberCheckout();
+    const original = await checkoutAction(form);
+    expect(original.ok).toBe(true);
+    form.set("intent", intent);
+    let reading: ReturnType<typeof checkoutAction> | undefined;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE orders IN ACCESS EXCLUSIVE MODE`);
+      reading = checkoutAction(form);
+      await waitForBlockedReader(tx);
+      await logoutInAnotherRequest(token);
+    });
+    const stale = await reading;
+    expect(stale).toMatchObject({ ok: false, message: expect.stringContaining("登录") });
+    expect(stale?.data).toBeUndefined();
+    expect(stale?.receiptOrderNo).toBeUndefined();
+    expect(stale?.releaseCheckoutKey).toBeUndefined();
+    expect(stale?.submissionRejected).toBeUndefined();
+    await loginBuyer();
+    expect(await checkoutAction(form)).toMatchObject({
+      ok: true, data: { orderNo: original.data!.orderNo, queryPassword: original.data!.queryPassword },
+    });
+    expect(await db.$count(orders)).toBe(1);
+  });
+
+  it("会员建单后等待网关期间退出，保留已建订单及重取凭据", async () => {
+    const { form, token } = await memberCheckout();
+    const create = mockAdapter.createPayment.bind(mockAdapter);
+    const gateway = vi.spyOn(mockAdapter, "createPayment").mockImplementationOnce(async (runtime, attempt) => {
+      await logoutInAnotherRequest(token);
+      return create(runtime, attempt);
+    });
+    try {
+      const stale = await checkoutAction(form);
+      expect(stale).toMatchObject({ ok: false, message: expect.stringContaining("登录") });
+      expect(stale.data).toBeUndefined();
+      expect(stale.receiptOrderNo).toBeUndefined();
+      expect(stale.releaseCheckoutKey).toBeUndefined();
+      expect(stale.submissionRejected).toBeUndefined();
+      const [order] = await db.select({ orderNo: orders.orderNo }).from(orders);
+      await loginBuyer();
+      form.set("intent", "recover");
+      expect(await checkoutAction(form)).toMatchObject({
+        ok: true, data: { orderNo: order!.orderNo, paymentUrl: expect.any(String), queryPassword: expect.any(String) },
+      });
+      expect(gateway).toHaveBeenCalledTimes(1);
+      expect(await db.$count(orders)).toBe(1);
+      expect(await db.$count(payments)).toBe(1);
+    } finally {
+      gateway.mockRestore();
+    }
+  });
+
   it("SMTP 账号缺少密码时不签发验证码，补全后可重新申请", async () => {
     await updateConfig({ smtpEnabled: true, smtpHost: "smtp.example.test", smtpFrom: "store@example.test", smtpUser: "store" });
     expect((await requestBuyerCode(email, "register")).ok).toBe(false);
@@ -194,10 +336,12 @@ describe("买家身份和订单归属", () => {
     const [alice, bob] = await db
       .insert(buyers)
       .values([
-        { email, passwordHash: "unused" },
+        { email, passwordHash: await hash(password) },
         { email: "bob@example.test", passwordHash: "unused" },
       ])
       .returning();
+    const session = await authenticateBuyer(email, password);
+    cookieJar.set("ls_buyer_session", session!.token);
     expect(await ownedOrder(alice!.id, order.orderNo)).toBeNull();
     expect(await claimGuestOrder(bob!, order.orderNo, queryPassword)).toBe(false);
     expect(await claimGuestOrder(alice!, order.orderNo, "BAD23456")).toBe(false);

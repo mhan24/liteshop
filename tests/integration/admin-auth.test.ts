@@ -494,6 +494,35 @@ describe("管理员鉴权", () => {
     expect(await db.select().from(cardBatches)).toHaveLength(1);
   });
 
+  it("并发导入逆序重叠的卡密时，两批各自的新卡都能入库", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { skuId, batchId } = await seedAutoProduct("parallel-import", 0);
+    const form = new FormData();
+    for (const [key, value] of Object.entries({ csrf: owner.csrf, skuId: String(skuId),
+      label: "第二批", content: "B\nA\nSECOND" })) form.set(key, value);
+
+    let second!: ReturnType<typeof importCardsAction>;
+    // 在第一批写入 A 与 B 之间启动另一批，使两次导入的重叠可重复。
+    try {
+      await db.transaction(async (tx) => {
+        await tx.select({ id: skus.id }).from(skus).where(eq(skus.id, skuId)).for("no key update");
+        await tx.insert(cards).values({ skuId, batchId, content: "A" });
+        second = importCardsAction(null, form);
+        await vi.waitFor(async () => {
+          const blocked = await tx.execute(sql`SELECT EXISTS (SELECT 1 FROM pg_locks
+            WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`);
+          expect(blocked.rows[0]?.waiting).toBe(true);
+        });
+        await tx.insert(cards).values(["B", "FIRST"].map(content => ({ skuId, batchId, content }))).onConflictDoNothing();
+      });
+    } finally {
+      await second;
+    }
+    expect(await second).toMatchObject({ ok: true, message: "已导入 1 条，跳过重复 2 条" });
+    expect((await db.select({ content: cards.content }).from(cards).orderBy(cards.id)).map(card => card.content))
+      .toEqual(["A", "B", "FIRST", "SECOND"]);
+  });
+
   it("从旧页面保存介绍或删除商品都不能覆盖其他人的下架操作", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     const { productId } = await seedAutoProduct("listed-product", 1);

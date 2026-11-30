@@ -8,7 +8,7 @@ import { checkoutRequestIdentity } from "@/lib/checkout-request";
 import { sha256Hex } from "@/lib/litepay-sign";
 import { generateOrderNo } from "@/lib/order-no";
 import { hashQueryPassword, queryPasswordFromBytes, verifyQueryPassword } from "@/lib/query-password";
-import { assignOrderOwner } from "./buyers";
+import { assertBuyerSession, assignOrderOwner } from "./buyers";
 import { reserveStock } from "./inventory";
 import { notifyLowStockCrossings } from "./notify";
 import { activePaymentUrl, paymentLinkFields } from "./order-query";
@@ -58,10 +58,11 @@ function assertCheckoutOwner(ownerId: number | null, memberId: number | undefine
 }
 
 async function recoverReceiptPassword(key: string, order: Pick<typeof orders.$inferSelect,
-  "orderNo" | "checkoutFingerprint" | "queryPasswordHash">) {
+  "orderNo" | "checkoutFingerprint" | "queryPasswordHash">, memberId?: number) {
   const password = receiptPassword(key, order.checkoutFingerprint);
-  if (!(await verifyQueryPassword(order.queryPasswordHash, password)))
-    throw new ReceiptUnavailable(order.orderNo);
+  const valid = await verifyQueryPassword(order.queryPasswordHash, password);
+  if (memberId !== undefined) await assertBuyerSession(memberId);
+  if (!valid) throw new ReceiptUnavailable(order.orderNo);
   return password;
 }
 
@@ -76,7 +77,7 @@ export async function recoverCheckout(key: string, email: string, memberId?: num
     .where(and(eq(orders.checkoutKeyHash, sha256Hex(key)), eq(orders.email, email.trim().toLowerCase())));
   if (!row) return null;
   assertCheckoutOwner(row.ownerId, memberId);
-  const queryPassword = await recoverReceiptPassword(key, row);
+  const queryPassword = await recoverReceiptPassword(key, row, memberId);
   return {
     orderNo: row.orderNo, status: row.status, totalCents: row.totalCents, queryPassword,
     paymentUrl: activePaymentUrl(row, row.payment),
@@ -187,6 +188,7 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
     if (memberId !== undefined) await assignOrderOwner(tx, order!.id, memberId);
     await reserveStock(tx, order!.id, lines);
     await notifyLowStockCrossings(tx, lines, config.lowStockThreshold);
+    if (memberId !== undefined) await assertBuyerSession(memberId, tx);
     return { order: order!, replay: false as const, subject: lines.map((line) => line.productName).join(" + ") };
   });
   let result: Awaited<ReturnType<typeof place>> | undefined;
@@ -203,12 +205,13 @@ export async function createOrder(input: CreateOrderInput, memberId?: number): P
   if (!result) throw new OrderError("ORDER_NO_COLLISION", "订单号生成失败");
   const { order } = result;
   if (result.replay) {
-    return { orderNo: order.orderNo, queryPassword: await recoverReceiptPassword(key, order),
+    return { orderNo: order.orderNo, queryPassword: await recoverReceiptPassword(key, order, memberId),
       totalCents: order.totalCents, status: order.status, paymentUrl: activePaymentUrl(order, result.payment) };
   }
   const outcome = await startPaymentAttempt({
     gateway, siteUrl, orderId: order.id, orderNo: order.orderNo, amountCents: order.totalCents, subject: result.subject,
   });
+  if (memberId !== undefined) await assertBuyerSession(memberId);
   return { orderNo: order.orderNo, queryPassword, totalCents: order.totalCents,
     status: outcome.kind === "inactive" ? outcome.status : order.status,
     paymentUrl: outcome.kind === "inactive" ? null : outcome.payment.paymentUrl };

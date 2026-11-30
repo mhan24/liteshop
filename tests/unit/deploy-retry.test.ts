@@ -19,6 +19,7 @@ function releaseFixture() {
         cat >/dev/null; [ "$INCOMPATIBLE" != yes ] || exit 45;;
       "compose exec -T db sh "*) echo archive;;
       "compose exec -T db pg_restore "*|"compose exec -T caddy "*) cat >/dev/null;;
+      "compose exec -T backup sh -c "*) echo "$TEST_KEEP";;
       "compose ps -q backup") echo backup-id;;
       "compose ps -q offsite") cat offsite-id;;
       "compose up "*) echo switch >> switches; [ "$FAIL_UP" = no ] || exit 2
@@ -48,10 +49,10 @@ function releaseFixture() {
   writeFileSync(join(live, "DEPLOYED_REVISION"), "previous");
   writeFileSync(join(live, "offsite-id"), "old-id\n");
   const envHash = createHash("sha256").update("test-only").digest("hex");
-  const run = (name: string, mode: "switch" | "confirm" | "incompatible" | "fail-up" = "switch") => spawnSync("sh", [
+  const run = (name: string, mode: "switch" | "confirm" | "incompatible" | "fail-up" = "switch", keep = "2") => spawnSync("sh", [
     "scripts/switch-release.sh", live, stage(name, "new"), "test-shop", "current", envHash, mode === "confirm" ? mode : "switch",
   ], { env: {
-    ...process.env, PATH: bin + ":" + process.env.PATH,
+    ...process.env, PATH: bin + ":" + process.env.PATH, TEST_KEEP: keep,
     FAIL_UP: mode === "fail-up" ? "yes" : "no", INCOMPATIBLE: mode === "incompatible" ? "yes" : "no",
   } });
   return { dir, live, run };
@@ -97,4 +98,54 @@ it("公网验收期间更改异地目标，应用新配置后才登记成功", (
   expect(readFileSync(join(live, "switches"), "utf8").trim().split("\n")).toHaveLength(2);
   expect(run("new-location", "confirm").status).toBe(0);
   expect(readFileSync(join(live, "DEPLOYED_REVISION"), "utf8").trim()).toBe("current");
+});
+
+it("公网验收成功后，按份数轮转完整的发布前备份和配套配置", () => {
+  const { live, run } = releaseFixture();
+  const backups = join(live, "backups");
+  mkdirSync(backups);
+  const files = (suffix: string) => [
+    `pre-deploy-${suffix}.dump`, `docker-compose.yml.pre-${suffix}`, `Caddyfile.pre-${suffix}`,
+  ];
+  const oldest = files("20200101-120000.AAAAAA");
+  const previous = files("20200102-120000.BBBBBB");
+  const other = ["liteshop-20191231.dump", "manual.dump", "pre-deploy-20200103-120000.CCCCCC.dump"];
+  for (const name of [...oldest, ...previous, ...other]) writeFileSync(join(backups, name), "saved");
+  expect(run("current").status).toBe(0);
+  expect(run("stale", "confirm").status).toBe(1);
+  expect(run("current", "confirm", "0").status).toBe(1);
+  for (const name of oldest) expect(existsSync(join(backups, name))).toBe(true);
+  expect(run("retry").status).toBe(0);
+  expect(run("retry", "confirm").status).toBe(0);
+  for (const name of oldest) expect(existsSync(join(backups, name))).toBe(false);
+  const [current] = readdirSync(backups).filter(name => ![...previous, ...other].includes(name) && name.endsWith(".dump"));
+  expect(current).toMatch(/^pre-deploy-\d{8}-\d{6}_\d{9}\.[a-zA-Z0-9]{6}\.dump$/);
+  const newest = files(current!.slice("pre-deploy-".length, -".dump".length));
+  expect(readdirSync(backups).sort()).toEqual([...previous, ...newest, ...other].sort());
+  expect(readFileSync(join(backups, newest[1]!), "utf8")).toBe("old");
+  expect(readFileSync(join(backups, newest[2]!), "utf8")).toBe("old");
+});
+
+it("切换中断后多次重试，只保留一份时仍可恢复首次切换前的配置和数据库", () => {
+  const { live, run } = releaseFixture();
+  const backups = join(live, "backups");
+  expect(run("first", "fail-up").status).toBe(2);
+  const original = readdirSync(backups).sort();
+  expect(original).toHaveLength(3);
+  expect(run("second", "fail-up").status).toBe(2);
+  expect(run("third").status).toBe(0);
+  expect(readdirSync(backups)).toHaveLength(9);
+  expect(run("third", "confirm", "1").status).toBe(0);
+  expect(readdirSync(backups).sort()).toEqual(original);
+});
+
+it("发布前配置复制失败时，清除本次临时文件并保留已有恢复点", () => {
+  const { live, run } = releaseFixture();
+  const backups = join(live, "backups");
+  mkdirSync(backups);
+  writeFileSync(join(backups, "previous.dump"), "old");
+  rmSync(join(live, "Caddyfile"));
+  expect(run("current").status).not.toBe(0);
+  expect(readdirSync(backups)).toEqual(["previous.dump"]);
+  expect(existsSync(join(live, "switches"))).toBe(false);
 });

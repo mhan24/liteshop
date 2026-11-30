@@ -96,6 +96,7 @@ export interface TelegramResult {
   ok: boolean;
   error?: string;
   rateLimited?: boolean;
+  targetUnavailable?: boolean;
 }
 
 function rateLimited(retryAt: Date): TelegramResult {
@@ -112,7 +113,7 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
   if (cooldown) return rateLimited(cooldown.retryAt);
   signal?.throwIfAborted();
   let res: Response;
-  let json: { ok?: boolean; error_code?: number; description?: string; parameters?: { retry_after?: number } } | null;
+  let json: { ok?: boolean; error_code?: number; description?: string; parameters?: { retry_after?: number; migrate_to_chat_id?: number } } | null;
   try {
     res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
@@ -139,7 +140,14 @@ async function sendTelegram(token: string, chatId: string, text: string, signal?
   }
   if (res.ok && json?.ok === true) return { ok: true };
   const detail = typeof json?.description === "string" ? json.description.replaceAll(token, "***").slice(0, 500) : "";
-  return { ok: false, error: `HTTP ${res.status} ${detail}`.trim() };
+  const error = `HTTP ${res.status} ${detail}`.trim();
+  const code = res.ok ? json?.error_code : res.status;
+  const migratedTo = json?.parameters?.migrate_to_chat_id;
+  if (code === 400 && Number.isSafeInteger(migratedTo))
+    return { ok: false, error: `Telegram 群组已迁移，请将 Chat ID 更新为 ${migratedTo}`, targetUnavailable: true };
+  if (code === 401 || code === 403 || (code === 400 && /^Bad Request: (?:private )?chat not found$/i.test(detail)))
+    return { ok: false, error, targetUnavailable: true };
+  return { ok: false, error };
 }
 
 function telegramTarget(c: AppConfig): { token: string; chatId: string } | null {
@@ -182,6 +190,12 @@ export async function flushNotifications(limit = 20, signal?: AbortSignal): Prom
     if (!r || r.rateLimited) {
       await db.update(notifications).set({ leaseUntil: n.leaseUntil }).where(owned);
       return { sent, failed, skipped: true };
+    }
+    if (r.targetUnavailable) {
+      // 同一机器人向同一聊天投递，修复设置后整批都可以重试。
+      await db.update(notifications).set({ leaseUntil: n.leaseUntil, lastError: r.error }).where(owned);
+      failed += 1;
+      break;
     }
     if (r.ok) {
       await db.update(notifications).set({ sentAt: new Date(), lastError: null, leaseUntil: null })

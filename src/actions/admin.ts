@@ -342,14 +342,16 @@ export async function importCardsAction(
     }
     if (lines.length > 10_000) return { ok: false, message: "单次最多导入 10000 条" };
     const inserted = await db.transaction(async (tx) => {
-      const [sku] = await tx.select({ type: skus.fulfillmentType }).from(skus).where(eq(skus.id, skuId)).for("key share");
+      // 同一规格逐批入库，避免交叉批次按相反顺序等待唯一索引。
+      const [sku] = await tx.select({ type: skus.fulfillmentType }).from(skus).where(eq(skus.id, skuId)).for("no key update");
       if (sku?.type !== "auto") return null;
       const [batch] = await tx.insert(cardBatches).values({ skuId, label }).returning({id: cardBatches.id});
-      const result = await tx.insert(cards).values(lines.map((content) => ({ skuId, batchId: batch!.id, content })))
-        .onConflictDoNothing().returning({ id: cards.id });
-      if (!result.length) await tx.delete(cardBatches).where(eq(cardBatches.id, batch!.id));
-      await auditAdminWrite(tx, session, "cards.import", `${skuId} x${result.length}`);
-      return result.length;
+      const { rowCount } = await tx.insert(cards).values(lines.map((content) => ({ skuId, batchId: batch!.id, content })))
+        .onConflictDoNothing();
+      const count = rowCount ?? 0;
+      if (!count) await tx.delete(cardBatches).where(eq(cardBatches.id, batch!.id));
+      await auditAdminWrite(tx, session, "cards.import", `${skuId} x${count}`);
+      return count;
     });
     if (inserted === null) return { ok: false, message: "请选择自动发卡规格" };
     const skipped = lines.length - inserted;

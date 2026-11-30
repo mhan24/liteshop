@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { auditLogs, orderItems, orders } from "@/db/schema";
 import { supportCases, supportEvents } from "@/db/support";
 import type { Tx } from "./db-tx";
+import { assertBuyerSession } from "./buyers";
 
 const paidStatuses = ["paid", "completed"] as const;
 type CaseAction = (typeof supportEvents.$inferSelect)["action"];
@@ -13,7 +14,7 @@ export const supportActionLabels: Record<CaseAction, string> = {
   close: "工单已关闭",
 };
 
-export async function openSupportCase(orderId: string, itemId: number, reason: string, lastCaseId: number) {
+export async function openSupportCase(orderId: string, itemId: number, reason: string, lastCaseId: number, memberId?: number) {
   if (!reason.trim() || reason.length > 1000)
     return { ok: false, message: "请填写 1 至 1000 字的问题说明。" };
   return db.transaction(async (tx) => {
@@ -32,6 +33,7 @@ export async function openSupportCase(orderId: string, itemId: number, reason: s
     await tx
       .insert(supportCases)
       .values({ itemId, reason: reason.trim() });
+    if (memberId !== undefined) await assertBuyerSession(memberId, tx);
     return { ok: true, message: "售后申请已提交，处理进度可在订单详情查看。" };
   });
 }

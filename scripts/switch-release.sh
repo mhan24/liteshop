@@ -1,6 +1,7 @@
 #!/bin/sh
 # 由 deploy.sh 通过标准输入发送到服务器。
 set -eu
+export LC_ALL=C
 cd "$1"
 stage=$2 repo=$3 sha=$4 env_before=$5
 exec 9>.deploy.lock
@@ -12,10 +13,38 @@ if [ -f .env.offsite ]; then
   revision_config="$revision_config ${offsite%% *}"
 fi
 
-# 第一行标识本次验收，第二行记录完成切换的版本和配置。
-mark_switched() {
-  printf '%s\n' "$stage" "$revision_config" > .deploy-attempt.tmp
+# 第一行在切换完成后填写，第三行保留首次尝试前的数据库和配置。
+anchor=
+if [ -f .deploy-attempt ]; then anchor=$(sed -n '3p' .deploy-attempt); fi
+record_attempt() {
+  printf '%s\n' "$1" "$revision_config" "$anchor" > .deploy-attempt.tmp
   mv .deploy-attempt.tmp .deploy-attempt
+}
+
+complete_backup() {
+  for file in "backups/pre-deploy-$1.dump" "backups/docker-compose.yml.pre-$1" "backups/Caddyfile.pre-$1"; do
+    [ -f "$file" ] && [ -s "$file" ] && [ ! -L "$file" ] || return 1
+  done
+}
+
+prune_backups() {
+  keep=$(docker compose exec -T backup sh -c 'printf "%s" "${BACKUP_KEEP:-14}"')
+  case "$keep" in ''|*[!0-9]*) echo "BACKUP_KEEP 必须为正整数" >&2; return 1;; esac
+  [ "$keep" -gt 0 ] || { echo "BACKUP_KEEP 必须为正整数" >&2; return 1; }
+  # shell 在 C 区域设置下按时间戳排序。保留首次切换前的恢复点，其余名额留给较新的完整套件。
+  set --
+  for dump in backups/pre-deploy-*.dump; do
+    suffix=${dump#backups/pre-deploy-}
+    suffix=${suffix%.dump}
+    [ "$suffix" != "$anchor" ] && complete_backup "$suffix" || continue
+    case "$suffix" in *[!a-zA-Z0-9_.-]*) continue;; esac
+    printf '%s\n' "$suffix" | grep -Eq '^[0-9]{8}-[0-9]{6}(_[0-9]{9})?\.[a-zA-Z0-9]{6}$' || continue
+    set -- "$@" "$suffix"
+  done
+  while [ "$#" -ge "$keep" ]; do
+    rm -f "backups/pre-deploy-$1.dump" "backups/docker-compose.yml.pre-$1" "backups/Caddyfile.pre-$1"
+    shift
+  done
 }
 
 running_target() {
@@ -35,10 +64,11 @@ running_target() {
 
 if [ "${6:-switch}" = confirm ]; then
   if [ ! -f .deploy-attempt ] || [ "$(head -n 1 .deploy-attempt)" != "$stage" ] ||
-     [ "$(tail -n 1 .deploy-attempt)" != "$revision_config" ] || ! running_target; then
+     [ "$(sed -n '2p' .deploy-attempt)" != "$revision_config" ] || ! complete_backup "$anchor" || ! running_target; then
     echo "部署目标、配置或运行中的服务已变化，请重新执行部署" >&2
     exit 1
   fi
+  prune_backups
   printf '%s\n' "$sha" > DEPLOYED_REVISION.tmp
   mv DEPLOYED_REVISION.tmp DEPLOYED_REVISION
   rm -f .deploy-attempt
@@ -51,8 +81,9 @@ docker compose --project-directory "$PWD" -f "$stage/docker-compose.yml" -f "$st
   run --rm --no-deps -T -e PGOPTIONS=-cdefault_transaction_read_only=on \
   --entrypoint node app --input-type=module - --check < "$stage/check-migrations.mjs"
 
-if [ -f .deploy-attempt ] && [ "$(tail -n 1 .deploy-attempt)" = "$revision_config" ] && running_target; then
-  mark_switched
+if [ -s .deploy-attempt ] && [ -n "$(head -n 1 .deploy-attempt)" ] &&
+   [ "$(sed -n '2p' .deploy-attempt)" = "$revision_config" ] && complete_backup "$anchor" && running_target; then
+  record_attempt "$stage"
   echo "  上次切换已完成，继续公网验收"
   exit 0
 fi
@@ -69,15 +100,25 @@ elif ! docker image inspect liteshop:previous >/dev/null 2>&1; then
 fi
 
 mkdir -p backups
-tmp=$(mktemp "backups/pre-deploy-$(date +%Y%m%d-%H%M%S).XXXXXX")
-trap 'rm -f "$tmp"' EXIT
-docker compose exec -T db sh -ec 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F c' > "$tmp"
-docker compose exec -T db pg_restore --file=/dev/null < "$tmp"
-ln "$tmp" "$tmp.dump"
-echo "  $tmp.dump"
-suffix=${tmp#backups/pre-deploy-}
-cp docker-compose.yml "backups/docker-compose.yml.pre-$suffix"
-cp Caddyfile "backups/Caddyfile.pre-$suffix"
+work=$(mktemp -d "backups/.pre-deploy-$(date +%Y%m%d-%H%M%S_%N).XXXXXX")
+trap 'rm -rf "$work"' EXIT
+suffix=${work#backups/.pre-deploy-}
+dump="backups/pre-deploy-$suffix.dump"
+compose="backups/docker-compose.yml.pre-$suffix"
+caddy="backups/Caddyfile.pre-$suffix"
+(
+  umask 077
+  docker compose exec -T db sh -ec 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F c' > "$work/archive"
+  docker compose exec -T db pg_restore --file=/dev/null < "$work/archive"
+  cp docker-compose.yml "$work/compose"
+  cp Caddyfile "$work/caddy"
+  [ -s "$work/compose" ] && [ -s "$work/caddy" ] || { echo "当前发布配置为空，无法备份" >&2; exit 1; }
+  ln "$work/compose" "$compose"
+  if ! ln "$work/caddy" "$caddy"; then rm -f "$compose"; exit 1; fi
+  if ! ln "$work/archive" "$dump"; then rm -f "$compose" "$caddy"; exit 1; fi
+)
+echo "  $dump"
+if ! complete_backup "$anchor"; then anchor=$suffix; fi
 
 for service in backup offsite; do
   if [ -f "ops/$service.sh" ] && [ -f "$stage/ops/$service.sh" ] && ! cmp -s "ops/$service.sh" "$stage/ops/$service.sh"; then
@@ -85,7 +126,7 @@ for service in backup offsite; do
     if [ -n "$current" ]; then printf '%s\n' "$current" > ".deploy-restart-$service"; fi
   fi
 done
-rm -f .deploy-attempt
+record_attempt ""
 docker tag "$repo:$sha" liteshop:latest
 mkdir -p ops
 cp -R "$stage/ops/." ops/
@@ -101,4 +142,4 @@ for service in backup offsite; do
   fi
   rm -f "$marker"
 done
-mark_switched
+record_attempt "$stage"

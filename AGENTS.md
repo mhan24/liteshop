@@ -34,7 +34,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 ## 生产环境信息
 
 - 部署凭证在 `.deploy.env`（**不入库**，见 `.deploy.env.example`）
-- 服务器目录 `/opt/liteshop`；备份在 `/root/liteshop-backups/`
+- 服务器目录为 `/opt/liteshop`，每日归档和发布前备份均在 `/opt/liteshop/backups/`。
 - 部署前脚本会自动校验 `.env` 指纹，防止覆盖生产配置
 
 

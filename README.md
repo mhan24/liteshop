@@ -56,4 +56,6 @@ GitHub CI 验证通过后，推送到 main 的提交会生成带完整提交号�
 
 3.0 使用独立的 `pgdata_v3` 卷及 `liteshop_v3` 数据库。迁移器会识别旧基线，拒绝将新版表结构写入旧订单库。首次启动后使用生产环境的 `ADMIN_USER` 和 `ADMIN_PASSWORD_HASH` 引导店主，重新填写和验证 LitePay、SMTP 等设置；开发种子仅用于本地演示。
 
-部署脚本校验服务器配置指纹、备份当前数据库并保留切换前编排。首次真实收单前可切回原镜像及其配套卷；收单后须保留新库的订单、支付与交付记录，回退应用时使用兼容该库的镜像。数据库备份每日执行，每周恢复到临时库，核对订单明细、支付、SKU、卡密、交付、会员和售后记录数。可通过 `.env.offsite` 启用加密异地备份。运行状态见 `/api/health`、`docker compose logs worker` 和 `backups/status.json`。
+部署脚本校验服务器配置指纹，备份当前数据库、Compose 配置和 Caddyfile。公网验收成功后，在 `backups/` 中保留 `BACKUP_KEEP` 组完整的发布前备份。首次切换前的备份占一组，失败重试期间也会保留，其余名额按时间保留最近的套件。首次真实收单前可切回原镜像及其配套卷。收单后须保留新库的订单、支付与交付记录，回退应用时使用兼容该库的镜像。
+
+每日数据库备份独立保留 `BACKUP_KEEP` 份，每周恢复到临时库，核对订单明细、支付、SKU、卡密、交付、会员和售后记录数。可通过 `.env.offsite` 启用每日数据库备份的加密异地副本。运行状态见 `/api/health`、`docker compose logs worker` 和 `backups/status.json`。
