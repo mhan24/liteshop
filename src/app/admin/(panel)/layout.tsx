@@ -28,11 +28,6 @@ export default async function AdminPanelLayout({ children }: { children: React.R
   ];
   if (session.role === "owner") groups.push({ name: "管理", items: [[`${base}/settings`, "系统设置"]] });
 
-  async function logout() {
-    "use server";
-    await logoutAction();
-  }
-
   return (
     <div className="desk-shell">
       <a href="#desk-content" className="desk-skip">
@@ -59,7 +54,7 @@ export default async function AdminPanelLayout({ children }: { children: React.R
           </span>
           <div>
             <ThemeSelect />
-            <form action={logout}>
+            <form action={logoutAction}>
               <button type="submit">退出登录</button>
             </form>
           </div>

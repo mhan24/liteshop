@@ -67,7 +67,18 @@ export async function checkCatalogCheckout(browser, settingsPage, base) {
     await page.getByRole("button", { name: "已加入购物车", exact: true }).waitFor();
     const email = sku + "@example.test";
     await page.evaluate((slot) => sessionStorage.setItem(slot, "incomplete"), ticketSlot(email));
+    const savedCart = await page.evaluate(() => {
+      const saved = localStorage.getItem("liteshop_cart_v3");
+      const [item] = JSON.parse(saved);
+      const extra = Array.from({ length: 20 }, (_, i) => ({ ...item, skuId: 100000 + i, cartLineId: undefined }));
+      localStorage.setItem("liteshop_cart_v3", JSON.stringify([item, ...extra]));
+      return saved;
+    });
     await page.goto(base + "/checkout");
+    assert.ok(await page.getByRole("button", { name: "请减少规格后提交" }).isDisabled());
+    assert.equal(await page.getByText(/当前可售 0 件/).count(), 0, "超出单笔限制时不能把在售规格标成零库存");
+    await page.evaluate(saved => localStorage.setItem("liteshop_cart_v3", saved), savedCart);
+    await page.reload();
     await page.getByLabel("下单邮箱").fill(email);
     const account = page.getByLabel("服务账号（必填）");
     await account.fill("buyer-account");

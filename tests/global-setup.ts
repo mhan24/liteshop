@@ -1,20 +1,11 @@
-import { drizzle } from "drizzle-orm/node-postgres";
-import { migrate } from "drizzle-orm/node-postgres/migrator";
-import { Pool } from "pg";
-import type { TestProject } from "vitest/node";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 
-/** 测试前置：对测试库执行迁移（幂等） */
-export async function setup(project: TestProject): Promise<void> {
+/** 测试开始前，用应用的迁移入口核对并初始化 Vitest 指定的数据库。 */
+export async function setup(project: { config: { env: { DATABASE_URL?: string } } }): Promise<void> {
   const connectionString = project.config.env.DATABASE_URL;
   if (!connectionString) throw new Error("缺少测试库连接配置");
-  const pool = new Pool({
-    connectionString,
-    max: 1,
+  await promisify(execFile)(process.execPath, ["scripts/db/migrate.mjs"], {
+    env: { ...process.env, DATABASE_URL: connectionString },
   });
-  try {
-    const db = drizzle(pool);
-    await migrate(db, { migrationsFolder: "./drizzle" });
-  } finally {
-    await pool.end();
-  }
 }

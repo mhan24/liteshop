@@ -214,6 +214,35 @@ describe("LitePay 渠道回调", () => {
     expect(await db.select().from(deliveries).where(eq(deliveries.orderId, order.id))).toHaveLength(1);
   });
 
+  it("建单回执的扩展字段无法存为 JSONB 时仍保留回执、付款链接并正常交付", async () => {
+    await lipayTestHelpers.configureGateway();
+    const { skuId } = await seedAutoProduct("gateway-archive", 1);
+    const extension = { ["标记\0"]: ["\ud800", "普通备注"] };
+    const gateway = vi.spyOn(gateways, "getActiveGateway").mockResolvedValue(toGatewayRuntime(await getLitepayConfig()));
+    const request = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      const { order_id, amount } = JSON.parse(String(init!.body));
+      return Response.json({ status_code: 200, data: { order_id, amount, trade_id: "archive", status: 1,
+        payment_url: "https://pay.test.local/pay/archive", expiration_time: 180, extension } });
+    });
+    try {
+      const order = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+        items: [{ skuId, quantity: 1, unitPriceCents: 100 }] });
+      expect(order).toMatchObject({ status: "pending", paymentUrl: "https://pay.test.local/pay/archive" });
+      const [payment] = await db.select({ kind: sql<string>`jsonb_typeof(${payments.raw})`,
+        archive: sql<string>`${payments.raw} #>> '{}'` }).from(payments);
+      expect(payment!.kind).toBe("string");
+      expect(JSON.parse(payment!.archive)).toMatchObject({ trade_id: "archive", extension });
+      const result = await handlePaymentWebhook("litepay", lipayTestHelpers.signedNotify({
+        orderNo: order.orderNo, providerRef: "archive", amountCents: 100, status: 2,
+      }));
+      expect(result.handled).toBe(true);
+      expect(await db.$count(deliveries)).toBe(1);
+    } finally {
+      request.mockRestore();
+      gateway.mockRestore();
+    }
+  });
+
   it("轮换令牌后按每笔交易的建单密钥验签，两代订单和未知交易互不借用密钥", async () => {
     await lipayTestHelpers.configureGateway();
     const { skuId } = await seedAutoProduct("token-rotation", 3);
@@ -238,6 +267,7 @@ describe("LitePay 渠道回调", () => {
       await updateConfig({ litepayTokenEnc: encryptSecret(nextKey) });
       const second = await place();
       const saved = await db.select().from(payments).orderBy(payments.id);
+      expect(saved[0]!.raw).toMatchObject({ order_id: first.orderNo, status: 1 });
       expect(saved.map((p) => revealSecret(p.callbackTokenEnc))).toEqual([lipayTestHelpers.token, lipayTestHelpers.token, nextKey]);
       expect(saved.every((p) => p.callbackTokenEnc?.startsWith("enc:"))).toBe(true);
       const notify = (orderNo: string, key: string) => handlePaymentWebhook("litepay", lipayTestHelpers.signedNotify({

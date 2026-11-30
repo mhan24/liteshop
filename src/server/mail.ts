@@ -19,6 +19,7 @@ function createTransport(cfg: SmtpConfig) {
     host: cfg.host,
     port: cfg.port,
     secure: cfg.secure,
+    requireTLS: !!cfg.user && !cfg.secure,
     auth: cfg.user ? { user: cfg.user, pass: cfg.pass } : undefined,
   });
 }
@@ -67,7 +68,8 @@ export async function sendMail(cfg: SmtpConfig, to: string, subject: string, tex
       if (command === "MAIL FROM" && /^4\d\d[ -]4\.3\.[012]\b/.test(response ?? ""))
         return { ok: false, error: "SMTP 发件服务暂时不可用，请稍后重试", channelUnavailable: true };
       // 发件服务器在问候阶段就拒绝连接，此时还没有提交任何收件地址。
-      if (code === "EPROTOCOL" && (command === "HELO" || (command === "CONN" && err.message.startsWith("Invalid greeting."))))
+      if ((code === "ECONNECTION" && command === "EHLO") ||
+          (code === "EPROTOCOL" && (command === "HELO" || (command === "CONN" && err.message.startsWith("Invalid greeting.")))))
         return { ok: false, error: "SMTP 服务器拒绝建立邮件会话，请核对邮件服务器和连接设置", channelUnavailable: true };
       if (responseCode === 421 || code === "EDNS" || code === "ETLS" || (originalCode && smtpSetupErrors.has(originalCode)))
         return { ok: false, error: "无法连接 SMTP 服务，请检查邮件服务器和连接设置", channelUnavailable: true };

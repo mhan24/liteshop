@@ -103,7 +103,8 @@ echo "▶ 校验 Caddy 域名并记录服务器 .env 指纹"
 ENV_BEFORE="$(remote_script "$REMOTE_DIR" "$SITE_HOST" <<'REMOTE'
 set -eu
 cd "$1"
-domain=$(sed -n 's/^DOMAIN=//p' .env | tail -n 1 | tr -d "\r\"' " | tr '[:upper:]' '[:lower:]')
+domain=$(docker compose --env-file .env -f docker-compose.yml config --environment |
+  sed -n 's/^DOMAIN=//p' | tr '[:upper:]' '[:lower:]')
 [ "$domain" = "$2" ] || { echo "服务器 DOMAIN 与 SITE_URL 域名不一致" >&2; exit 1; }
 sha256sum .env | cut -d' ' -f1
 REMOTE

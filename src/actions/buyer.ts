@@ -19,7 +19,7 @@ import { buyerActionError } from "@/server/buyer-form";
 import { openSupportCase } from "@/server/support";
 import type { supportCases } from "@/db/support";
 import { clientIpFromHeaders, rateLimit } from "@/lib/rate-limit";
-import { isPositiveInt32 } from "@/lib/form-data";
+import { isPositiveInt32, textFormError } from "@/lib/form-data";
 import type { ActionResult } from "./shop";
 
 const emailInput = z.email().max(200);
@@ -42,6 +42,7 @@ async function limited(kind: string, email: string, max: number) {
 }
 
 export async function requestCodeAction(_: Previous, form: FormData) {
+  if (textFormError(form)) return invalid;
   const email = emailOf(form);
   const purpose = value(form, "purpose");
   if (!emailInput.safeParse(email).success || (purpose !== "register" && purpose !== "reset")) return invalid;
@@ -50,6 +51,7 @@ export async function requestCodeAction(_: Previous, form: FormData) {
 }
 
 export async function accountAction(_: Previous, form: FormData) {
+  if (textFormError(form)) return invalid;
   const email = emailOf(form);
   const purpose = value(form, "purpose");
   const password = value(form, "password");
@@ -81,6 +83,7 @@ export async function logoutBuyerAction() {
 }
 
 export async function claimOrderAction(_: Previous, form: FormData) {
+  if (textFormError(form)) return invalid;
   try {
     const buyer = await currentBuyer();
     if (!buyer) return { ok: false, message: "请先登录。" };
@@ -95,6 +98,8 @@ export async function claimOrderAction(_: Previous, form: FormData) {
 }
 
 export async function requestSupportAction(_: Previous, form: FormData): Promise<ActionResult<typeof supportCases.$inferSelect>> {
+  const formError = textFormError(form);
+  if (formError) return { ok: false, message: typeof form.get("reason") === "string" ? formError : "请用文本填写问题说明。" };
   try {
     const no = value(form, "orderNo");
     const buyer = await currentBuyer();

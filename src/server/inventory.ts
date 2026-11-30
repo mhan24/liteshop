@@ -1,5 +1,6 @@
-import { and, asc, eq, gte, inArray, sql, sum } from "drizzle-orm";
-import { cards, orderItems, skus } from "@/db/schema";
+import { and, asc, desc, eq, gt, gte, lt, inArray, sql, sum } from "drizzle-orm";
+import { db } from "@/db";
+import { cardBatches, cards, orderItems, products, skus } from "@/db/schema";
 import type { Tx } from "./db-tx";
 
 type Line = Pick<typeof orderItems.$inferSelect, "skuId" | "quantity" | "fulfillmentType">;
@@ -56,4 +57,28 @@ export async function sellLineCards(tx: Tx, orderId: string, skuId: number, quan
   await tx.update(cards).set({ status: "sold", soldAt: new Date() })
     .where(inArray(cards.id, picked.map((card) => card.id)));
   return picked;
+}
+
+export const CARD_PAGE_SIZE = 100;
+const stockCounts = {
+  available: sql<number>`count(*) filter (where ${cards.status} = 'available')::int`,
+  reserved: sql<number>`count(*) filter (where ${cards.status} = 'reserved')::int`,
+  sold: sql<number>`count(*) filter (where ${cards.status} = 'sold')::int`,
+};
+
+export function readCardInventory(before?: number, after?: number) {
+  return db.transaction(async (tx) => {
+    const skuRows = await tx.select({ id: skus.id, productName: products.name, name: skus.name, status: skus.status, productStatus: products.status, ...stockCounts })
+      .from(skus).innerJoin(products, eq(skus.productId, products.id))
+      .leftJoin(cards, eq(cards.skuId, skus.id)).where(eq(skus.fulfillmentType, "auto"))
+      .groupBy(products.id, skus.id).orderBy(asc(products.id), asc(skus.id));
+    const pageRows = await tx.select({ card: cards, label: cardBatches.label }).from(cards)
+      .innerJoin(cardBatches, eq(cards.batchId, cardBatches.id))
+      .where(before ? lt(cards.id, before) : after ? gt(cards.id, after) : undefined)
+      .orderBy(after ? asc(cards.id) : desc(cards.id)).limit(CARD_PAGE_SIZE + 1);
+    const batches = await tx.select({ id: cardBatches.id, label: cardBatches.label, skuId: cardBatches.skuId, createdAt: cardBatches.createdAt, ...stockCounts })
+      .from(cardBatches).leftJoin(cards, eq(cards.batchId, cardBatches.id))
+      .groupBy(cardBatches.id).orderBy(desc(cardBatches.id)).limit(100);
+    return { skuRows, pageRows, batches };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

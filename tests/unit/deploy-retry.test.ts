@@ -110,6 +110,7 @@ it("切换中断后重试，重启仍运行旧脚本的备份服务，跳过已�
   expect(readFileSync(join(live, "switches"), "utf8")).toBe("switch\nswitch\nswitch\n");
   rmSync(join(live, "ops/backup.sh"));
   expect(run("missing-backup").status).toBe(0);
+  expect(readFileSync(join(live, "restarted"), "utf8")).toBe("backup\nbackup\n");
   expect(readFileSync(join(live, "ops/backup.sh"), "utf8")).toBe("new");
   expect(readFileSync(join(live, "switches"), "utf8")).toBe("switch\nswitch\nswitch\nswitch\n");
 });

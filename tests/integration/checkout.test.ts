@@ -77,6 +77,24 @@ describe("游客下单（createOrder）", () => {
     expect(await checkoutAction(form)).toMatchObject({ ok: true, data: { totalDisplay: "$1.00" } });
   });
 
+  it("订单凭据有歧义时拒绝查询、续付与取消，保留原单和库存", async () => {
+    const { skuId } = await seedAutoProduct("ambiguous-order", 1);
+    const email = "credentials@example.test";
+    const order = await createOrder({ checkoutKey: crypto.randomUUID(), email, items: [{ skuId, quantity: 1, unitPriceCents: 100 }] });
+    const form = new FormData();
+    form.set("orderNo", order.orderNo);
+    form.set("email", email);
+    form.set("password", order.queryPassword);
+    form.append("orderNo", "other-order");
+    for (const result of [await queryOrderAction(form), await resumePaymentAction(null, form), await cancelOrderAction(null, form)]) {
+      expect(result).toMatchObject({ ok: false, message: expect.stringContaining("重复") });
+    }
+    expect(await db.$count(cards, eq(cards.status, "reserved"))).toBe(1);
+    form.set("orderNo", order.orderNo);
+    expect((await cancelOrderAction(null, form)).ok).toBe(true);
+    expect(await db.$count(cards, eq(cards.status, "available"))).toBe(1);
+  });
+
   it("成功下单：锁定卡密、金额按服务端价格计算、返回一次性查单密码", async () => {
     const { skuId } = await seedAutoProduct("p1", 5, 990);
     const result = await createOrder({

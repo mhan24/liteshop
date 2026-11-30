@@ -3,9 +3,9 @@
 import { useId, useState } from "react";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { formatMinor } from "@/lib/money";
-import type { SkuView } from "@/server/catalog";
+import type { skus } from "@/db/schema";
 
-export function SkuFields({ sku }: { sku?: SkuView }) {
+export function SkuFields({ sku }: { sku?: typeof skus.$inferSelect }) {
   const id = useId();
   const [type, setType] = useState(sku?.fulfillmentType ?? "auto");
   return <fieldset className="grid gap-3 rounded-sm border border-line p-4 sm:col-span-2 sm:grid-cols-2">
@@ -28,7 +28,7 @@ export function SkuFields({ sku }: { sku?: SkuView }) {
       {sku && <input type="hidden" name="fulfillmentType" value={type} />}
     </div>
     {type === "manual" && <>
-      <div><Label htmlFor={id+"-stock"}>{sku ? `库存调整量（当前可售 ${sku.stock}）` : "初始可售数量"}</Label>
+      <div><Label htmlFor={id+"-stock"}>{sku ? `库存调整量（当前可售 ${sku.manualStock}）` : "初始可售数量"}</Label>
         <Input id={id+"-stock"} className="data" type="number" name={sku ? "stockDelta" : "manualStock"} min={sku ? -1000000 : 0} max={1000000} defaultValue={0} required />
       </div>
       <div className="sm:col-span-2"><Label htmlFor={id+"-fields"}>交付所需信息（每行一个必填字段，最多 10 项）</Label>

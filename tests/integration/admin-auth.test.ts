@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
@@ -100,6 +101,23 @@ describe("管理员鉴权", () => {
     expect(await db.$count(cards)).toBe(0);
     expect(await db.$count(cardBatches)).toBe(1); // fixture 的空批次。
     expect(await db.$count(auditLogs, eq(auditLogs.action, "cards.import"))).toBe(0);
+  });
+
+  it("卡密超过去重索引容量时提示整批未导入，可索引的长内容仍能保存", async () => {
+    const { skuId } = await seedAutoProduct("card-size", 0);
+    const session = await loginAdmin("admin", "super-secret-1");
+    const form = new FormData();
+    form.set("csrf", session!.csrf);
+    form.set("skuId", String(skuId));
+    form.set("label", "长度测试");
+    for (const bytes of [2400, 6000]) {
+      form.set("content", "第一张卡\n" + randomBytes(bytes).toString("hex"));
+      expect(await importCardsAction(null, form)).toMatchObject({ ok: false, message: expect.stringContaining("单条卡密过长") });
+      expect(await db.$count(cards)).toBe(0);
+      expect(await db.$count(cardBatches)).toBe(1);
+    }
+    form.set("content", "L".repeat(12000));
+    expect((await importCardsAction(null, form)).ok).toBe(true);
   });
 
   it("scrypt 哈希可验证，错密码拒绝", async () => {

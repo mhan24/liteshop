@@ -123,7 +123,7 @@ it.each(["ssh", "hatoba"])("%s 先完整接收发布脚本，再隔离子进程�
   const { dir, repo, env, stub, git } = imageFixture();
   const live = join(dir, "shop's live dir");
   mkdirSync(live);
-  writeFileSync(join(live, ".env"), "DOMAIN=shop.example.test\n");
+  writeFileSync(join(live, ".env"), 'DOMAIN="shop.example.test" # Caddy\n');
   writeFileSync(join(repo, ".deploy.env"), `REMOTE_DIR="$FIXTURE/shop's live dir"
 SITE_URL=https://shop.example.test
 SSH_HOST=fixture
@@ -146,7 +146,10 @@ cat >> "$1/stdin"
 # ${"x".repeat(16_384)}
 echo "\${6-switch}" >> "$1/completed"
 `);
-  stub("docker", 'if [ "$1" = --host ]; then cat; fi');
+  stub("docker", `case "$*" in
+    --host*) cat;;
+    "compose --env-file .env -f docker-compose.yml config --environment") echo "DOMAIN=shop.example.test";;
+  esac`);
   stub(transport, `if [ "$1" = cp ]; then cp "$4" "\${5#*:}"; exit; fi
     for command do :; done
     cat > "$FIXTURE/wire"

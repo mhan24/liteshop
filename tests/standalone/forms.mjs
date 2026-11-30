@@ -90,6 +90,36 @@ try {
   await checkBuyerFlows(browser, base);
   await page.goto(`${admin}/settings`);
   await checkCatalogCheckout(browser, page, base);
+  const verification = page.locator("form").filter({ has: page.locator('[name="tsSiteKey"]') });
+  await verification.locator('[name="tsEnabled"]').check();
+  await verification.locator('[name="tsSiteKey"]').fill("local-test-key");
+  await verification.locator('[name="tsSecretKey"]').fill("local-test-secret");
+  await verification.getByRole("button").click();
+  await verification.getByText("人机验证设置已保存").waitFor();
+
+  const query = await context.newPage();
+  await query.clock.install();
+  const loader = 'script[src*="challenges.cloudflare.com/turnstile/"]';
+  let attempts = 0;
+  await query.route("https://challenges.cloudflare.com/turnstile/**", route => ++attempts === 1
+    ? route.abort()
+    : route.fulfill({ contentType: "text/javascript", body: `window.turnstile = {
+        render(el, options) { window.challenge = options; return 'widget'; }, remove() {}
+      };` }));
+  await query.goto(base + "/orders/query");
+  await query.getByText(/无法连接人机验证服务/).waitFor();
+  await query.getByRole("button", { name: "重试" }).click();
+  await query.waitForFunction(() => !!window.challenge);
+  assert.equal(await query.locator(loader).count(), 1, "重试后清理失败的脚本节点");
+  await query.evaluate(() => window.challenge.callback("local-token"));
+  const token = query.locator('[name="cfToken"]');
+  assert.equal(await token.inputValue(), "local-token");
+  await query.evaluate(() => window.challenge["expired-callback"]());
+  await query.getByText("人机验证加载中…").waitFor();
+  await query.clock.fastForward(16_000);
+  await query.getByText(/人机验证超时无响应/).waitFor();
+  await query.evaluate(() => window.challenge.callback("late-token"));
+  assert.equal(await token.inputValue(), "", "失败实例的迟到回调不能恢复旧 token");
   await context.close();
 } finally {
   await browser.close();

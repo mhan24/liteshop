@@ -1,6 +1,6 @@
 import { errorCategory } from "@/lib/error-category";
 import { diagnosticText } from "@/lib/postgres-text";
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { orders, payments, notifyLogs } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
@@ -116,7 +116,9 @@ export async function startPaymentAttempt(input: {
             paymentUrl: created.paymentUrl,
             expectedAmount: created.expectedAmount,
             expiresAt: created.expiresAt,
-            raw: (created.raw ?? null) as never,
+            // 含有 JSONB 无法表示的字符时，按 JSON 文本完整保留回执。
+            raw: sql`(select (case when pg_input_is_valid(receipt, 'jsonb') then receipt else to_json(receipt)::text end)::jsonb
+              from (values (${JSON.stringify(created.raw) ?? null}::text)) as archive(receipt))`,
             updatedAt: new Date(),
           })
           .where(and(eq(payments.id, attempt.paymentId), or(

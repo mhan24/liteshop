@@ -22,10 +22,6 @@ const STATUS_META: Record<string, { label: string; tone: "neutral" | "green" | "
   reconciling: { label: "待核实", tone: "yellow" },
 };
 
-export function statusMeta(status: string) {
-  return STATUS_META[status] ?? { label: status, tone: "neutral" as const };
-}
-
 /** 订单查询表单 + 结果（订单号 + 邮箱 + 查单密码三因子） */
 export function OrderQueryClient({ human }: { human: TurnstileClientConfig }) {
   const [cfToken, setCfToken] = useState("");
@@ -135,7 +131,7 @@ export function QueryResult({
   guestEmail?: string;
 }) {
   const { order, totalDisplay } = data;
-  const status = statusMeta(order.status);
+  const status = STATUS_META[order.status] ?? { label: order.status, tone: "neutral" as const };
   const [submitted, setSubmitted] = useState<QuerySuccess["order"]["items"][number]["cases"]>([]);
   async function submitSupport(_: ActionResult | null, form: FormData) {
     const result = await requestSupportAction(null, form);

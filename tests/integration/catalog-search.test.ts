@@ -2,7 +2,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db, pool } from "@/db";
 import sitemap from "@/app/sitemap";
-import { categories, products, skus } from "@/db/schema";
+import { readCardInventory } from "@/server/inventory";
+import { cards, categories, products, skus } from "@/db/schema";
 import { getCategoryBySlug, getCheckoutSkus, getProductBySlug, listAllProducts, listStoreProducts } from "@/server/catalog";
 import HomePage from "@/app/(shop)/page";
 import { countCardReads, resetDb, seedAutoProduct } from "../helpers";
@@ -79,7 +80,8 @@ it("结算只取选中的在售规格，分别计算卡密与人工库存", asyn
   await db.insert(products).values({ slug: "empty", name: "无规格", editVersion: 4 });
   expect(await getProductBySlug("empty")).toBeNull();
   const admin = await listAllProducts();
-  expect(admin.find((product) => product.slug === "empty")).toMatchObject({ stock: 0, editVersion: 4, skus: [] });
+  expect(admin.find((product) => product.slug === "empty")).toMatchObject({ editVersion: 4, skus: [] });
+  expect(admin.find((product) => product.id === productId)?.skus[1]).toMatchObject({ id: manual!.id, manualStock: 2 });
   expect(admin.find((product) => product.id === productId)?.skus.at(-1)).toMatchObject({
     id: retired!.id, status: "off", editVersion: retired!.editVersion,
   });
@@ -100,9 +102,34 @@ it("单品库存查询只读取该商品规格的可用卡密", async () => {
   try {
     expect((await getProductBySlug("target"))?.stock).toBe(3);
     expect(await countCardReads(capture.mock.lastCall!)).toBe(3);
+    await listAllProducts();
+    expect(await countCardReads(capture.mock.lastCall!)).toBe(0);
   } finally {
     capture.mockRestore();
   }
+});
+
+it("库存列表在卡密变动时按同一快照展示规格、明细和批次", async () => {
+  const { skuId } = await seedAutoProduct("stock-snapshot", 1);
+  let reading!: ReturnType<typeof readCardInventory>;
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`LOCK TABLE card_batches IN ACCESS EXCLUSIVE MODE`);
+    reading = readCardInventory();
+    await vi.waitFor(async () => {
+      const result = await tx.execute(sql`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+        AND relation = 'card_batches'::regclass AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting`);
+      expect(result.rows[0]?.waiting).toBe(true);
+    }, { timeout: 3000 });
+    await tx.delete(cards).where(eq(cards.skuId, skuId));
+  });
+  const first = await reading;
+  expect(first.skuRows[0]?.available).toBe(1);
+  expect(first.batches[0]?.available).toBe(1);
+  expect(first.pageRows).toHaveLength(1);
+  const next = await readCardInventory();
+  expect(next.skuRows[0]?.available).toBe(0);
+  expect(next.batches[0]?.available).toBe(0);
+  expect(next.pageRows).toHaveLength(0);
 });
 
 it("站点地图收录售罄商品和空分类，跳过下架商品与没有上架规格的商品", async () => {

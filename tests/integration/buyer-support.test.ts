@@ -3,7 +3,7 @@ import { hash } from "@node-rs/argon2";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { accountAction, claimOrderAction, requestSupportAction } from "@/actions/buyer";
+import { accountAction, claimOrderAction, requestCodeAction, requestSupportAction } from "@/actions/buyer";
 import { checkoutAction } from "@/actions/shop";
 import { processWorkbenchAction } from "@/actions/workbench";
 import { buyerChallenges, buyers, buyerSessions, orderOwners } from "@/db/identity";
@@ -146,6 +146,22 @@ async function orderFixture() {
 }
 
 describe("买家身份和订单归属", () => {
+  it("注册邮箱与操作均须唯一，拒绝歧义表单时保留有效验证码", async () => {
+    const form = new FormData();
+    form.set("email", email);
+    form.append("email", "other@example.test");
+    form.set("purpose", "register");
+    expect((await requestCodeAction(null, form)).ok).toBe(false);
+    expect(sendMail).not.toHaveBeenCalled();
+    form.set("email", email);
+    form.set("code", await codeFor("register"));
+    form.set("password", password);
+    form.append("purpose", "reset");
+    expect((await accountAction(null, form)).ok).toBe(false);
+    expect(await db.$count(buyers)).toBe(0);
+    expect(await finishBuyerChallenge(email, "register", String(form.get("code")), password)).toBe(true);
+  });
+
   it("损坏的账户密码记录返回普通登录失败，经邮箱重置后可重新登录", async () => {
     await db.insert(buyers).values({ email, passwordHash: "incomplete" });
     const form = new FormData();

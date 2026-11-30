@@ -3,7 +3,7 @@ export function isPositiveInt32(value: number): boolean {
   return Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
 }
 
-/** 结算和后台写入表单的每个字段都只接受一个文本值。 */
+/** 每个字段只接受一个文本值，避免同一操作指向不同的账号或订单。 */
 export function textFormError(form: FormData): string | null {
   const fields = new Set<string>();
   for (const [name, value] of form) {

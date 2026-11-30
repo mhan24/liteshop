@@ -3,6 +3,7 @@ import { createInterface } from "node:readline";
 import { expect, it } from "vitest";
 import { db } from "@/db";
 import { deliveries } from "@/db/schema";
+import { encryptSecret } from "@/lib/secret-box";
 import { flushDeliveryEmails } from "@/server/mail";
 import { createOrder } from "@/server/orders";
 import { updateConfig } from "@/server/settings";
@@ -16,7 +17,8 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
     await payOrderWithMock(order.orderNo);
   }
   await db.update(deliveries).set({ emailAttempts: 4 });
-  let mode: "unavailable" | "greeting-only" | "deny-greeting" | "deny-hello" | "auth-required" | "bad-sender" | "sender-outage" | "ready" = "unavailable";
+  let mode: "unavailable" | "greeting-only" | "deny-greeting" | "deny-hello" | "auth-required" | "tls-unavailable" | "bad-sender" | "sender-outage" | "ready" = "unavailable";
+  let tlsRequests = 0;
   let accepted = 0;
   let unconfirmed = 0;
   let connections = 0;
@@ -36,7 +38,10 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
         accepted++;
         socket.write("250 queued\r\n");
       } else if (mode === "deny-hello" && /^(EHLO|HELO) /.test(line)) socket.write("550 Client not permitted\r\n");
-      else if (mode === "auth-required" && line.startsWith("MAIL FROM:")) socket.write("530 5.7.0 Authentication required\r\n");
+      else if (mode === "tls-unavailable" && line === "STARTTLS") {
+        tlsRequests++;
+        socket.write("454 TLS unavailable\r\n");
+      } else if (mode === "auth-required" && line.startsWith("MAIL FROM:")) socket.write("530 5.7.0 Authentication required\r\n");
       else if (mode === "bad-sender" && line.startsWith("MAIL FROM:")) socket.write("550 5.1.8 Bad sender's system address\r\n");
       else if (mode === "sender-outage" && line.startsWith("MAIL FROM:")) socket.write("451 4.3.0 Temporary mail system failure\r\n");
       else if (line.startsWith("RCPT TO:<gone@")) socket.write("550 No such\0mailbox\r\n");
@@ -61,8 +66,17 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
     await updateConfig({ smtpSecure: true });
     expect(await flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
     expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
+    mode = "tls-unavailable";
+    await updateConfig({ smtpSecure: false, smtpUser: "test", smtpPassEnc: encryptSecret("test-only") });
+    expect(await flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
+    expect(tlsRequests).toBe(1);
+    expect(accepted).toBe(0);
+    expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
+    mode = "deny-hello";
+    expect(await flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
+    expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
     mode = "auth-required";
-    await updateConfig({ smtpSecure: false });
+    await updateConfig({ smtpUser: "", smtpPassEnc: "" });
     expect(await flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
     expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
     mode = "bad-sender";

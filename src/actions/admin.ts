@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { DatabaseError } from "pg";
 import { z } from "zod";
 import { isUniqueViolation } from "@/server/db-tx";
 import { db } from "@/db";
@@ -368,7 +369,13 @@ export async function importCardsAction(
         )
         INSERT INTO cards (sku_id, batch_id, content)
         SELECT ${skuId}, batch.id, fresh.content FROM fresh CROSS JOIN batch ORDER BY fresh.position
-      `);
+      `).catch((error: unknown) => {
+        const cause = error instanceof Error ? error.cause : null;
+        if (cause instanceof DatabaseError && cause.code === "54000" &&
+            (cause.constraint === "cards_sku_content_uq" || cause.routine === "index_form_tuple_context"))
+          throw new AdminInputError("单条卡密过长，无法建立去重索引。请核对卡密是否按行分隔，整批均未导入。");
+        throw error;
+      });
       const count = rowCount ?? 0;
       if (count) await tx.update(skus).set({ editVersion: sql`${skus.editVersion} + 1` }).where(eq(skus.id, skuId));
       await auditAdminWrite(tx, session, "cards.import", `${skuId} x${count}`);

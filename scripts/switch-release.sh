@@ -167,7 +167,7 @@ echo "  $dump"
 if ! complete_backup "$anchor"; then anchor=$suffix; fi
 
 for service in backup offsite; do
-  if [ -f "ops/$service.sh" ] && [ -f "$stage/ops/$service.sh" ] && ! cmp -s "ops/$service.sh" "$stage/ops/$service.sh"; then
+  if [ -f "$stage/ops/$service.sh" ] && ! cmp -s "ops/$service.sh" "$stage/ops/$service.sh"; then
     current=$(docker compose ps -q "$service")
     if [ -n "$current" ]; then printf '%s\n' "$current" > ".deploy-restart-$service"; fi
   fi

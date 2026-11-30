@@ -1,5 +1,6 @@
 import { DeskHeading } from "@/components/admin/desk-heading";
-import { listAllProducts, listCategories, productDeletionVersion, type ProductView } from "@/server/catalog";
+import { listAllProducts, listCategories, productDeletionVersion } from "@/server/catalog";
+import type { products } from "@/db/schema";
 import { requireAdminPageSession } from "@/server/admin-auth";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -21,7 +22,7 @@ function CategoryFields({ category }: { category?: Category }) {
   </>;
 }
 
-function ProductFields({ product, categories }: { product?: ProductView; categories: Category[] }) {
+function ProductFields({ product, categories }: { product?: typeof products.$inferSelect; categories: Category[] }) {
   const id = `product-${product?.id ?? "new"}`;
   return <>
     {product && <input type="hidden" name="id" value={product.id} />}

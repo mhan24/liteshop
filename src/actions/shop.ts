@@ -164,6 +164,8 @@ export interface QuerySuccess {
 }
 
 export async function queryOrderAction(formData: FormData): Promise<ActionResult<QuerySuccess>> {
+  const formError = textFormError(formData);
+  if (formError) return { ok: false, message: formError };
   const ip = await clientIp();
   const ipLimit = rateLimit(`query-ip:${ip}`, 60, 10 * 60_000);
   if (!ipLimit.ok) return { ok: false, message: `查询过于频繁，请 ${ipLimit.retryAfterSeconds} 秒后重试` };
@@ -200,6 +202,8 @@ export async function cancelOrderAction(
   _prev: ActionResult | null,
   formData: FormData
 ): Promise<ActionResult> {
+  const formError = textFormError(formData);
+  if (formError) return { ok: false, message: formError };
   const limited = rateLimit(`cancel:${await clientIp()}`, 10, 10 * 60_000);
   if (!limited.ok) return { ok: false, message: "操作过于频繁，请稍后重试" };
   return cancelPendingOrder(...buyerCredentials(formData)).catch(buyerActionError);
@@ -209,6 +213,8 @@ export async function resumePaymentAction(
   _prev: ActionResult<{ paymentUrl: string | null }> | null,
   formData: FormData
 ): Promise<ActionResult<{ paymentUrl: string | null }>> {
+  const formError = textFormError(formData);
+  if (formError) return { ok: false, message: formError };
   const limited = rateLimit(`resume:${await clientIp()}`, 6, 10 * 60_000);
   if (!limited.ok) return { ok: false, message: "操作过于频繁，请稍后重试" };
   return resumePayment(...buyerCredentials(formData)).catch(buyerActionError);

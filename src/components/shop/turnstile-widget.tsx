@@ -7,7 +7,6 @@ declare global {
   interface Window {
     turnstile?: {
       render: (el: HTMLElement, opts: Record<string, unknown>) => string;
-      reset: (id?: string) => void;
       remove: (id: string) => void;
     };
   }
@@ -22,7 +21,6 @@ const SOLVE_TIMEOUT_MS = 15_000;
 /** Turnstile 常见错误码的中文提示（其余展示原始码） */
 const ERROR_HINTS: Record<string, string> = {
   "110200": "域名未加入该 Site Key 的允许列表，请到 Cloudflare Turnstile 设置检查主机名",
-  "300xxx": "人机验证执行出错，请重试",
   "600000": "人机验证未通过，请重试",
 };
 
@@ -44,7 +42,6 @@ export function TurnstileWidget({
   onToken: (token: string) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const widgetIdRef = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
 
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
@@ -52,7 +49,6 @@ export function TurnstileWidget({
   /** 重试代数：自增后 effect 重新执行（重新挂脚本/渲染） */
   const [attempt, setAttempt] = useState(0);
   const [lastAttempt, setLastAttempt] = useState(attempt);
-  const gotTokenRef = useRef(false);
 
   // 重试时重置状态：渲染期调整（官方推荐模式），避免在 effect 里同步 setState
   if (lastAttempt !== attempt) {
@@ -68,15 +64,20 @@ export function TurnstileWidget({
   useEffect(() => {
     let cancelled = false;
     let renderedTheme: ReturnType<typeof getThemePreference> | null = null;
-    widgetIdRef.current = null;
-    gotTokenRef.current = false;
+    let widgetId: string | null = null;
+    let script: HTMLScriptElement | undefined;
 
     const fail = (text: string) => {
       if (cancelled) return;
+      cancelled = true;
+      window.clearTimeout(timer);
       setState("error");
       setErrorText(text);
       onTokenRef.current("");
     };
+
+    const timedOut = () => fail("人机验证超时无响应，请重试；多次失败请更换网络或联系客服");
+    let timer = window.setTimeout(timedOut, SOLVE_TIMEOUT_MS);
 
     const render = () => {
       if (cancelled || !ref.current) return;
@@ -85,28 +86,29 @@ export function TurnstileWidget({
         fail("人机验证响应异常，请重试或更换网络环境");
         return;
       }
-      if (widgetIdRef.current !== null) return;
+      if (widgetId !== null) return;
       try {
         renderedTheme = getThemePreference();
-        widgetIdRef.current = window.turnstile.render(ref.current, {
+        widgetId = window.turnstile.render(ref.current, {
           sitekey: siteKey,
           theme: renderedTheme === "system" ? "auto" : renderedTheme,
           callback: (token: string) => {
             if (cancelled) return;
-            gotTokenRef.current = true;
+            window.clearTimeout(timer);
             setState("ready");
             onTokenRef.current(token);
           },
           "expired-callback": () => {
-            if (!cancelled) onTokenRef.current("");
+            if (cancelled) return;
+            onTokenRef.current("");
+            setState("loading");
+            window.clearTimeout(timer);
+            timer = window.setTimeout(timedOut, SOLVE_TIMEOUT_MS);
           },
           "error-callback": (code?: string) => {
-            const hint =
-              (code && ERROR_HINTS[code.slice(0, 6)]) ??
-              (code && ERROR_HINTS[code]) ??
-              `人机验证出错${code ? `（代码 ${code}）` : ""}，请重试`;
-            fail(hint);
-            return true as unknown as void;
+            const hint = code?.startsWith("300") ? "人机验证执行出错，请重试" : code && ERROR_HINTS[code];
+            fail(hint || `人机验证出错${code ? `（代码 ${code}）` : ""}，请重试`);
+            return true;
           },
         });
       } catch {
@@ -114,44 +116,20 @@ export function TurnstileWidget({
       }
     };
 
-    // 总预算兜底：脚本加载失败、render 后挑战无响应（iframe 被网络阻断），
-    // 只要预算内没拿到 token 就判不可用——这是验证服务不可用的唯一可靠信号。
-    // 用 1s 轮询而非单次 setTimeout：个别环境会推迟长定时器，轮询必然累积触发。
-    const startedAt = Date.now();
-    const poll = setInterval(() => {
-      if (cancelled) {
-        clearInterval(poll);
-        return;
-      }
-      if (gotTokenRef.current) {
-        clearInterval(poll);
-        return;
-      }
-      if (Date.now() - startedAt >= SOLVE_TIMEOUT_MS) {
-        clearInterval(poll);
-        if (widgetIdRef.current !== null) {
-          // render 已成功但挑战无响应：移除僵尸 widget 再判失败
-          window.turnstile?.remove(widgetIdRef.current);
-          widgetIdRef.current = null;
-        }
-        fail("人机验证超时无响应，请重试；多次失败请更换网络或联系客服");
-      }
-    }, 1000);
-
     if (window.turnstile) {
       render();
     } else {
       // 每次尝试都新建脚本节点（cache-bust）：复用已"完成"的旧节点会收不到 load 事件
-      const script = document.createElement("script");
+      script = document.createElement("script");
       script.src = `${SCRIPT_SRC_BASE}&r=${Date.now()}-${attempt}`;
       script.async = true;
-      script.addEventListener("load", render);
-      script.addEventListener("error", () => fail("无法连接人机验证服务，请检查网络后重试"));
+      script.onload = render;
+      script.onerror = () => fail("无法连接人机验证服务，请检查网络后重试");
       document.head.appendChild(script);
     }
 
     const unsubscribe = subscribeTheme(() => {
-      if (cancelled || widgetIdRef.current === null || renderedTheme === getThemePreference()) return;
+      if (cancelled || widgetId === null || renderedTheme === getThemePreference()) return;
       // 更换主题需要创建新的验证实例，旧 token 和迟到的回调均不再属于当前表单。
       cancelled = true;
       onTokenRef.current("");
@@ -161,10 +139,14 @@ export function TurnstileWidget({
     return () => {
       cancelled = true;
       unsubscribe();
-      clearInterval(poll);
-      if (widgetIdRef.current !== null) {
-        window.turnstile?.remove(widgetIdRef.current);
-        widgetIdRef.current = null;
+      window.clearTimeout(timer);
+      if (script) {
+        script.onload = script.onerror = null;
+        if (!window.turnstile) script.remove();
+      }
+      if (widgetId !== null) {
+        window.turnstile?.remove(widgetId);
+        widgetId = null;
       }
     };
   }, [siteKey, attempt]);

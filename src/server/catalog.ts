@@ -6,7 +6,7 @@ import { cards, categories, products, skus } from "@/db/schema";
 import { normalizeHttpUrl } from "@/lib/http-url";
 import { isPostgresText } from "@/lib/postgres-text";
 
-export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "priceCents" | "status" | "fulfillmentType" | "inputFields"> & { stock: number; editVersion?: number };
+export type SkuView = Pick<typeof skus.$inferSelect, "id" | "code" | "name" | "priceCents" | "status" | "fulfillmentType" | "inputFields"> & { stock: number };
 
 export interface ProductView {
   id: number;
@@ -26,7 +26,7 @@ export interface ProductView {
 }
 
 /** 删除会级联到所有规格和卡密，两端均按规格 ID 升序读取。 */
-export function productDeletionVersion(editVersion: number, variants: Pick<SkuView, "id" | "editVersion">[]) {
+export function productDeletionVersion(editVersion: number, variants: Pick<typeof skus.$inferSelect, "id" | "editVersion">[]) {
   const snapshot = [editVersion, variants.map(sku => [sku.id, sku.editVersion])];
   return createHash("sha256").update(JSON.stringify(snapshot)).digest("hex");
 }
@@ -41,7 +41,7 @@ function skuStock(cardCount: SQLWrapper) {
   return sql<number>`case when ${skus.fulfillmentType} = 'manual' then ${skus.manualStock} else coalesce(${cardCount}, 0) end`.mapWith(Number);
 }
 
-async function selectProducts(conditions: SQL[], includeUnlisted = false): Promise<ProductView[]> {
+async function selectProducts(conditions: SQL[]): Promise<ProductView[]> {
   // 全目录按规格汇总一次；有条件时按匹配规格查库存，详情无需扫描整张卡密表。
   const fullCatalog = conditions.length === 0;
   const query = db
@@ -49,24 +49,23 @@ async function selectProducts(conditions: SQL[], includeUnlisted = false): Promi
       sku: skus, stock: skuStock(fullCatalog ? cardStock.count : availableCards) })
     .from(products)
     .leftJoin(categories, eq(categories.id, products.categoryId))
-    .leftJoin(skus, eq(skus.productId, products.id));
+    .innerJoin(skus, eq(skus.productId, products.id));
   const rows = await (fullCatalog ? query.leftJoin(cardStock, eq(cardStock.skuId, skus.id)) : query)
-    .where(and(...conditions, ...(includeUnlisted ? [] : [eq(products.status, "on"), eq(skus.status, "on")])))
+    .where(and(...conditions, eq(products.status, "on"), eq(skus.status, "on")))
     .orderBy(asc(categories.sortOrder), asc(products.id), asc(skus.id));
   const grouped = new Map<number, ProductView>();
   for (const { product, category, sku, stock } of rows) {
     let view = grouped.get(product.id);
     if (!view) {
       view = {
-        ...product, imageUrl: includeUnlisted ? product.imageUrl : normalizeHttpUrl(product.imageUrl),
+        ...product, imageUrl: normalizeHttpUrl(product.imageUrl),
         categoryName: category?.name ?? null, categorySlug: category?.slug ?? null,
         skus: [], stock: 0, priceCents: 0,
       };
       grouped.set(product.id, view);
     }
-    if (!sku) continue;
     view.skus.push({ id: sku.id, code: sku.code, name: sku.name, priceCents: sku.priceCents,
-      status: sku.status, fulfillmentType: sku.fulfillmentType, inputFields: sku.inputFields, stock, ...(includeUnlisted && { editVersion: sku.editVersion }) });
+      status: sku.status, fulfillmentType: sku.fulfillmentType, inputFields: sku.inputFields, stock });
     view.stock += stock;
     view.priceCents = view.skus.length === 1 ? sku.priceCents : Math.min(view.priceCents, sku.priceCents);
   }
@@ -102,8 +101,14 @@ export const getProductBySlug = cache(async (slug: string): Promise<ProductView 
   return product ?? null;
 });
 
-export async function listAllProducts(): Promise<ProductView[]> {
-  return selectProducts([], true);
+export async function listAllProducts() {
+  const rows = await db.select({ product: products, sku: skus }).from(products)
+    .leftJoin(categories, eq(categories.id, products.categoryId))
+    .leftJoin(skus, eq(skus.productId, products.id))
+    .orderBy(categories.sortOrder, products.id, skus.id);
+  return Array.from(Map.groupBy(rows, row => row.product.id).values(), group => ({
+    ...group[0]!.product, skus: group.flatMap(({ sku }) => sku ? [sku] : []),
+  }));
 }
 
 export async function getCheckoutSkus(ids: number[]) {

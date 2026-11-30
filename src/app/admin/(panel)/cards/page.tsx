@@ -1,8 +1,6 @@
 import { DeskHeading } from "@/components/admin/desk-heading";
-import { asc, desc, eq, gt, lt, sql } from "drizzle-orm";
 import Link from "next/link";
-import { db } from "@/db";
-import { cardBatches, cards, products, skus } from "@/db/schema";
+import { CARD_PAGE_SIZE, readCardInventory } from "@/server/inventory";
 import { env } from "@/lib/env";
 import { getConfig } from "@/server/settings";
 import { requireAdminPageSession } from "@/server/admin-auth";
@@ -14,13 +12,6 @@ import { deleteCardAction, importCardsAction } from "@/actions/admin";
 export const dynamic = "force-dynamic";
 
 const CARD_STATUS = { available: "可售", reserved: "已锁定（待支付）", sold: "已售" } as const;
-
-const PAGE_SIZE = 100;
-const stockCounts = {
-  available: sql<number>`count(*) filter (where ${cards.status} = 'available')::int`,
-  reserved: sql<number>`count(*) filter (where ${cards.status} = 'reserved')::int`,
-  sold: sql<number>`count(*) filter (where ${cards.status} = 'sold')::int`,
-};
 
 function cardId(value: string | string[] | undefined) {
   if (typeof value !== "string" || !/^[1-9]\d{0,9}$/.test(value)) return undefined;
@@ -35,23 +26,12 @@ export default async function AdminCardsPage({ searchParams }: {
   const params = await searchParams;
   const before = cardId(params.before);
   const after = before ? undefined : cardId(params.after);
-  const [skuRows, pageRows, threshold, batches] = await Promise.all([
-    db.select({ id: skus.id, productName: products.name, name: skus.name, status: skus.status, productStatus: products.status, ...stockCounts })
-      .from(skus).innerJoin(products, eq(skus.productId, products.id))
-      .leftJoin(cards, eq(cards.skuId, skus.id)).where(eq(skus.fulfillmentType, "auto"))
-      .groupBy(products.id, skus.id).orderBy(asc(products.id), asc(skus.id)),
-    db.select({ card: cards, label: cardBatches.label }).from(cards)
-      .innerJoin(cardBatches, eq(cards.batchId, cardBatches.id))
-      .where(before ? lt(cards.id, before) : after ? gt(cards.id, after) : undefined)
-      .orderBy(after ? asc(cards.id) : desc(cards.id)).limit(PAGE_SIZE + 1),
-    getConfig().then((c) => c.lowStockThreshold),
-    db.select({ id: cardBatches.id, label: cardBatches.label, skuId: cardBatches.skuId, createdAt: cardBatches.createdAt, ...stockCounts })
-      .from(cardBatches).leftJoin(cards, eq(cards.batchId, cardBatches.id))
-      .groupBy(cardBatches.id).orderBy(desc(cardBatches.id)).limit(100),
+  const [{ skuRows, pageRows, batches }, { lowStockThreshold: threshold }] = await Promise.all([
+    readCardInventory(before, after), getConfig(),
   ]);
-  const visible = pageRows.slice(0, PAGE_SIZE);
+  const visible = pageRows.slice(0, CARD_PAGE_SIZE);
   if (after) visible.reverse();
-  const hasMore = pageRows.length > PAGE_SIZE;
+  const hasMore = pageRows.length > CARD_PAGE_SIZE;
   const hasNewer = after ? hasMore : Boolean(before);
   const hasOlder = Boolean(after) || hasMore;
   const path = `${env.ADMIN_PATH}/cards`;

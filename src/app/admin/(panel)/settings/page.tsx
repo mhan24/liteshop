@@ -227,7 +227,7 @@ export default async function AdminSettingsPage() {
                 defaultChecked={c.smtpSecure}
                 className="size-4"
               />
-              使用 TLS（465 端口）
+              使用隐式 TLS（通常为 465 端口）。关闭后，使用账号认证时须支持 STARTTLS。
             </label>
           </AdminForm>
           <AdminForm action={sendTestEmailAction} csrf={csrf} submitLabel="发送测试邮件" variant="outline" className="max-w-sm">

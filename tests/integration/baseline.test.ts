@@ -1,3 +1,4 @@
+import { setup } from "../global-setup";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -154,6 +155,7 @@ it("新基线在空库可重复启动，对旧结构则拒绝迁移", async () =
     await expect(migrate()).rejects.toThrow("第 2 条迁移与当前版本不符");
     await test.query("UPDATE drizzle.__drizzle_migrations SET created_at = created_at + 1, hash = 'drifted' WHERE id = 2");
     await expect(migrate()).rejects.toThrow("第 2 条迁移与当前版本不符");
+    await expect(setup({ config: { env: { DATABASE_URL: url.href } } })).rejects.toThrow("第 2 条迁移与当前版本不符");
   } finally {
     await test.end();
     await admin.query(`DROP DATABASE ${name}`);

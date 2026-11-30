@@ -28,7 +28,8 @@ export function CheckoutClient({
   buyer: Buyer | null;
 }) {
   const { items: cart, setQuantity, remove, removePurchased } = useCart();
-  const selection = cart
+  const tooManyItems = cart.length > 20;
+  const selection = tooManyItems ? "" : cart
     .map((row) => row.skuId)
     .sort((a, b) => a - b)
     .join(",");
@@ -54,9 +55,10 @@ export function CheckoutClient({
       active = false;
     };
   }, [selection, attempt]);
-  const ready = quote?.selection === selection && quote.attempt === attempt && !quote.failed;
+  const currentQuote = quote?.selection === selection ? quote : undefined;
+  const ready = !!currentQuote && currentQuote.attempt === attempt && !currentQuote.failed;
   const items = cart.map((row) => {
-    const sku = quote?.rows.find((sku) => sku.id === row.skuId);
+    const sku = currentQuote?.rows.find((sku) => sku.id === row.skuId);
     return sku
       ? {
           ...row,
@@ -220,14 +222,14 @@ export function CheckoutClient({
       event.preventDefault();
       const submitter = (event.nativeEvent as SubmitEvent).submitter;
       const recover = !items.length || submitter?.getAttribute("value") === "recover";
-      if (pending || (!recover && (!ready || items.length > 20))) return;
+      if (pending || (!recover && !ready)) return;
       const form = new FormData(event.currentTarget);
       if (recover) form.set("intent", "recover");
       startTransition(() => formAction(form));
     }} className="counter-ticket">
       <section className="counter-panel">
         <h2 className="counter-heading">{items.length ? "选购明细" : "取回上次订单"}</h2>
-        {quote?.failed && (
+        {currentQuote?.failed && (
           <p role="alert" className="text-sm text-muted">
             读取最新规格失败。{" "}
             <Button type="button" variant="outline" onClick={() => setAttempt((n) => n + 1)}>
@@ -235,7 +237,7 @@ export function CheckoutClient({
             </Button>
           </p>
         )}
-        {cart.length > 20 && <p role="alert">每单最多 20 种规格，请分开下单。</p>}
+        {tooManyItems && <p role="alert">每单最多 20 种规格，请分开下单。</p>}
         <ul className="counter-order-list">
           {items.map((item) => (
             <li key={item.cartLineId ?? item.skuId} className="flex flex-wrap items-center justify-between gap-4">
@@ -267,7 +269,7 @@ export function CheckoutClient({
                   移除
                 </Button>
               </div>
-              {quote?.selection === selection && item.inputFields.length > 0 && (
+              {currentQuote && item.inputFields.length > 0 && (
                 <fieldset className="w-full space-y-2">
                   <legend className="text-sm">交付所需信息</legend>
                   {item.inputFields.map((field, index) => {
@@ -382,10 +384,10 @@ export function CheckoutClient({
             </dl>
             <Button
               type="submit"
-              disabled={pending || !ready || items.length > 20}
+              disabled={pending || !ready}
               className="w-full"
             >
-              {pending ? "正在创建订单…" : !ready ? "正在核对规格…" : `提交订单 · ${formatMoney(total)}`}
+              {pending ? "正在创建订单…" : tooManyItems ? "请减少规格后提交" : !ready ? "正在核对规格…" : `提交订单 · ${formatMoney(total)}`}
             </Button>
           </>}
           {hasPending && <Button type="submit" value="recover" formNoValidate
