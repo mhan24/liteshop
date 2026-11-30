@@ -1,6 +1,7 @@
 "use server";
 
 import { errorCategory } from "@/lib/error-category";
+import { PasswordVerificationUnavailable } from "@/lib/buyer-password";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { eq } from "drizzle-orm";
@@ -121,6 +122,7 @@ async function checkout(formData: FormData): Promise<CheckoutResult> {
     const result = await createOrder(parsed, buyer?.id);
     return checkoutReceipt(result, parsed.items);
   } catch (err) {
+    if (err instanceof PasswordVerificationUnavailable) return buyerActionError(err);
     if (err instanceof BuyerSessionExpired)
       return { ok: false, message: "登录已失效。请重新登录，在此标签页取回回执或重试本次结算。" };
     if (err instanceof OrderError) {

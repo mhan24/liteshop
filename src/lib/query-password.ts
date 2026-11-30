@@ -1,4 +1,5 @@
-import { hash, verify } from "@node-rs/argon2";
+import { verifyBuyerPassword } from "./buyer-password";
+export { hashBuyerPassword as hashQueryPassword } from "./buyer-password";
 
 /**
  * 买家凭邮箱、订单号和查单密码查询订单。
@@ -10,26 +11,10 @@ import { hash, verify } from "@node-rs/argon2";
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const PASSWORD_LENGTH = 8;
 
-const ARGON2_OPTS = {
-  memoryCost: 19_456, // 19 MiB（OWASP 推荐）
-  timeCost: 2,
-  parallelism: 1,
-};
-
 export function queryPasswordFromBytes(bytes: Uint8Array): string {
   let out = "";
   for (const b of bytes.subarray(0, PASSWORD_LENGTH)) out += ALPHABET[b % ALPHABET.length];
   return out;
-}
-
-export async function hashQueryPassword(plain: string): Promise<string> {
-  return hash(plain, ARGON2_OPTS);
-}
-
-let dummyHash: Promise<string> | null = null;
-/** 订单不存在时用于抹平耗时的哈希（进程内惰性生成一次） */
-function getDummyHash(): Promise<string> {
-  return (dummyHash ??= hash("not-a-real-query-password", ARGON2_OPTS));
 }
 
 /**
@@ -39,12 +24,7 @@ function getDummyHash(): Promise<string> {
  */
 export async function verifyQueryPassword(hashStr: string | null, input: string): Promise<boolean> {
   const plain = input.trim().toUpperCase();
-  const target = hashStr ?? (await getDummyHash());
   const wellFormed = /^[2-9A-Z]{8}$/.test(plain);
-  try {
-    const ok = await verify(target, wellFormed ? plain : "2AAAAAAA");
-    return ok && wellFormed && hashStr !== null;
-  } catch {
-    return false;
-  }
+  const ok = await verifyBuyerPassword(hashStr, wellFormed ? plain : "2AAAAAAA");
+  return ok && wellFormed;
 }

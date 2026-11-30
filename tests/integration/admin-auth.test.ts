@@ -7,7 +7,7 @@ import { hashPassword, verifyPassword } from "@/lib/admin-password";
 import * as adminPassword from "@/lib/admin-password";
 import { encryptSecret } from "@/lib/secret-box";
 import { getLitepayConfig, isLitepayReady } from "@/server/payments/litepay";
-import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, resolveReconcilingAction, saveCategoryAction, saveLitepayAction, saveSkuAction, saveSmtpAction, saveTurnstileAction, updateProductAction } from "@/actions/admin";
+import { closeOrderAction, changeCredentialsAction, createProductAction, deleteCategoryAction, deleteProductAction, importCardsAction, loginAction, resolveReconcilingAction, saveCategoryAction, saveLitepayAction, saveSkuAction, saveSmtpAction, saveTurnstileAction, updateProductAction } from "@/actions/admin";
 import { createOrder } from "@/server/orders";
 import { listAllProducts, productDeletionVersion } from "@/server/catalog";
 import { createOperator, revokeOperator } from "@/actions/operators";
@@ -46,6 +46,41 @@ describe("管理员鉴权", () => {
     cookiesJar.clear();
     await resetDb();
     await db.insert(admins).values({ username: "admin", role: "owner", passwordHash: await hashPassword("super-secret-1") });
+  });
+
+  it("后台登录对非文本凭据及无效用户名给出输入错误", async () => {
+    const form = new FormData();
+    form.set("username", "admin");
+    form.set("password", new File(["口令"], "input.txt"));
+    expect(await loginAction(null, form)).toMatchObject({ ok: false, message: "请输入用户名与密码" });
+    form.set("password", "super-secret-1");
+    form.set("username", "admin\0");
+    expect(await loginAction(null, form)).toMatchObject({ ok: false, message: "请输入用户名与密码" });
+    expect(await db.$count(adminSessions)).toBe(0);
+    form.set("username", " admin ");
+    expect(await loginAction(null, form)).toMatchObject({ ok: true });
+  });
+
+  it("导入卡密拒绝文件和无法入库的文本，整批不写入", async () => {
+    const { skuId } = await seedAutoProduct("import-text", 0);
+    const session = await loginAdmin("admin", "super-secret-1");
+    const form = new FormData();
+    form.set("csrf", session!.csrf);
+    form.set("skuId", String(skuId));
+    const file = new File(["卡密"], "cards.txt");
+    for (const key of ["content", "label"]) {
+      for (const invalid of [file, "有效行\n无效\0行"]) {
+        form.set("label", "批次");
+        form.set("content", "有效卡");
+        form.set(key, invalid);
+        const result = await importCardsAction(null, form);
+        expect(result.ok).toBe(false);
+        expect(result.message).not.toContain("数据库");
+      }
+    }
+    expect(await db.$count(cards)).toBe(0);
+    expect(await db.$count(cardBatches)).toBe(1); // fixture 的空批次。
+    expect(await db.$count(auditLogs, eq(auditLogs.action, "cards.import"))).toBe(0);
   });
 
   it("scrypt 哈希可验证，错密码拒绝", async () => {

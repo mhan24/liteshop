@@ -75,6 +75,15 @@ function releaseFixture() {
   return { dir, live, run };
 }
 
+it("切换入口在加锁前拒绝未知、空或多余的操作参数", () => {
+  const { live } = releaseFixture();
+  for (const args of [["confrim"], [""], ["confirm", "extra"]]) {
+    const result = spawnSync("sh", ["scripts/switch-release.sh", live, "unused", "digest", "revision", "fingerprint", ...args]);
+    expect(result.status).toBe(2);
+    expect(existsSync(join(live, ".deploy.lock"))).toBe(false);
+  }
+});
+
 it("数据库比目标镜像新时，在替换服务前拒绝发布", () => {
   const { live, run } = releaseFixture();
   expect(run("rollback", "incompatible").status).toBe(45);

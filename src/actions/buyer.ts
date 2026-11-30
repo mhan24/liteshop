@@ -26,7 +26,8 @@ const invalid = { ok: false, message: "请检查填写的信息后重试。" };
 const busy = { ok: false, message: "尝试过于频繁，请稍后重试。" };
 type Previous = ActionResult | null;
 function value(form: FormData, key: string) {
-  return String(form.get(key) ?? "");
+  const entry = form.get(key);
+  return typeof entry === "string" ? entry : "";
 }
 function emailOf(form: FormData) {
   return value(form, "email").trim().toLowerCase();

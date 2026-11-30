@@ -1,5 +1,6 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { auditLogs, deliveries, orderItems, orders } from "@/db/schema";
+import { isPostgresText } from "@/lib/postgres-text";
 import type { Tx } from "./db-tx";
 import { sellLineCards } from "./inventory";
 
@@ -51,6 +52,8 @@ export async function deliverPaidLines(tx: Tx, orderId: string) {
 export async function manualFulfill(tx: Tx, orderNo: string, itemId: number, content: string, actor: string) {
   const value = content.trim();
   if (!value || value.length > 10000) return { ok: false, message: "交付内容须为 1 至 10000 个字符" };
+  if (!isPostgresText(value)) return { ok: false, message: "交付内容含有无法保存的字符。" };
+  if (!isPostgresText(orderNo)) return { ok: false, message: "订单号无效。" };
   const [order] = await tx.select({ id: orders.id, status: orders.status }).from(orders).where(eq(orders.orderNo, orderNo)).for("update");
   if (!order || order.status !== "paid") return { ok: false, message: "仅可交付已付款且未完成的订单" };
   const [item] = await tx.select(deliveryFields).from(orderItems).where(and(

@@ -472,6 +472,47 @@ describe("逐行交付和售后", () => {
     expect(two!.cases).toMatchObject([{ id: anotherLine!.id, events: [] }]);
   });
 
+  it("买家提交文件或无效文本时不创建工单", async () => {
+    const { order, first } = await orderFixture();
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      orderNo: order.orderNo, email, password: queryPassword, itemId: String(first.id), lastCaseId: "0",
+    })) form.set(key, value);
+    for (const reason of [new File(["问题"], "note.txt"), "问题\0"]) {
+      form.set("reason", reason);
+      expect(await requestSupportAction(null, form)).toMatchObject({ ok: false, message: expect.stringContaining("说明") });
+    }
+    expect(await db.$count(supportCases)).toBe(0);
+    form.set("reason", "需要协助🌿");
+    expect(await requestSupportAction(null, form)).toMatchObject({ ok: true, data: { reason: "需要协助🌿" } });
+  });
+
+  it.each(["fulfill", "refund"])("工作台 %s 拒绝文件或无效文本，保留待处理记录", async (kind) => {
+    const { order, second } = await orderFixture();
+    const opened = await openSupportCase(order.id, second.id, "等待处理", 0);
+    if (!("data" in opened)) throw new Error(opened.message);
+    await db.insert(admins).values({ ...owner, passwordHash: await hashPassword(password) });
+    const session = await loginAdmin(owner.username, password);
+    const form = new FormData();
+    for (const [key, value] of Object.entries({
+      csrf: session!.csrf, kind, orderNo: order.orderNo, id: String(kind === "fulfill" ? second.id : opened.data.id),
+      amount: "0.50", message: "处理完成", reference: "transfer-1", lastEventId: "0",
+    })) form.set(key, value);
+    const field = kind === "refund" ? "reference" : "message";
+    for (const invalid of [new File(["text"], "receipt.txt"), "内容\0"]) {
+      form.set(field, invalid);
+      const result = await processWorkbenchAction(null, form);
+      expect(result.ok).toBe(false);
+      expect(result.message).not.toContain("数据库");
+    }
+    expect(await db.$count(supportEvents)).toBe(0);
+    expect(await db.$count(supportCases, eq(supportCases.status, "open"))).toBe(1);
+    expect(await db.$count(deliveries, eq(deliveries.orderItemId, second.id))).toBe(0);
+    expect(await db.$count(orders, eq(orders.status, "paid"))).toBe(1);
+    form.set(field, "处理凭证🌿");
+    expect((await processWorkbenchAction(null, form)).ok).toBe(true);
+  });
+
   it.each(["fulfill", "reply", "refund"])("工作台 %s 等待订单锁时撤销会话会回滚整笔操作", async (kind) => {
     const { order, second } = await orderFixture();
     await openSupportCase(order.id, second.id, "请联系我", 0);

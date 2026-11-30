@@ -47,9 +47,11 @@ export async function loginAction(
   _prev: AdminActionResult | null,
   formData: FormData
 ): Promise<AdminActionResult> {
-  const username = String(formData.get("username") ?? "").trim();
-  const password = String(formData.get("password") ?? "");
-  if (!username || !password) return { ok: false, message: "请输入用户名与密码" };
+  const submittedName = formData.get("username");
+  const username = typeof submittedName === "string" ? submittedName.trim() : "";
+  const password = formData.get("password");
+  if (!username || !isPostgresText(username) || typeof password !== "string" || !password)
+    return { ok: false, message: "请输入用户名与密码" };
   try {
     const session = await loginAdmin(username, password);
     if (!session) return { ok: false, message: "用户名或密码错误（连续失败 5 次将锁定 15 分钟）" };
@@ -344,7 +346,10 @@ export async function importCardsAction(
   return withAdmin(formData, async (session) => {
     const skuId = Number(formData.get("skuId"));
     const label = String(formData.get("label") ?? "").trim();
-    const lines = String(formData.get("content") ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const content = String(formData.get("content") ?? "");
+    if (!isPostgresText(label) || !isPostgresText(content))
+      return { ok: false, message: "批次名称或卡密含有无法保存的字符，请检查后再导入。" };
+    const lines = content.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (!Number.isInteger(skuId) || !label || label.length > 100 || !lines.length) {
       return { ok: false, message: "请选择规格、填写批次名称，并粘贴卡密（每行一条）" };
     }

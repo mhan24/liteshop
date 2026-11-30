@@ -2,6 +2,7 @@ import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { auditLogs, orderItems, orders } from "@/db/schema";
 import { supportCases, supportEvents } from "@/db/support";
+import { isPostgresText } from "@/lib/postgres-text";
 import type { Tx } from "./db-tx";
 import { assertBuyerSession } from "./buyers";
 
@@ -17,6 +18,7 @@ export const supportActionLabels: Record<CaseAction, string> = {
 export async function openSupportCase(orderId: string, itemId: number, reason: string, lastCaseId: number, memberId?: number) {
   if (!reason.trim() || reason.length > 1000)
     return { ok: false, message: "请填写 1 至 1000 字的问题说明。" };
+  if (!isPostgresText(reason)) return { ok: false, message: "问题说明含有无法保存的字符。" };
   return db.transaction(async (tx) => {
     const [item] = await tx
       .select({ id: orderItems.id })
@@ -76,18 +78,20 @@ export async function handleSupportCase(tx: Tx, input: {
   const message = input.message.trim();
   if (!message || message.length > 8000)
     return { ok: false, message: "请填写不超过 8000 字的处理说明或补发内容。" };
+  if (!isPostgresText(message)) return { ok: false, message: "处理内容含有无法保存的字符。" };
+  const refundRef = input.refundRef?.trim();
   if (
     action === "refund" &&
     (actor.role !== "owner" ||
       !Number.isSafeInteger(input.refundCents) ||
       !input.refundCents ||
       input.refundCents <= 0 ||
-      !input.refundRef?.trim() ||
-      input.refundRef.trim().length > 200)
+      !refundRef || refundRef.length > 200 || !isPostgresText(refundRef))
   ) {
     return { ok: false, message: "退款登记需要店主权限、实际退款金额和外部交易凭证。" };
   }
-  const [c] = await tx.select().from(supportCases).where(eq(supportCases.id, caseId)).for("update");
+  const [c] = await tx.select({ status: supportCases.status, itemId: supportCases.itemId })
+    .from(supportCases).where(eq(supportCases.id, caseId)).for("update");
   if (!c || c.status !== "open") return { ok: false, message: "工单不存在或已关闭。" };
   const [latest] = await tx.select({ id: supportEvents.id }).from(supportEvents)
     .where(eq(supportEvents.caseId, caseId)).orderBy(desc(supportEvents.id)).limit(1);
@@ -97,17 +101,19 @@ export async function handleSupportCase(tx: Tx, input: {
     .where(eq(orderItems.id, c.itemId)).for("update", { of: orders });
   if (!order || (order.status !== "paid" && order.status !== "completed"))
     return { ok: false, message: "订单尚未确认付款。" };
-  // 首次交付同样持有订单锁，取得锁后再读取交付状态。
-  const [line] = await tx.select().from(orderItems).where(eq(orderItems.id, c.itemId));
-  if (!line) return { ok: false, message: "订单明细不存在。" };
-  if (action === "supplement" && line.fulfillmentStatus !== "delivered")
-    return { ok: false, message: "请先完成本条明细的首次交付。" };
+  if (action === "supplement") {
+    // 首次交付同样持有订单锁，取得锁后再读取交付状态。
+    const [line] = await tx.select({ status: orderItems.fulfillmentStatus }).from(orderItems).where(eq(orderItems.id, c.itemId));
+    if (line?.status !== "delivered") return { ok: false, message: "请先完成本条明细的首次交付。" };
+  }
   if (action === "refund") {
+    const [line] = await tx.select({ lineTotalCents: orderItems.lineTotalCents }).from(orderItems).where(eq(orderItems.id, c.itemId));
+    if (!line) return { ok: false, message: "订单明细不存在。" };
     const [sums] = await tx
       .select({
         orderTotal: sql<number>`coalesce(sum(${supportEvents.refundCents}),0)`.mapWith(Number),
         lineTotal:
-          sql<number>`coalesce(sum(${supportEvents.refundCents}) filter (where ${orderItems.id} = ${line.id}),0)`.mapWith(
+          sql<number>`coalesce(sum(${supportEvents.refundCents}) filter (where ${orderItems.id} = ${c.itemId}),0)`.mapWith(
             Number
           ),
       })
@@ -131,7 +137,7 @@ export async function handleSupportCase(tx: Tx, input: {
       actor: actor.username,
       message,
       refundCents: action === "refund" ? input.refundCents : null,
-      refundRef: action === "refund" ? input.refundRef?.trim() : null,
+      refundRef: action === "refund" ? refundRef : null,
     })
     .onConflictDoNothing()
     .returning({ id: supportEvents.id });

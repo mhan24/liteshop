@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { hash, verify } from "@node-rs/argon2";
+import { hashBuyerPassword, verifyBuyerPassword } from "@/lib/buyer-password";
 import { and, desc, eq, gt, lt, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { db } from "@/db";
@@ -16,12 +16,6 @@ export type Purpose = "register" | "reset";
 export type Buyer = { id: number; email: string };
 const COOKIE = "ls_buyer_session";
 const sessionLifetime = 14 * 24 * 3600 * 1000;
-const hashOptions = { memoryCost: 19456, timeCost: 2, parallelism: 1 };
-let dummyPassword: Promise<string> | undefined;
-
-function dummyPasswordHash() {
-  return dummyPassword ??= hash(randomBytes(24).toString("hex"), hashOptions);
-}
 
 function challengeCode(email: string, purpose: Purpose, nonce: string) {
   return createHmac("sha256", env.AUTH_SECRET)
@@ -65,7 +59,7 @@ export async function finishBuyerChallenge(email: string, purpose: Purpose, code
   const [challenge] = await db.select({ nonce: buyerChallenges.nonce }).from(buyerChallenges).where(and(key, active));
   if (!challenge || !timingSafeEqual(Buffer.from(code), Buffer.from(challengeCode(email, purpose, challenge.nonce)))) return false;
 
-  const passwordHash = await hash(password, hashOptions);
+  const passwordHash = await hashBuyerPassword(password);
   return db.transaction(async (tx) => {
     // DELETE 的 WHERE 可能先于行锁等待执行，RETURNING 才是实际核销时刻。
     const [used] = await tx.delete(buyerChallenges)
@@ -98,15 +92,7 @@ function sessionDigest(token: string) {
 export async function authenticateBuyer(email: string, password: string) {
   if (password.length > 128) return null;
   const [buyer] = await db.select().from(buyers).where(eq(buyers.email, email));
-  const target = buyer?.passwordHash ?? await dummyPasswordHash();
-  try {
-    if (!(await verify(target, password)) || !buyer) return null;
-  } catch (error) {
-    if (!(error instanceof Error && "code" in error && error.code === "InvalidArg")) throw error;
-    // 损坏的哈希解析时即失败，仍按一次普通密码验证的开销结束登录。
-    await verify(await dummyPasswordHash(), password);
-    return null;
-  }
+  if (!(await verifyBuyerPassword(buyer?.passwordHash ?? null, password)) || !buyer) return null;
   const token = randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + sessionLifetime);
   return db.transaction(async (tx) => {
@@ -114,7 +100,7 @@ export async function authenticateBuyer(email: string, password: string) {
     const [valid] = await tx
       .select({ id: buyers.id })
       .from(buyers)
-      .where(and(eq(buyers.id, buyer.id), eq(buyers.passwordHash, target)))
+      .where(and(eq(buyers.id, buyer.id), eq(buyers.passwordHash, buyer.passwordHash)))
       .for("update");
     if (!valid) return null;
     await tx

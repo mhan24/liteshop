@@ -66,6 +66,25 @@ it("只构建选定提交并清理临时目录，离线导出失败时保留原�
   expect(readFileSync(join(dir, "docker.log"), "utf8").match(/^buildx build /gm)).toHaveLength(1);
 });
 
+it("显式空提交在构建和部署前报用法错误", () => {
+  const { dir, repo, env, run } = imageFixture();
+  expect(run([""]).status).toBe(2);
+  expect(spawnSync("bash", ["scripts/deploy.sh", ""], { cwd: repo, env }).status).toBe(2);
+  expect(existsSync(join(dir, "docker.log"))).toBe(false);
+});
+
+it("部署端的 Node 版本不受支持时在预检前退出", () => {
+  const { dir, repo, env } = imageFixture();
+  const preload = join(dir, "version.cjs");
+  writeFileSync(preload, 'Object.defineProperty(process.versions, "node", {value:"18.20.0"}); URL.parse = undefined;');
+  const result = spawnSync("bash", ["scripts/deploy.sh", "HEAD"], {
+    cwd: repo, encoding: "utf8", env: { ...env, NODE_OPTIONS: "--require=" + preload },
+  });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("Node.js 24");
+  expect(existsSync(join(dir, "docker.log"))).toBe(false);
+});
+
 it("拒绝将构建或 Docker 导出发送到远程 daemon", () => {
   const { dir, run } = imageFixture();
   const result = run([], { ENDPOINT: "ssh://server.invalid" });

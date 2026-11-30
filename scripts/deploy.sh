@@ -4,13 +4,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-node -e 'process.exit(typeof fetch === "function" && typeof AbortSignal.timeout === "function" ? 0 : 1)' 2>/dev/null || {
-  echo "部署端健康检查需要支持 fetch 和 AbortSignal.timeout 的 Node.js，请安装项目使用的 Node.js 24" >&2
+[ "$#" -le 1 ] && [ -n "${1-HEAD}" ] || { echo "用法：$0 [提交]" >&2; exit 2; }
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 && typeof fetch === "function" &&
+  typeof AbortSignal.timeout === "function" && typeof URL.parse === "function" ? 0 : 1)' 2>/dev/null || {
+  echo "部署端健康检查需要 Node.js 24 或更高版本，并启用内置 fetch" >&2
   exit 1
 }
 
-[ "$#" -le 1 ] || { echo "用法：$0 [提交]" >&2; exit 2; }
-SHA=$(git rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
+SHA=$(git rev-parse --verify --end-of-options "${1-HEAD}^{commit}")
 if [ "$#" -eq 0 ] && [ -n "$(git status --porcelain)" ]; then
   echo "工作区有未提交的改动。请先提交要发布的内容，或明确指定要部署的提交。" >&2
   exit 1

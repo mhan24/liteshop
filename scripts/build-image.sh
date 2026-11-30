@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # 用法：scripts/build-image.sh [提交] [输出.tar.gz]。标准输出为镜像 ID。
 set -euo pipefail
-[ "$#" -le 2 ] || { echo "用法：$0 [提交] [输出.tar.gz]" >&2; exit 2; }
+[ "$#" -le 2 ] && [ -n "${1-HEAD}" ] || { echo "用法：$0 [提交] [输出.tar.gz]" >&2; exit 2; }
 output=${2:-}
 if [ "$#" -eq 2 ]; then
   [ -n "$output" ] && [ ! -d "$output" ] || { echo "请选择镜像归档文件名" >&2; exit 2; }
   case "$output" in /*) ;; *) output="$PWD/$output";; esac
 fi
 cd "$(dirname "$0")/.."
-sha=$(git rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
+sha=$(git rev-parse --verify --end-of-options "${1-HEAD}^{commit}")
 image="liteshop:$sha"
 
 # 固定本机 Docker socket 和内置 builder，避免 Docker context 或 buildx 的默认选择指向远端。

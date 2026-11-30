@@ -2,6 +2,11 @@
 # 由 deploy.sh 通过标准输入发送到服务器。
 set -eu
 export LC_ALL=C
+mode=${6-switch}
+case "$#:$mode" in
+  5:switch|6:switch|6:confirm) ;;
+  *) echo "用法：$0 <发布目录> <暂存目录> <镜像归档摘要> <提交> <配置指纹> [switch|confirm]" >&2; exit 2;;
+esac
 cd "$1"
 stage=$2 archive_sha=$3 sha=$4 env_before=$5
 image="liteshop:$sha"
@@ -16,7 +21,7 @@ declared=$(docker compose --profile '*' config --no-interpolate --no-env-resolut
 unset effective declared
 # 经典 Docker 与 containerd 对同一归档可能给出不同的 image ID。传输按原始归档校验，
 # 后续切换与验收使用服务器自己的 ID，独立于重新导出时归档元数据的变化。
-if [ "${6:-switch}" != confirm ]; then
+if [ "$mode" = switch ]; then
   digest=$(sha256sum < "$stage/image.tar.gz")
   [ "${digest%% *}" = "$archive_sha" ] || { echo "镜像归档校验失败" >&2; exit 1; }
   docker image load -i "$stage/image.tar.gz"
@@ -87,7 +92,7 @@ attempt_matches() {
   [ -n "$instances" ] && [ "$instances" = "$(sed -n '4,$p' .deploy-attempt)" ]
 }
 
-if [ "${6:-switch}" = confirm ]; then
+if [ "$mode" = confirm ]; then
   if [ ! -f .deploy-attempt ] || [ "$(head -n 1 .deploy-attempt)" != "$stage" ] ||
      ! attempt_matches; then
     echo "部署目标、配置或运行中的服务已变化，请重新执行部署" >&2

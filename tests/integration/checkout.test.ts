@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { hash } from "@node-rs/argon2";
+import { hash, verify } from "@node-rs/argon2";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { buyers } from "@/db/identity";
@@ -18,6 +18,7 @@ import { env } from "@/lib/env";
 import { payOrderWithMock, resetDb, seedAutoProduct } from "../helpers";
 
 const cookieJar = vi.hoisted(() => new Map<string, { value: string }>());
+vi.mock("@node-rs/argon2", { spy: true });
 vi.mock("next/headers", () => ({ headers: async () => new Headers(), cookies: async () => cookieJar }));
 
 /** 游客下单：金额服务端计算、卡密锁定、一次性查单密码 */
@@ -417,6 +418,32 @@ describe("游客下单（createOrder）", () => {
       finish.resolve();
       await placing;
       gateway.mockRestore();
+    }
+  });
+
+  it("查单密码验证暂时失败时保留凭据，再次提交仍取回同一笔订单", async () => {
+    const { skuId } = await seedAutoProduct("receipt-retry", 1);
+    const input = { checkoutKey: crypto.randomUUID(), email: "retry@example.test",
+      items: [{ skuId, quantity: 1, unitPriceCents: 100 }] };
+    const { orderNo, queryPassword } = await createOrder(input);
+    const form = new FormData();
+    form.set("buyerId", "");
+    form.set("email", input.email);
+    form.set("checkoutKey", input.checkoutKey);
+    form.set("items", JSON.stringify(input.items));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      for (const intent of ["recover", "create"]) {
+        form.set("intent", intent);
+        vi.mocked(verify).mockRejectedValueOnce(Object.assign(new Error("native worker unavailable"), { code: "GenericFailure" }));
+        const failed = await checkoutAction(form);
+        expect(failed).toEqual({ ok: false, message: expect.stringContaining("重试") });
+        expect(await checkoutAction(form)).toMatchObject({ ok: true, data: { orderNo, queryPassword } });
+      }
+      expect(await db.$count(orders)).toBe(1);
+      expect(await db.$count(payments)).toBe(1);
+    } finally {
+      log.mockRestore();
     }
   });
 
