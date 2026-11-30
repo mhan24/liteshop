@@ -74,24 +74,34 @@ describe("订单查询与生命周期", () => {
     expect(await queryOrder("buyer@test.dev", "LS00000000000000", r.queryPassword)).toBeNull();
   });
 
+  async function payDuringRead<T>(orderNo: string, table: "order_items" | "deliveries", read: () => Promise<T>) {
+    let reading!: Promise<T>;
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`LOCK TABLE ${sql.identifier(table)} IN ACCESS EXCLUSIVE MODE`);
+      reading = read();
+      await vi.waitFor(async () => {
+        const waiting = await tx.execute(sql`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
+          AND relation = ${table}::regclass AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
+        expect(waiting.rows[0]?.blocked).toBe(true);
+      }, { timeout: 3000 });
+      const [order] = await tx.update(orders).set({ status: "paid", paidAt: new Date() })
+        .where(eq(orders.orderNo, orderNo)).returning({ id: orders.id });
+      await tx.update(payments).set({ status: "confirmed" }).where(eq(payments.orderId, order!.id));
+      expect(await deliverPaidLines(tx, order!.id)).toMatchObject({ completed: true });
+    });
+    return reading;
+  }
+
   it("付款与查询并发时，订单、交付和支付链接来自同一快照", async () => {
     const { skuId } = await seedAutoProduct("view-snapshot", 1);
     const result = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
       items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
     const authorized = (await guestOrder("buyer@test.dev", result.orderNo, result.queryPassword))!;
-    const history = support.supportHistory;
-    const read = vi.spyOn(support, "supportHistory").mockImplementationOnce(async (...args) => {
-      await payOrderWithMock(result.orderNo);
-      return history(...args);
+    const first = await payDuringRead(result.orderNo, "order_items", () => readOrderView(authorized.id));
+    expect(first).toMatchObject({
+      status: "pending", paymentUrl: expect.any(String),
+      items: [{ fulfillmentStatus: "pending", deliveryContent: null }],
     });
-    try {
-      expect(await readOrderView(authorized.id)).toMatchObject({
-        status: "pending", paymentUrl: expect.any(String),
-        items: [{ fulfillmentStatus: "pending", deliveryContent: null }],
-      });
-    } finally {
-      read.mockRestore();
-    }
     expect(await readOrderView(authorized.id)).toMatchObject({
       status: "completed", paymentUrl: null,
       items: [{ fulfillmentStatus: "delivered", deliveryContent: expect.stringContaining("CARD-view-snapshot") }],
@@ -108,21 +118,8 @@ describe("订单查询与生命周期", () => {
     const { skuId, batchId, contents } = await seedAutoProduct("admin-snapshot", 1);
     const { orderNo } = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
       items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
-    let page: ReturnType<typeof listOperations> | undefined;
-    await db.transaction(async (tx) => {
-      await tx.execute(sql`LOCK TABLE deliveries IN ACCESS EXCLUSIVE MODE`);
-      page = listOperations("", 1);
-      await vi.waitFor(async () => {
-        const waiting = await tx.execute(sql`SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted
-          AND relation = 'deliveries'::regclass AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS blocked`);
-        expect(waiting.rows[0]?.blocked).toBe(true);
-      }, { timeout: 3000 });
-      const [order] = await tx.update(orders).set({ status: "paid", paidAt: new Date() })
-        .where(eq(orders.orderNo, orderNo)).returning({ id: orders.id });
-      await tx.update(payments).set({ status: "confirmed" }).where(eq(payments.orderId, order!.id));
-      expect(await deliverPaidLines(tx, order!.id)).toMatchObject({ completed: true });
-    });
-    const first = (await page)?.rows[0];
+    const page = await payDuringRead(orderNo, "deliveries", () => listOperations("", 1));
+    const first = page.rows[0];
     expect(first?.status).toBe("pending");
     expect(first?.lines[0]?.receipt).toBeFalsy();
     expect((await listOperations("", 1)).rows[0]).toMatchObject({

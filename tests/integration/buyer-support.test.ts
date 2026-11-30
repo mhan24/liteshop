@@ -449,6 +449,23 @@ describe("买家身份和订单归属", () => {
 });
 
 describe("逐行交付和售后", () => {
+  it("订单付款状态与历史交付记录不一致时，查单同时隐藏首次和补发内容", async () => {
+    const { order, first } = await orderFixture();
+    const opened = await openSupportCase(order.id, first.id, "申请补发", 0);
+    if (!("data" in opened)) throw new Error(opened.message);
+    expect((await handleSupportCase({ caseId: opened.data.id, lastEventId: 0, actor: operator,
+      action: "supplement", message: "补发内容" })).ok).toBe(true);
+    for (const status of ["pending", "reconciling", "closed"] as const) {
+      await db.update(orders).set({ status }).where(eq(orders.id, order.id));
+      const view = await queryOrder(email, order.orderNo, queryPassword);
+      expect(view?.items[0]).toMatchObject({ deliveryContent: null, cases: [] });
+    }
+    await db.update(orders).set({ status: "paid" }).where(eq(orders.id, order.id));
+    expect((await queryOrder(email, order.orderNo, queryPassword))?.items[0]).toMatchObject({
+      deliveryContent: "original", cases: [{ events: [{ message: "补发内容" }] }],
+    });
+  });
+
   it("工单历史超过 PostgreSQL 绑定参数上限时仍能读取本单的明细、交付和回复", async () => {
     const { order, first, second } = await orderFixture();
     const other = await orderFixture();

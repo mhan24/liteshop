@@ -1,6 +1,6 @@
 import nodemailer from "nodemailer";
 import addressparser from "nodemailer/lib/addressparser";
-import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveries, orders } from "@/db/schema";
 import { readConfig, smtpConfig, type SmtpConfig } from "./settings";
@@ -63,6 +63,8 @@ export async function sendMail(cfg: SmtpConfig, to: string, subject: string, tex
         return { ok: false, error: "SMTP 认证失败，请核对邮件服务器凭据及连接设置", channelUnavailable: true };
       if (command === "MAIL FROM" && /^\d{3}[ -][45]\.1\.[78]\b/.test(response ?? ""))
         return { ok: false, error: "SMTP 拒绝发件地址，请核对发件邮箱及其域名", channelUnavailable: true };
+      if (command === "MAIL FROM" && /^4\d\d[ -]4\.3\.[012]\b/.test(response ?? ""))
+        return { ok: false, error: "SMTP 发件服务暂时不可用，请稍后重试", channelUnavailable: true };
       if (responseCode === 421 || code === "EDNS" || code === "ETLS" || (originalCode && smtpSetupErrors.has(originalCode)))
         return { ok: false, error: "无法连接 SMTP 服务，请检查邮件服务器和连接设置", channelUnavailable: true };
     }
@@ -99,9 +101,10 @@ export async function sendTestEmail(to: string): Promise<SendResult> {
 export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Promise<{ sent: number; failed: number }> {
   if (!smtpReady(smtpConfig(await readConfig()))) return { sent: 0, failed: 0 };
   const ready = and(isNull(deliveries.emailSentAt), lt(deliveries.emailAttempts, 5), leaseAvailable(deliveries.emailLeaseUntil));
+  const paidOrder = and(eq(orders.id, deliveries.orderId), inArray(orders.status, ["paid", "completed"]));
   const rows = await db.select({
-    id: deliveries.id, orderNo: orders.orderNo, email: orders.email, leaseUntil: deliveries.emailLeaseUntil,
-  }).from(deliveries).innerJoin(orders, eq(deliveries.orderId, orders.id))
+    id: deliveries.id, leaseUntil: deliveries.emailLeaseUntil,
+  }).from(deliveries).innerJoin(orders, paidOrder)
     .where(ready)
     .orderBy(readySince(deliveries.emailLeaseUntil, deliveries.createdAt), asc(deliveries.id)).limit(limit);
   const deadline = performance.now() + 15_000;
@@ -111,8 +114,9 @@ export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Pro
     if (performance.now() >= deadline) break;
     signal?.throwIfAborted();
     const id = eq(deliveries.id, row.id);
-    const [claim] = await db.update(deliveries).set({ emailLeaseUntil: nextLease }).where(and(id, ready))
-      .returning({ until: deliveries.emailLeaseUntil, content: deliveries.content });
+    const [claim] = await db.update(deliveries).set({ emailLeaseUntil: nextLease }).from(orders)
+      .where(and(id, ready, paidOrder))
+      .returning({ until: deliveries.emailLeaseUntil, content: deliveries.content, orderNo: orders.orderNo, email: orders.email });
     if (!claim) continue;
     const owned = and(id, eq(deliveries.emailLeaseUntil, claim.until!));
     const config = await readConfig();
@@ -123,7 +127,7 @@ export async function flushDeliveryEmails(limit = 50, signal?: AbortSignal): Pro
     }
     signal?.throwIfAborted();
     const result = claim.content.trim()
-      ? await sendDeliveryEmail(row.orderNo, row.email, claim.content, cfg, config.siteName || "liteshop")
+      ? await sendDeliveryEmail(claim.orderNo, claim.email, claim.content, cfg, config.siteName || "liteshop")
       : { ok: false, error: "交付内容为空" };
     if (result.channelUnavailable) {
       // 同一通道的故障等下一轮再试，保留每个收件人的投递次数。

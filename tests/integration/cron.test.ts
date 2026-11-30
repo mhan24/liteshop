@@ -4,7 +4,7 @@ import type { PoolClient } from "pg";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { db, pool } from "@/db";
-import { deliveries, notifications } from "@/db/schema";
+import { deliveries, notifications, orders } from "@/db/schema";
 import { encryptSecret } from "@/lib/secret-box";
 import { env } from "@/lib/env";
 import * as mail from "@/server/mail";
@@ -155,6 +155,42 @@ describe("维护任务鉴权", () => {
     smtpSend.mockResolvedValue({});
     expect(await mail.flushDeliveryEmails()).toEqual({ sent: 2, failed: 0 });
     expect(smtpSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("邮件队列跳过未确认付款的交付，较早的异常记录不会挡住后面的订单", async () => {
+    await seedDeliveryQueues();
+    smtpSend.mockReset().mockResolvedValue({});
+    const first = eq(orders.email, "first@test.dev");
+    for (const status of ["pending", "closed", "reconciling"] as const) {
+      await db.update(orders).set({ status }).where(first);
+      await mail.flushDeliveryEmails(1);
+      expect(smtpSend.mock.calls.map(([m]) => m.to)).toEqual(["second@test.dev"]);
+    }
+    const [held] = await db.select().from(deliveries).orderBy(deliveries.id);
+    expect(held).toMatchObject({ emailSentAt: null, emailAttempts: 0, emailLeaseUntil: null });
+    await db.update(orders).set({ status: "paid" }).where(first);
+    expect(await mail.flushDeliveryEmails()).toEqual({ sent: 1, failed: 0 });
+    expect(smtpSend.mock.lastCall![0].to).toBe("first@test.dev");
+  });
+
+  it("邮件入选后付款状态发生变化，领取该封邮件时重新核对", async () => {
+    await seedDeliveryQueues();
+    smtpSend.mockReset().mockResolvedValue({}).mockImplementationOnce(async () => {
+      await db.update(orders).set({ status: "reconciling" }).where(eq(orders.email, "second@test.dev"));
+    });
+    expect(await mail.flushDeliveryEmails()).toEqual({ sent: 1, failed: 0 });
+    expect(smtpSend.mock.calls.map(([m]) => m.to)).toEqual(["first@test.dev"]);
+  });
+
+  it("发件阶段的邮件大小限制只计入该封邮件，后续交付照常发送", async () => {
+    await seedDeliveryQueues();
+    smtpSend.mockReset().mockResolvedValue({}).mockRejectedValueOnce(Object.assign(new Error("size limit"), {
+      command: "MAIL FROM", responseCode: 452, response: "452 4.3.4 Message too big",
+    }));
+    expect(await mail.flushDeliveryEmails()).toEqual({ sent: 1, failed: 1 });
+    const [large, sent] = await db.select().from(deliveries).orderBy(deliveries.id);
+    expect(large).toMatchObject({ emailSentAt: null, emailAttempts: 1 });
+    expect(sent?.emailSentAt).toBeInstanceOf(Date);
   });
 
   it("SMTP 密码解不开或被服务器拒绝时保留整批交付邮件，修正后仍可发送", async () => {

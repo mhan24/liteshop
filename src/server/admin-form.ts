@@ -45,8 +45,11 @@ export async function withAdmin(form: FormData, operation: Operation, ownerOnly 
         !/^[a-f0-9]{64}$/.test(csrf) || !timingSafeEqual(Buffer.from(csrf), Buffer.from(session.csrf))) {
       return { ok: false, message: "会话已过期，请刷新页面后重试" };
     }
-    for (const value of form.values()) {
+    const fields = new Set<string>();
+    for (const [name, value] of form) {
       if (typeof value !== "string") return { ok: false, message: "请在表单中填写文本，文件无法作为处理内容提交。" };
+      if (fields.has(name)) return { ok: false, message: "表单含重复字段，请刷新并核对后再提交。" };
+      fields.add(name);
     }
     return await operation(session);
   } catch (error) {

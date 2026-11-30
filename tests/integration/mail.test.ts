@@ -16,7 +16,7 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
     await payOrderWithMock(order.orderNo);
   }
   await db.update(deliveries).set({ emailAttempts: 4 });
-  let mode: "unavailable" | "greeting-only" | "auth-required" | "bad-sender" | "ready" = "unavailable";
+  let mode: "unavailable" | "greeting-only" | "auth-required" | "bad-sender" | "sender-outage" | "ready" = "unavailable";
   let accepted = 0;
   let unconfirmed = 0;
   let connections = 0;
@@ -36,6 +36,7 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
         socket.write("250 queued\r\n");
       } else if (mode === "auth-required" && line.startsWith("MAIL FROM:")) socket.write("530 5.7.0 Authentication required\r\n");
       else if (mode === "bad-sender" && line.startsWith("MAIL FROM:")) socket.write("550 5.1.8 Bad sender's system address\r\n");
+      else if (mode === "sender-outage" && line.startsWith("MAIL FROM:")) socket.write("451 4.3.0 Temporary mail system failure\r\n");
       else if (line.startsWith("RCPT TO:<gone@")) socket.write("550 No such mailbox\r\n");
       else if (line.startsWith("RCPT TO:<unconfirmed@")) { dropAfterData = true; socket.write("250 OK\r\n"); }
       else if (line === "DATA") { data = true; socket.write("354 End with a dot\r\n"); }
@@ -64,6 +65,11 @@ it("SMTP 停机或 TLS 握手失败保留重试次数，拒收及正文提交后
     expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
     mode = "bad-sender";
     expect(await flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
+    expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
+    mode = "sender-outage";
+    const beforeOutage = connections;
+    expect(await flushDeliveryEmails()).toEqual({ sent: 0, failed: 1 });
+    expect(connections - beforeOutage).toBe(1);
     expect((await db.select().from(deliveries)).map(row => row.emailAttempts)).toEqual([4, 4, 4]);
     mode = "ready";
     expect(await flushDeliveryEmails()).toEqual({ sent: 1, failed: 2 });

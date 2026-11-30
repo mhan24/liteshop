@@ -85,6 +85,32 @@ it("部署端的 Node 版本不受支持时在预检前退出", () => {
   expect(existsSync(join(dir, "docker.log"))).toBe(false);
 });
 
+it("部署站点地址有路径、查询或片段时在构建和远程操作前退出", () => {
+  const { dir, repo, env, git, stub } = imageFixture();
+  const service = { image: "liteshop:latest", pull_policy: "never" };
+  writeFileSync(join(repo, "docker-compose.yml"), JSON.stringify({ services: { app: service, worker: service } }));
+  git("add", "docker-compose.yml");
+  git("commit", "-qm", "compose");
+  mkdirSync(join(repo, "src/lib"), { recursive: true });
+  copyFileSync(resolve("src/lib/http-url.ts"), join(repo, "src/lib/http-url.ts"));
+  stub("docker", "cat");
+  stub("ssh", 'touch "$FIXTURE/remote"; exit 65');
+  writeFileSync(join(repo, "scripts/build-image.sh"), '#!/bin/sh\ntouch "$FIXTURE/build"\nexit 64\n');
+  const deploy = (url: string) => {
+    writeFileSync(join(repo, ".deploy.env"), "SSH_HOST=fixture.invalid\nHATOBA_HOST=\nSITE_URL='" + url + "'\n");
+    return spawnSync("bash", ["scripts/deploy.sh", "HEAD"], { cwd: repo, env, encoding: "utf8" });
+  };
+  for (const address of ["https://shop.example.test/path", "https://shop.example.test/?preview", "https://shop.example.test/#home", ""]) {
+    const result = deploy(address);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("SITE_URL");
+    expect(existsSync(join(dir, "build"))).toBe(false);
+    expect(existsSync(join(dir, "remote"))).toBe(false);
+  }
+  expect(deploy("https://SHOP.example.test:8443/").status).toBe(64);
+  expect(existsSync(join(dir, "build"))).toBe(true);
+});
+
 it("拒绝将构建或 Docker 导出发送到远程 daemon", () => {
   const { dir, run } = imageFixture();
   const result = run([], { ENDPOINT: "ssh://server.invalid" });

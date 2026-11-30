@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { deliveries, orderItems, orders, payments } from "@/db/schema";
 import { litepayCashierUrl } from "./payments/litepay";
@@ -60,18 +60,19 @@ export async function readOrderView(orderId: string) {
     }).from(orders).where(eq(orders.id, orderId));
     if (!order) return null;
     const paid = order.status === "paid" || order.status === "completed";
-    const lines = await tx.select({
+    const details = tx.select({
       id: orderItems.id, productName: orderItems.productName, skuName: orderItems.skuName,
       inputValues: orderItems.inputValues, fulfillmentType: orderItems.fulfillmentType,
       fulfillmentStatus: orderItems.fulfillmentStatus, quantity: orderItems.quantity,
       unitPriceCents: orderItems.unitPriceCents, lineTotalCents: orderItems.lineTotalCents,
-      deliveryContent: deliveries.content,
-    }).from(orderItems).leftJoin(deliveries, eq(deliveries.orderItemId, orderItems.id))
+      deliveryContent: paid ? deliveries.content : sql<null>`null`,
+    }).from(orderItems);
+    const lines = await (paid ? details.leftJoin(deliveries, eq(deliveries.orderItemId, orderItems.id)) : details)
       .where(eq(orderItems.orderId, orderId)).orderBy(orderItems.id);
-    const cases = await supportHistory(tx, lines.map((line) => line.id));
+    const cases = paid ? await supportHistory(tx, lines.map((line) => line.id)) : [];
     const casesByItem = Map.groupBy(cases, (c) => c.itemId);
     const items = lines.map((line) => ({
-      ...line, deliveryContent: paid ? line.deliveryContent : null, cases: casesByItem.get(line.id) ?? [],
+      ...line, cases: casesByItem.get(line.id) ?? [],
     }));
     if (order.status !== "pending" || !items.length) return { order, items, payment: null };
     const [payment] = await tx.select(paymentLinkFields).from(payments).where(and(eq(payments.orderId, orderId), eq(payments.isCurrent, true)));

@@ -217,6 +217,31 @@ describe("管理员鉴权", () => {
     }
   });
 
+  it("同一核款表单含矛盾的结果或订单号时保留订单、付款和预留库存", async () => {
+    const owner = (await loginAdmin("admin", "super-secret-1"))!;
+    const { skuId } = await seedAutoProduct("decision", 1);
+    const { orderNo } = await createOrder({ email: "buyer@example.test", checkoutKey: crypto.randomUUID(),
+      items: [{ skuId, quantity: 1, unitPriceCents: 100 }] });
+    await db.update(orders).set({ status: "reconciling" }).where(eq(orders.orderNo, orderNo));
+    const form = new FormData();
+    form.set("csrf", owner.csrf);
+    form.set("orderNo", orderNo);
+    for (const decisions of [["1", "0"], ["0", "1"]]) {
+      form.delete("asPaid");
+      for (const value of decisions) form.append("asPaid", value);
+      expect((await resolveReconcilingAction(null, form)).ok).toBe(false);
+    }
+    form.set("asPaid", "1");
+    form.append("orderNo", "另一笔订单");
+    expect((await resolveReconcilingAction(null, form)).ok).toBe(false);
+    expect(await db.$count(orders, eq(orders.status, "reconciling"))).toBe(1);
+    expect(await db.$count(payments, eq(payments.status, "pending"))).toBe(1);
+    expect(await db.$count(cards, eq(cards.status, "reserved"))).toBe(1);
+    form.set("orderNo", orderNo);
+    expect((await resolveReconcilingAction(null, form)).ok).toBe(true);
+    expect(await db.$count(cards, eq(cards.status, "sold"))).toBe(1);
+  });
+
   it("关单成功后刷新后台待办和订单列表", async () => {
     const owner = (await loginAdmin("admin", "super-secret-1"))!;
     await db.insert(orders).values({ orderNo: "LS-CLOSE", checkoutKeyHash: "close", checkoutFingerprint: "fixture",

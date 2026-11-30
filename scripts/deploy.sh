@@ -44,7 +44,16 @@ SSH_HOST="${SSH_HOST:-}"
 SSH_PORT="${SSH_PORT:-22}"
 SSH_USER="${SSH_USER:-root}"
 REMOTE_DIR="${REMOTE_DIR:-/opt/liteshop}"
-SITE_URL="${SITE_URL:-https://shop.9527.tr}"
+site=$(node --input-type=module -e '
+  import { normalizeSiteOrigin } from "./src/lib/http-url.ts";
+  const origin = normalizeSiteOrigin(process.argv[1]);
+  if (!origin) {
+    console.error("SITE_URL 需要填写 HTTP(S) 站点根地址");
+    process.exit(2);
+  }
+  console.log(origin, new URL(origin).hostname);
+' -- "${SITE_URL-https://shop.9527.tr}")
+read -r SITE_URL SITE_HOST <<< "$site"
 SSH_OPTS=(-p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15)
 
 # 远程执行通道：默认 SSH 密钥；设置 HATOBA_HOST（Hatoba 里保存的主机名）则改用 hatoba exec，
@@ -77,12 +86,11 @@ fi
 ARCHIVE_SHA=${digest%% *}
 
 # ---- 2. 服务器前置检查 ----
-SITE_HOST="$(printf '%s' "$SITE_URL" | sed -E 's#^https?://##; s#[/:].*$##')"
 echo "▶ 校验 Caddy 域名并记录服务器 .env 指纹"
 ENV_BEFORE="$(remote_script "$REMOTE_DIR" "$SITE_HOST" <<'REMOTE'
 set -eu
 cd "$1"
-domain=$(sed -n 's/^DOMAIN=//p' .env | tail -n 1 | tr -d "\r\"' ")
+domain=$(sed -n 's/^DOMAIN=//p' .env | tail -n 1 | tr -d "\r\"' " | tr '[:upper:]' '[:lower:]')
 [ "$domain" = "$2" ] || { echo "服务器 DOMAIN 与 SITE_URL 域名不一致" >&2; exit 1; }
 sha256sum .env | cut -d' ' -f1
 REMOTE
@@ -118,6 +126,6 @@ remote_script "$REMOTE_DIR" "$STAGE" "$ARCHIVE_SHA" "$SHA" "$ENV_BEFORE" < scrip
 
 # ---- 5. 外部验收和确认 ----
 echo "▶ 从部署端验证 $SITE_URL"
-NODE_USE_ENV_PROXY=1 node scripts/check-health.mjs "${SITE_URL%/}/api/health" --retry
+NODE_USE_ENV_PROXY=1 node scripts/check-health.mjs "$SITE_URL/api/health" --retry
 remote_script "$REMOTE_DIR" "$STAGE" "$ARCHIVE_SHA" "$SHA" "$ENV_BEFORE" confirm < scripts/switch-release.sh
 echo "✓ 部署完成：${SHA:0:12}"
