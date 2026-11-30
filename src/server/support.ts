@@ -56,14 +56,11 @@ export async function supportHistory(tx: Tx, itemIds: number[]) {
       createdAt: supportEvents.createdAt,
     })
     .from(supportEvents)
-    .where(
-      inArray(
-        supportEvents.caseId,
-        cases.map((c) => c.id)
-      )
-    )
+    .innerJoin(supportCases, eq(supportCases.id, supportEvents.caseId))
+    .where(inArray(supportCases.itemId, itemIds))
     .orderBy(asc(supportEvents.id));
-  return cases.map((c) => ({ ...c, events: events.filter((e) => e.caseId === c.id) }));
+  const eventsByCase = Map.groupBy(events, (event) => event.caseId);
+  return cases.map((c) => ({ ...c, events: eventsByCase.get(c.id) ?? [] }));
 }
 
 export async function handleSupportCase(tx: Tx, input: {
@@ -189,6 +186,7 @@ export async function workbenchData(closed: boolean, offset: number, manualOffse
           .where(inArray(supportEvents.caseId, ids))
           .orderBy(asc(supportEvents.id))
       : [];
-    return { manual, cases: cases.map((row) => ({ ...row, events: events.filter((event) => event.caseId === row.support.id) })) };
+    const eventsByCase = Map.groupBy(events, (event) => event.caseId);
+    return { manual, cases: cases.map((row) => ({ ...row, events: eventsByCase.get(row.support.id) ?? [] })) };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
 }

@@ -439,6 +439,29 @@ describe("买家身份和订单归属", () => {
 });
 
 describe("逐行交付和售后", () => {
+  it("工单历史超过 PostgreSQL 绑定参数上限时仍能读取本单的明细、交付和回复", async () => {
+    const { order, first, second } = await orderFixture();
+    const other = await orderFixture();
+    await db.execute(sql`INSERT INTO support_cases (item_id, reason, status)
+      SELECT ${first.id}, '历史工单', 'closed' FROM generate_series(1, 65535)`);
+    const [last, anotherLine, unrelated] = await db.insert(supportCases).values([
+      { itemId: first.id, reason: "最近工单" }, { itemId: second.id, reason: "第二项" },
+      { itemId: other.first.id, reason: "另一笔订单" },
+    ]).returning();
+    await db.insert(supportEvents).values([
+      { caseId: last!.id, action: "reply", actor: "staff", message: "第一条回复" },
+      { caseId: unrelated!.id, action: "reply", actor: "staff", message: "其他订单的回复" },
+      { caseId: last!.id, action: "reply", actor: "staff", message: "第二条回复" },
+    ]);
+    const view = await queryOrder(email, order.orderNo, queryPassword);
+    const [one, two] = view!.items;
+    expect(one!.deliveryContent).toBe("original");
+    expect(one!.cases).toHaveLength(65_536);
+    expect(one!.cases[0]!.events).toEqual([]);
+    expect(one!.cases.at(-1)!.events.map((event) => event.message)).toEqual(["第一条回复", "第二条回复"]);
+    expect(two!.cases).toMatchObject([{ id: anotherLine!.id, events: [] }]);
+  });
+
   it.each(["fulfill", "reply", "refund"])("工作台 %s 等待订单锁时撤销会话会回滚整笔操作", async (kind) => {
     const { order, second } = await orderFixture();
     await openSupportCase(order.id, second.id, "请联系我", 0);

@@ -36,8 +36,6 @@ export function buildMockNotifyBody(input: {
 }
 
 export const mockAdapter: PaymentAdapter = {
-  type: "mock",
-
   async createPayment(_gateway: GatewayRuntime, input: CreatePaymentInput): Promise<CreateOutcome> {
     const providerRef = `mock_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const url = `/pay/mock?order_no=${encodeURIComponent(input.orderNo)}&ref=${encodeURIComponent(providerRef)}`;

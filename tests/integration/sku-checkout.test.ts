@@ -157,6 +157,46 @@ describe("SKU 结算与分行履约", () => {
       }
     });
 
+  it.each([128, 129])("交易号长度为 %i 时建单与到账使用同一边界", async (length) => {
+    await lipayTestHelpers.configureGateway();
+    vi.spyOn(gateways, "getActiveGateway").mockResolvedValue(toGatewayRuntime(await getLitepayConfig()));
+    const tradeId = "T".repeat(length);
+    const paymentUrl = `https://pay.test.local/pay/${tradeId}`;
+    vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (_url, init) => {
+      const { order_id, amount } = JSON.parse(String(init?.body));
+      return Response.json({ status_code: 200, data: {
+        order_id, amount, trade_id: tradeId, payment_url: paymentUrl, expiration_time: 300, status: 1,
+      } });
+    });
+    const { skuId } = await seedAutoProduct("gateway-ref", 1);
+    const receipt = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    const valid = length === 128;
+    expect(receipt).toMatchObject({ status: valid ? "pending" : "reconciling", paymentUrl: valid ? paymentUrl : null });
+    const callback = lipayTestHelpers.signedNotify({ orderNo: receipt.orderNo, providerRef: tradeId, amountCents: 100, status: 2 });
+    expect((await handlePaymentWebhook("litepay", callback)).handled).toBe(valid);
+    expect(await db.$count(cards, eq(cards.status, valid ? "sold" : "reserved"))).toBe(1);
+    expect(await db.$count(deliveries)).toBe(valid ? 1 : 0);
+  });
+
+  it.each(["HTTP 502", "业务 500"])("网关返回%s时保留库存，核款通知只记录错误码", async (failure) => {
+    await lipayTestHelpers.configureGateway();
+    vi.spyOn(gateways, "getActiveGateway").mockResolvedValue(toGatewayRuntime(await getLitepayConfig()));
+    const diagnostic = "internal-upstream-diagnostic";
+    const response = failure === "HTTP 502"
+      ? new Response(diagnostic, { status: 502 })
+      : Response.json({ status_code: 500, message: diagnostic });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response);
+    const { skuId } = await seedAutoProduct("gateway-diagnostic", 1);
+    const receipt = await createOrder({ checkoutKey: crypto.randomUUID(), email: "buyer@test.dev",
+      items: [{ skuId, unitPriceCents: 100, quantity: 1 }] });
+    expect(receipt).toMatchObject({ status: "reconciling", paymentUrl: null });
+    expect(await db.$count(cards, eq(cards.status, "reserved"))).toBe(1);
+    const [notice] = await db.select().from(notifications).where(eq(notifications.kind, "order_reconciling"));
+    expect(notice?.text).toContain(failure);
+    expect(notice?.text).not.toContain(diagnostic);
+  });
+
   it("切换收款网关后，另一网关对陌生交易的撤销回执不能释放原库存", async () => {
     const requests: string[][] = [[], []];
     const servers = requests.map((received) => createServer(async (req, res) => {

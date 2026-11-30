@@ -69,8 +69,9 @@ export async function readOrderView(orderId: string) {
     }).from(orderItems).leftJoin(deliveries, eq(deliveries.orderItemId, orderItems.id))
       .where(eq(orderItems.orderId, orderId)).orderBy(orderItems.id);
     const cases = await supportHistory(tx, lines.map((line) => line.id));
+    const casesByItem = Map.groupBy(cases, (c) => c.itemId);
     const items = lines.map((line) => ({
-      ...line, deliveryContent: paid ? line.deliveryContent : null, cases: cases.filter((c) => c.itemId === line.id),
+      ...line, deliveryContent: paid ? line.deliveryContent : null, cases: casesByItem.get(line.id) ?? [],
     }));
     const [payment] = await tx.select(paymentLinkFields).from(payments).where(and(eq(payments.orderId, orderId), eq(payments.isCurrent, true)));
     return { order, items, payment };

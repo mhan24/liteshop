@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { litepaySign } from "@/lib/litepay-sign";
-import { litepayAdapter } from "@/server/payments/litepay";
+import { litepayAdapter, litepayCashierUrl } from "@/server/payments/litepay";
 import type { GatewayRuntime } from "@/server/payments/types";
 
 /**
@@ -126,6 +126,27 @@ describe("LitePay 建单", () => {
       status, trade_id: "T1", order_id: input.orderNo, amount: "12.34", expiration_time: 0,
     } }));
     expect(await litepayAdapter.createPayment(gateway, input)).toMatchObject({ kind: "closed", providerRef: "T1" });
+  });
+
+  it.each([
+    ["128 字符", "T".repeat(128), true],
+    ["129 字符", "T".repeat(129), false],
+    ["包含空字符", "T\0X", false],
+    ["不完整的 Unicode 字符", "T\ud800", false],
+  ] as const)("建单、已有链接、回调与按订单撤销一致处理%s的交易号", async (_label, tradeId, valid) => {
+    const url = `https://checkout.test/pay/${encodeURIComponent(tradeId.toWellFormed())}`;
+    for (const status of [1, 4]) {
+      stubFetch(() => Response.json({ status_code: 200, data: {
+        status, trade_id: tradeId, order_id: input.orderNo, amount: "12.34", payment_url: url, expiration_time: 120,
+      } }));
+      const result = await litepayAdapter.createPayment(gateway, input);
+      expect(result.kind).toBe(valid ? (status === 1 ? "created" : "closed") : "unknown");
+    }
+    expect(litepayCashierUrl(url, tradeId, gateway.apiBase)).toBe(valid ? url : null);
+    const body = { trade_id: tradeId, order_id: input.orderNo, amount: 12.34, actual_amount: 12.34, status: 2 };
+    expect(litepayAdapter.verifyNotify("tok_123", { ...body, signature: litepaySign(body, "tok_123") }).ok).toBe(valid);
+    stubFetch(() => Response.json({ status_code: 200, message: "success", data: { trade_id: tradeId, order_id: input.orderNo } }));
+    expect((await litepayAdapter.cancelPayment(gateway, null, input.orderNo)).ok).toBe(valid);
   });
 
   it.each([

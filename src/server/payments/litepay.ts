@@ -29,8 +29,6 @@ import type {
  * 本站按美分结算，因此可用区间是 0.01–999999.99 USD，超出直接拒绝建单。
  */
 
-export const LITEPAY_CHANNEL = "litepay" as const;
-
 export const MIN_TIMEOUT_SECONDS = 120;
 export const MAX_TIMEOUT_SECONDS = 86_400;
 export const DEFAULT_TIMEOUT_SECONDS = 600;
@@ -64,10 +62,17 @@ export function normalizeTimeout(raw: number | string | null | undefined): numbe
   return Math.min(Math.max(sec, MIN_TIMEOUT_SECONDS), MAX_TIMEOUT_SECONDS);
 }
 
+/** 同一编号必须能从回调查到、写入 PostgreSQL 并编码到收银台路径。 */
+export function litepayReference(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 128 || value.includes("\0") || !value.isWellFormed()) return null;
+  return value.trim() || null;
+}
+
 /** 网关对外的收银台域名可以与内部 API 不同，但路径必须指向同一笔交易。 */
 export function litepayCashierUrl(raw: string | null, tradeId: string | null, apiBase?: string | null): string | null {
   const safe = normalizeHttpUrl(raw);
-  if (!safe || !tradeId) return null;
+  const ref = litepayReference(tradeId);
+  if (!safe || !ref || ref !== tradeId) return null;
   const cashier = new URL(safe);
   if (cashier.pathname !== `/pay/${encodeURIComponent(tradeId)}` || cashier.search || cashier.hash) return null;
   if (cashier.protocol === "http:" && !apiBase?.toLowerCase().startsWith("http://")) return null;
@@ -94,7 +99,7 @@ export async function getLitepayConfig(): Promise<LitepayConfig> {
 
 export function toGatewayRuntime(cfg: LitepayConfig): GatewayRuntime {
   return {
-    type: LITEPAY_CHANNEL,
+    type: "litepay",
     apiBase: cfg.apiBase,
     token: cfg.token,
     currencies: cfg.currencies,
@@ -132,8 +137,6 @@ const invalidCreateRequest = new Set([
 ]);
 
 export const litepayAdapter: PaymentAdapter = {
-  type: LITEPAY_CHANNEL,
-
   async createPayment(gateway, input: CreatePaymentInput): Promise<CreateOutcome> {
     if (!gateway.apiBase || !gateway.token?.trim()) {
       return { kind: "rejected", message: "LitePay 网关地址或接口令牌未配置" };
@@ -175,10 +178,10 @@ export const litepayAdapter: PaymentAdapter = {
     }
 
     if (!res.ok) {
-      const text = await res.text().catch(() => "");
+      await res.body?.cancel().catch(() => undefined);
       return {
         kind: "unknown",
-        message: `创建订单失败（HTTP ${res.status}）：${text.slice(0, 200)}`,
+        message: `创建订单失败（HTTP ${res.status}）`,
       };
     }
 
@@ -196,27 +199,23 @@ export const litepayAdapter: PaymentAdapter = {
       const message = typeof parsed.message === "string" ? parsed.message.trim() : "";
       const invalid = parsed.status_code === 400 && (invalidCreateRequest.has(message) ||
         message.startsWith("request error: ") || message.startsWith("request json error: ") || message.startsWith("unsupported fiat: "));
-      return { kind: invalid ? "rejected" : "unknown", message: message || "网关未说明建单结果" };
+      if (invalid) return { kind: "rejected", message };
+      return { kind: "unknown", message: `网关未确认建单结果（业务 ${parsed.status_code}）` };
     }
     if (parsed.status_code !== 200) return { kind: "unknown", message: "网关未确认建单结果" };
     const data = parsed.data;
     if (data?.order_id !== input.orderNo || data.amount == null || toMinorUnitsOrNull(data.amount) !== input.amountCents) {
       return { kind: "unknown", message: "网关返回的商户订单号或金额不符，订单保留待核实" };
     }
-    const tradeId = typeof data.trade_id === "string" ? data.trade_id.trim() : "";
-    if ((data.status === 3 || data.status === 4) && tradeId) {
+    const tradeId = litepayReference(data.trade_id);
+    if (!tradeId) return { kind: "unknown", message: "网关交易号无效，订单保留待核实" };
+    if (data.status === 3 || data.status === 4) {
       return { kind: "closed", providerRef: tradeId, message: data.status === 3 ? "网关订单已过期" : "网关订单已取消" };
     }
     if (data.status !== 1) {
       return { kind: "unknown", message: "网关交易已结束付款，订单保留待核实" };
     }
     const rawUrl = typeof data.payment_url === "string" ? data.payment_url.trim() : "";
-    if (!tradeId || !rawUrl) {
-      return {
-        kind: "unknown",
-        message: `创建订单响应不完整：${parsed.message ?? JSON.stringify(parsed).slice(0, 200)}`,
-      };
-    }
     const paymentUrl = litepayCashierUrl(rawUrl, tradeId, gateway.apiBase);
     if (!paymentUrl) {
       return { kind: "unknown", message: "收银台地址与网关交易不符，订单保留待核实" };
@@ -254,10 +253,10 @@ export const litepayAdapter: PaymentAdapter = {
     const status = typeof statusValue === "number" || (typeof statusValue === "string" && /^\d+$/.test(statusValue))
       ? Number(statusValue) : NaN;
     if (!Number.isSafeInteger(status)) return { ok: false, error: "回调状态非法" };
-    const orderNo = typeof body["order_id"] === "string" ? body["order_id"].trim() : "";
-    if (!orderNo) return { ok: false, error: "缺少 order_id" };
-    const providerRef = typeof body["trade_id"] === "string" ? body["trade_id"].trim() : "";
-    if (!providerRef) return { ok: false, error: "缺少 trade_id" };
+    const orderNo = litepayReference(body["order_id"]);
+    if (!orderNo) return { ok: false, error: "order_id 无效" };
+    const providerRef = litepayReference(body["trade_id"]);
+    if (!providerRef) return { ok: false, error: "trade_id 无效" };
     const amount = body["amount"] ?? null;
     const actual = body["actual_amount"] ?? null;
     if ((amount !== null && toMinorUnitsOrNull(amount) === null) ||
@@ -294,19 +293,23 @@ export const litepayAdapter: PaymentAdapter = {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         redirect: "error",
       });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return { ok: false, message: `网关未受理撤销（HTTP ${res.status}）` };
+      }
       const json = (await res.json().catch(() => null)) as {
         status_code?: number; message?: string; data?: { order_id?: string; trade_id?: string };
       } | null;
-      if (res.ok && json?.status_code === 200 && json.message === "success") {
-        const trade = json.data?.trade_id;
-        const order = json.data?.order_id;
-        if (typeof trade !== "string" || !trade.trim() || typeof order !== "string" || !order.trim() ||
-            (providerRef && trade !== providerRef) || (orderNo && order !== orderNo)) {
+      if (json?.status_code === 200 && json.message === "success") {
+        const trade = litepayReference(json.data?.trade_id);
+        const order = litepayReference(json.data?.order_id);
+        if (!trade || !order ||
+            (providerRef && json.data?.trade_id !== providerRef) || (orderNo && json.data?.order_id !== orderNo)) {
           return { ok: false, message: "网关撤销回执与本单不符" };
         }
         return { ok: true, providerRef: trade, message: "网关已受理撤销" };
       }
-      if (res.ok && json?.status_code === 400 &&
+      if (json?.status_code === 400 &&
           (json.message === "已支付订单不能关闭" || json.message === "已支付订单缺少唯一到账证据，需人工核对")) {
         return { ok: false, needsReview: true, message: json.message };
       }

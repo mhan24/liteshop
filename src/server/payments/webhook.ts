@@ -10,6 +10,7 @@ import { deliverPaidLines } from "../fulfillment";
 import { assertTransition } from "../order-state";
 import { notifyLatePayment, notifyPaidUndelivered } from "../notify";
 import { getAdapter } from "./index";
+import { litepayReference } from "./litepay";
 import { MOCK_TOKEN } from "./mock";
 import { lockOrderByNo } from "./attempt";
 import type { GatewayType, NotifyPayload } from "./types";
@@ -31,15 +32,16 @@ export async function handlePaymentWebhook(channel: GatewayType, rawBody: string
   let verifiedPaymentId: number | undefined;
   if (channel === "litepay") {
     // Unsigned references only select a candidate key. Limit them before the indexed lookup.
-    const { order_id, trade_id, signature } = parsed.value;
-    if (typeof order_id !== "string" || !order_id.trim() || order_id.length > 128 ||
-        typeof trade_id !== "string" || !trade_id.trim() || trade_id.length > 128 ||
+    const { signature } = parsed.value;
+    const orderNo = litepayReference(parsed.value.order_id);
+    const providerRef = litepayReference(parsed.value.trade_id);
+    if (!orderNo || !providerRef ||
         typeof signature !== "string" || !/^[a-f0-9]{32}$/i.test(signature.trim())) return rejected("回调字段无效");
     try {
       const [attempt] = await db.select({ id: payments.id, key: payments.callbackTokenEnc }).from(orders)
         .innerJoin(payments, eq(payments.orderId, orders.id))
-        .where(and(eq(orders.orderNo, order_id.trim()), eq(payments.channel, channel),
-          or(eq(payments.providerRef, trade_id.trim()), and(eq(payments.isCurrent, true), isNull(payments.providerRef)))))
+        .where(and(eq(orders.orderNo, orderNo), eq(payments.channel, channel),
+          or(eq(payments.providerRef, providerRef), and(eq(payments.isCurrent, true), isNull(payments.providerRef)))))
         .orderBy(isNull(payments.providerRef)).limit(1);
       token = revealSecret(attempt?.key);
       if (!attempt || !token) return rejected("无法验证该交易");

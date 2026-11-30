@@ -69,7 +69,6 @@ export type CancellationReceipt =
   | { ok: false; message: string; needsReview?: boolean };
 
 export interface PaymentAdapter {
-  readonly type: GatewayType;
   createPayment(gateway: GatewayRuntime, input: CreatePaymentInput): Promise<CreateOutcome>;
   verifyNotify(token: string, body: Record<string, unknown>): NotifyVerification;
   /** 网关确认交易已关闭才允许释放库存 */
