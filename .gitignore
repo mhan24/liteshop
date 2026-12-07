@@ -22,6 +22,8 @@ web/playwright-report/
 # 同机其他站点的 Caddy 配置属于部署环境，不入库
 /ops/sites.d/*
 !/ops/sites.d/.gitkeep
+/ops/routes.d/*
+!/ops/routes.d/.gitkeep
 
 # 杂项
 .DS_Store

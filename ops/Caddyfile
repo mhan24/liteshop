@@ -9,6 +9,10 @@
 		-Server
 	}
 
+	# 商城域名下需要转给其他服务的路径：在 ops/routes.d/ 下放 *.caddy 文件，
+	# 用 handle 块声明（handle 的优先级高于下面的 reverse_proxy）。
+	import /etc/caddy/routes.d/*.caddy
+
 	# 应用只在对端是内网地址时才信任 X-Forwarded-For 的最右一项；
 	# Caddy 会把真实的对端地址追加在最右。
 	reverse_proxy app:8080 {

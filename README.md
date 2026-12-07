@@ -37,7 +37,7 @@ docker compose run --rm -e ADMIN_USER=owner -e ADMIN_PASSWORD='<至少 12 位>' 
 
 **后台任务独立部署**（可选）：在 `.env` 里设 `WORKER_MODE=external`，然后 `docker compose --profile worker up -d`。
 
-**同机托管其他站点**：在 `ops/sites.d/` 下放 `*.caddy` 文件，无需改动 LiteShop 的 Caddyfile。
+**同机托管其他站点**：在 `ops/sites.d/` 下放 `*.caddy` 文件；商城域名下要转给其他服务的路径放在 `ops/routes.d/`。两者都无需改动 LiteShop 的 Caddyfile。
 
 ### 备份与恢复
 
