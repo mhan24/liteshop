@@ -92,6 +92,8 @@ services:
       - ./ops/Caddyfile:/etc/caddy/Caddyfile:ro
       # 同机托管的其他站点各放一个文件，LiteShop 的配置不需要为它们改动。
       - ./ops/sites.d:/etc/caddy/sites.d:ro
+      # 部署环境的 Caddy 全局选项，例如 CDN 的受信代理设置（见 ops/Caddyfile）。
+      - ./ops/global.d:/etc/caddy/global.d:ro
       # 商城域名下转给其他服务的路径（见 ops/Caddyfile）。
       - ./ops/routes.d:/etc/caddy/routes.d:ro
       - caddy_data:/data

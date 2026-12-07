@@ -39,6 +39,8 @@ docker compose run --rm -e ADMIN_USER=owner -e ADMIN_PASSWORD='<至少 12 位>' 
 
 **同机托管其他站点**：在 `ops/sites.d/` 下放 `*.caddy` 文件；商城域名下要转给其他服务的路径放在 `ops/routes.d/`。两者都无需改动 LiteShop 的 Caddyfile。
 
+**站点在 CDN（如 Cloudflare）之后**：必须在 `ops/global.d/` 下声明受信代理，否则应用看到的访客地址是 CDN 节点，按 IP 的限流会把不同访客算在一起。示例见 `ops/Caddyfile` 开头的注释。
+
 ### 备份与恢复
 
 ```sh

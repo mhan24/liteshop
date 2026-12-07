@@ -1,6 +1,16 @@
 # LiteShop 的反向代理。职责只有三件：TLS、HSTS、隐藏 Server 头。
 # CSP、X-Frame-Options 等安全响应头由应用统一设置，这里不要重复添加。
 
+{
+	# 部署环境的全局选项：在 ops/global.d/ 下放 *.caddy 文件。
+	# 站点在 CDN 之后时，在这里声明受信代理与携带真实访客地址的请求头，例如 Cloudflare：
+	#   servers {
+	#       trusted_proxies static <CDN 的地址段>
+	#       client_ip_headers CF-Connecting-IP
+	#   }
+	import /etc/caddy/global.d/*.caddy
+}
+
 {$SITE_ADDRESS} {
 	encode zstd gzip
 
@@ -13,9 +23,10 @@
 	# 用 handle 块声明（handle 的优先级高于下面的 reverse_proxy）。
 	import /etc/caddy/routes.d/*.caddy
 
-	# 应用只在对端是内网地址时才信任 X-Forwarded-For 的最右一项；
-	# Caddy 会把真实的对端地址追加在最右。
+	# 应用只在对端是内网地址时才信任 X-Forwarded-For 的最右一项，所以这里只传一个值：
+	# Caddy 认定的访客地址。没有配置受信代理时它就是直连对端；配置后是代理报告的真实访客。
 	reverse_proxy app:8080 {
+		header_up X-Forwarded-For {client_ip}
 		health_uri /api/health
 		health_interval 15s
 	}

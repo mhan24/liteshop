@@ -24,6 +24,8 @@ web/playwright-report/
 !/ops/sites.d/.gitkeep
 /ops/routes.d/*
 !/ops/routes.d/.gitkeep
+/ops/global.d/*
+!/ops/global.d/.gitkeep
 
 # 杂项
 .DS_Store
