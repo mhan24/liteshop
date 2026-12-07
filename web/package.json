@@ -30,7 +30,7 @@
     "jsdom": "^27.0.0",
     "openapi-typescript": "^7.13.0",
     "tailwindcss": "4.3.5",
-    "typescript": "~5.9.3",
+    "typescript": "~7.0.2",
     "vite": "^6.4.6",
     "vitest": "^3.2.4"
   }
