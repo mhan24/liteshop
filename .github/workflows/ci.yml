@@ -4,198 +4,120 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
 
-# 同一分支的新推送取消上一次未完成的运行
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-jobs:
-  verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+env:
+  TEST_DATABASE_URL: postgres://liteshop:liteshop@127.0.0.1:5432/postgres?sslmode=disable
 
-    # 集成测试需要真实 PostgreSQL（连接串与 vitest.config.mts 一致）
+jobs:
+  go:
+    name: Go（含 PostgreSQL 18 集成测试）
+    runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:18-alpine
         env:
-          POSTGRES_PASSWORD: liteshop-test
-          POSTGRES_DB: liteshop_test
-        ports:
-          - 54330:5432
+          POSTGRES_USER: liteshop
+          POSTGRES_PASSWORD: liteshop
+          POSTGRES_DB: liteshop
+        ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U postgres -d liteshop_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-
-    env:
-      NEXT_TELEMETRY_DISABLED: "1"
-      # next build 以 NODE_ENV=production 运行，env 校验会（正确地）拒绝 mock 驱动；
-      # 测试的 PAYMENT_DRIVER=mock 由 vitest.config.mts 注入。
-      PAYMENT_DRIVER: auto
-      AUTH_SECRET: ci-secret-not-used-in-production-0123456789
-
+          --health-cmd "pg_isready -U liteshop" --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
         with:
-          node-version: "24"
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then echo "需要 gofmt："; echo "$unformatted"; exit 1; fi
+      - run: go vet ./cmd/... ./internal/...
+      - name: 生成代码与契约是最新的
+        run: |
+          go tool sqlc generate
+          go run ./cmd/liteshop openapi > api/openapi.json
+          git diff --exit-code -- internal/db api/openapi.json
+      - run: go test -race ./cmd/... ./internal/...
+
+  web:
+    name: 前端（类型检查、单测、构建）
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
           cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: 接口类型与契约同步
+        run: |
+          npm run gen:api
+          git diff --exit-code -- packages/shared/src/api/schema.d.ts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Typecheck
-        run: npx tsc --noEmit -p tsconfig.json
-
-      - name: Lint
-        run: npm run lint
-
-      - name: Test
-        run: npm test
-
-      - name: PostgreSQL backup and restore drill
+  e2e:
+    name: 浏览器冒烟（Playwright）
+    runs-on: ubuntu-latest
+    needs: [go, web]
+    services:
+      postgres:
+        image: postgres:18-alpine
         env:
-          PG_CONTAINER: ${{ job.services.postgres.id }}
-        run: |
-          set -euo pipefail
-          directory=$(docker exec "$PG_CONTAINER" mktemp -d)
-          docker exec -i -e FORCE_DRILL=1 -e BACKUP_DIR="$directory" -e DB_HOST=127.0.0.1 \
-            -e DB_USER=postgres -e DB_NAME=liteshop_test -e PGPASSWORD=liteshop-test \
-            "$PG_CONTAINER" sh -s -- --once < ops/backup.sh
-          docker exec "$PG_CONTAINER" sh -ec '
-            cd "$1"
-            set -- *.dump
-            test "$#" -eq 1
-            test -s "$1"
-            pg_restore --file=/dev/null < "$1"
-            head -c "$(( $(wc -c < "$1") - 64 ))" "$1" > truncated
-            if pg_restore --file=/dev/null < truncated 2>/dev/null; then exit 1; fi
-            grep -q "\"result\":\"ok\"" status.json
-          ' sh "$directory"
-          remaining=$(docker exec "$PG_CONTAINER" psql -U postgres -d postgres -Atc \
-            "SELECT count(*) FROM pg_database WHERE datname LIKE 'liteshop_restore_%'")
-          test "$remaining" = 0
-          original=$(docker exec "$PG_CONTAINER" sh -ec 'cd "$1"; sha256sum *.dump' sh "$directory")
-          for sql in 'TRUNCATE drizzle.__drizzle_migrations' 'DROP TABLE drizzle.__drizzle_migrations' 'DROP TABLE order_owners' \
-            "UPDATE drizzle.__drizzle_migrations SET hash='changed' WHERE id=(SELECT max(id) FROM drizzle.__drizzle_migrations)" \
-            'DELETE FROM drizzle.__drizzle_migrations WHERE id=(SELECT max(id) FROM drizzle.__drizzle_migrations)' \
-            'ALTER TABLE order_owners RENAME TO original_owners; CREATE VIEW order_owners AS SELECT * FROM original_owners' \
-            'ALTER TABLE drizzle.__drizzle_migrations RENAME TO original_journal; CREATE VIEW drizzle.__drizzle_migrations AS SELECT * FROM drizzle.original_journal'; do
-            docker exec "$PG_CONTAINER" createdb -U postgres -T liteshop_test liteshop_backup_fixture
-            docker exec "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d liteshop_backup_fixture -c "$sql"
-            for drill in 0 1; do
-              if docker exec -i -e FORCE_DRILL="$drill" -e BACKUP_KEEP=1 -e BACKUP_DIR="$directory" -e DB_HOST=127.0.0.1 \
-                -e DB_USER=postgres -e DB_NAME=liteshop_backup_fixture -e PGPASSWORD=liteshop-test \
-                "$PG_CONTAINER" sh -s -- --once < ops/backup.sh; then exit 1; fi
-              test "$(docker exec "$PG_CONTAINER" sh -ec 'cd "$1"; sha256sum *.dump' sh "$directory")" = "$original"
-            done
-            docker exec "$PG_CONTAINER" dropdb -U postgres liteshop_backup_fixture
-          done
-
-      - name: Offsite backup retention
-        run: |
-          docker run --rm -i --entrypoint sh -v "$PWD/ops:/ops:ro" \
-            -e RCLONE_CONFIG_OFFSITE_TYPE=alias -e OFFSITE_KEEP_DAYS=1 rclone/rclone:1 -se <<'SH'
-          BACKUP_DIR=$(mktemp -d)
-          target=$(mktemp -d)
-          export BACKUP_DIR RCLONE_CONFIG_OFFSITE_REMOTE="$target"
-          cd "$BACKUP_DIR"
-          old=liteshop-20200101-120000.dump
-          previous=liteshop-20200102-120000.ABC123.dump
-          latest=liteshop-20200102-120000_123456.abc456.dump
-          echo previous > "$previous"
-          echo latest > "$latest"
-          echo local > liteshop-manual.dump
-          echo remote > "$target/liteshop-before-restore.dump"
-          echo old > "$target/$old"
-          touch -t 202001010000 "$target"/*
-          sh /ops/offsite.sh --once
-          cmp "$previous" "$target/$previous"
-          cmp "$latest" "$target/$latest"
-          test ! -e "$target/$old"
-          test ! -e "$target/liteshop-manual.dump"
-          test "$(cat "$target/liteshop-before-restore.dump")" = remote
-          SH
-
-      - name: Validate Compose configuration
-        run: |
-          cp .env.example .env
-          trap 'rm -f .env' EXIT
-          printf '\nNODE_ENV=development\nPORT=3999\nHOSTNAME=localhost\nBACKUP_KEEP=3\n' >> .env
-          DOMAIN=shop.example.test POSTGRES_PASSWORD='ci:/@test' docker compose config --format json |
-            jq -e 'all(.services[]; has("build") | not) and
-              all(.services.app, .services.worker; .image == "liteshop:latest" and .pull_policy == "never") and
-              .services.worker.stop_grace_period == "1m30s" and
-              .services.backup.environment.BACKUP_KEEP == "3" and
-              .services.worker.environment.NODE_ENV == "production" and
-              (.services.app.environment | .NODE_ENV == "production" and .PORT == "3000" and .HOSTNAME == "0.0.0.0")'
-
-      - name: Compile standalone application for tests
+          POSTGRES_USER: liteshop
+          POSTGRES_PASSWORD: liteshop
+          POSTGRES_DB: liteshop_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U liteshop" --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+        working-directory: web
+      - run: make build
+      - run: npm --prefix web run e2e
         env:
-          DATABASE_URL: postgres://build@127.0.0.1:1/build
-        run: npm run build
+          E2E_DATABASE_URL: postgres://liteshop:liteshop@127.0.0.1:5432/liteshop_e2e?sslmode=disable
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-traces
+          path: web/test-results
+          retention-days: 7
 
-      - name: Standalone worker
-        env:
-          DATABASE_URL: postgres://postgres:liteshop-test@127.0.0.1:54330/liteshop_test
-        run: |
-          directory=$(mktemp -d)
-          cp -R .next/standalone/. "$directory"
-          (cd "$directory" && NODE_ENV=production node worker.cjs --once)
-
-      - name: Production browser flows and admin routing
-        env:
-          HOSTNAME: 127.0.0.1
-          PORT: "39274"
-          ADMIN_PATH: /robots-txt-ops
-          PG_CONTAINER: ${{ job.services.postgres.id }}
-          DATABASE_URL: postgres://postgres:liteshop-test@127.0.0.1:54330/liteshop_browser
-          SITE_URL: http://127.0.0.1:39274
-          ADMIN_USER: browser-owner
-          ADMIN_PASSWORD: temporary-browser-test-password
-        run: |
-          docker exec "$PG_CONTAINER" createdb -U postgres liteshop_browser
-          npm run db:migrate
-          NODE_ENV=development npm run db:seed
-          npx playwright-core install --only-shell chromium
-          cp -R .next/static .next/standalone/.next/static
-          cp -R public .next/standalone/public
-          NODE_ENV=production node .next/standalone/server.js &
-          app_pid=$!
-          trap 'kill "$app_pid" 2>/dev/null || true' EXIT
-          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 "http://127.0.0.1:$PORT$ADMIN_PATH/login" -o /dev/null
-          node tests/standalone/admin-routing.mjs
-          node --import tsx tests/standalone/forms.mjs
-
-      # 部署脚本是上线路径的一部分：语法错误应在 CI 暴露
-      - name: Shell checks
-        run: |
-          set -euo pipefail
-          for f in scripts/build-image.sh scripts/deploy.sh; do bash -n "$f"; done
-          for f in scripts/switch-release.sh ops/*.sh; do sh -n "$f"; done
-          # 变量名后紧跟全角字符会被 bash 并入变量名（$SHA（ → 变量 "SHA（"）
-          if grep -nE '\$[A-Za-z_][A-Za-z0-9_]*[（），。：；、！？]' scripts/*.sh ops/*.sh; then
-            echo "::error::变量名后紧跟全角字符，请改用 \${VAR} 形式"
-            exit 1
-          fi
-          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
-          shellcheck --severity=error -e SC1090,SC1091 scripts/*.sh ops/*.sh
-
-      # Caddyfile 用官方镜像解析（域名来自环境变量，缺失或语法错误都会在这里失败）
-      - name: Caddyfile check
-        run: |
-          docker run --rm -e DOMAIN=shop.example.com -e PAY_DOMAIN=pay.example.com \
-            -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine \
-            caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile > "$RUNNER_TEMP/caddy.json"
-          jq -e 'def proxies($host; $upstream): any(.apps.http.servers[].routes[];
-            any(.match[]?.host[]?; . == $host) and any(.. | objects | .upstreams[]?; .dial == $upstream));
-            proxies("shop.example.com"; "app:3000") and proxies("pay.example.com"; "litepay:3000")
-            and proxies("efpay.9527.tr"; "172.18.0.1:8090")' "$RUNNER_TEMP/caddy.json"
+  image:
+    name: 多架构镜像构建
+    runs-on: ubuntu-latest
+    needs: [go, web]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: VERSION=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

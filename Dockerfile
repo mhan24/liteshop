@@ -1,36 +1,39 @@
-# 多阶段构建：deps → builder → runner（standalone，非 root 运行）
-FROM node:24-bookworm-slim AS deps
-WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci
+# syntax=docker/dockerfile:1
 
-FROM deps AS builder
-COPY . .
-# 构建只用占位值，对外地址与商城凭据在容器启动时提供。
-RUN AUTH_SECRET=build-placeholder-secret-0123456789abcdef \
-    DATABASE_URL=postgres://build@127.0.0.1:1/build npm run build
+# 三阶段构建。前两个阶段固定跑在构建机的原生架构上（$BUILDPLATFORM），
+# 多架构镜像靠 Go 交叉编译得到，不需要 QEMU 模拟整条工具链。
 
-FROM node:24-bookworm-slim AS runner
-WORKDIR /app
-ENV NODE_ENV=production
-ENV PORT=3000
-ENV HOSTNAME=0.0.0.0
-ENV TZ=Asia/Shanghai
+# ---- 1. 前端：两个 SPA 构建到 internal/web/dist ----
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+COPY web/packages/shared/package.json packages/shared/
+COPY web/shop/package.json shop/
+COPY web/admin/package.json admin/
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY web/ ./
+RUN npm run build
 
-COPY --from=builder --chown=node:node /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/drizzle ./drizzle
-COPY --from=builder /app/scripts/db/migrate.mjs ./scripts/db/migrate.mjs
-COPY --from=builder /app/scripts/check-health.mjs ./scripts/check-health.mjs
-COPY --from=builder /app/src/lib/bounded-body.ts ./src/lib/bounded-body.ts
-# standalone 的 node_modules 由依赖追踪生成（drizzle-orm 被 Turbopack 打包进 chunk，
-# 但启动迁移脚本 scripts/db/migrate.mjs 需要完整包，从 builder 补拷）
-COPY --from=builder /app/node_modules/drizzle-orm ./node_modules/drizzle-orm
+# ---- 2. Go：内嵌前端的静态二进制 ----
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY cmd/ cmd/
+COPY internal/ internal/
+COPY --from=web /src/internal/web/dist/ internal/web/dist/
+ARG TARGETOS TARGETARCH
+ARG VERSION=v1.0.0-dev
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -tags fullstack -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/liteshop ./cmd/liteshop
 
-USER node
-
-EXPOSE 3000
-
-# 启动前执行版本化迁移（幂等），随后运行应用
-CMD ["sh", "-c", "node scripts/db/migrate.mjs && exec node server.js"]
+# ---- 3. 运行：distroless，无 shell、非 root ----
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/liteshop /liteshop
+ENV LISTEN_ADDR=:8080
+EXPOSE 8080
+# 镜像里没有 curl，探针内置在二进制里。
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 CMD ["/liteshop", "healthcheck"]
+ENTRYPOINT ["/liteshop"]
+CMD ["serve"]

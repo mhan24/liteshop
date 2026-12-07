@@ -1,0 +1,6301 @@
+{
+  "components": {
+    "schemas": {
+      "AdjustManualStockRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "delta": {
+            "description": "正数增加，负数减少",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "delta"
+        ],
+        "type": "object"
+      },
+      "AdminAccountDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "operator"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "role",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "AdminOrderDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "buyerId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/CaseDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "claimed": {
+            "description": "是否已归属某个会员账号",
+            "type": "boolean"
+          },
+          "closeReason": {
+            "type": "string"
+          },
+          "closedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "completedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "paidAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "paymentUrl": {
+            "description": "收银台地址，仅待支付时有值",
+            "type": "string"
+          },
+          "payments": {
+            "items": {
+              "$ref": "#/components/schemas/PaymentDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "refunds": {
+            "items": {
+              "$ref": "#/components/schemas/RefundDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "reviewReason": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "awaiting_payment_init",
+              "awaiting_payment",
+              "cancelling",
+              "needs_review",
+              "paid",
+              "completed",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "totalCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "payments",
+          "orderNo",
+          "email",
+          "status",
+          "totalCents",
+          "createdAt",
+          "claimed",
+          "items",
+          "cases",
+          "refunds"
+        ],
+        "type": "object"
+      },
+      "AdminOrderSummaryDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "hasLatePayment": {
+            "description": "有未核销的迟到款",
+            "type": "boolean"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "paidAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reviewReason": {
+            "type": "string"
+          },
+          "shortStock": {
+            "description": "已支付但卡密不足，尚未发完",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "awaiting_payment_init",
+              "awaiting_payment",
+              "cancelling",
+              "needs_review",
+              "paid",
+              "completed",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "totalCents": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "orderNo",
+          "email",
+          "status",
+          "totalCents",
+          "hasLatePayment",
+          "shortStock",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "AdminProductDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "categoryId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "categoryName": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "imageUrl": {
+            "type": "string"
+          },
+          "minPriceCents": {
+            "description": "最低规格价；没有规格时为 0",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "skuCount": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "status",
+          "sortOrder",
+          "version",
+          "skuCount",
+          "minPriceCents"
+        ],
+        "type": "object"
+      },
+      "AdminSessionDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "csrfToken": {
+            "description": "写操作需在 X-CSRF-Token 头里带上它",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "operator"
+            ],
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "role",
+          "csrfToken"
+        ],
+        "type": "object"
+      },
+      "AdminSkuDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "fulfillment": {
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "inputFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "priceCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "productId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "stock": {
+            "description": "可售数量：自动规格为可用卡密数，人工规格为人工库存",
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "productId",
+          "code",
+          "name",
+          "priceCents",
+          "status",
+          "fulfillment",
+          "stock",
+          "inputFields",
+          "sortOrder",
+          "version"
+        ],
+        "type": "object"
+      },
+      "BatchesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CardBatchDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "BuyerOrderDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "awaiting_payment_init",
+              "awaiting_payment",
+              "cancelling",
+              "needs_review",
+              "paid",
+              "completed",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "totalCents": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "orderNo",
+          "status",
+          "totalCents",
+          "summary",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "BuyerOrdersOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BuyerOrderDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "BuyerSessionDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "csrfToken": {
+            "description": "已登录时，写操作需在 X-CSRF-Token 头里带上它",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "authenticated"
+        ],
+        "type": "object"
+      },
+      "CardBatchDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "imported": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "label": {
+            "type": "string"
+          },
+          "productName": {
+            "type": "string"
+          },
+          "reserved": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skuCode": {
+            "type": "string"
+          },
+          "skuId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "skuName": {
+            "type": "string"
+          },
+          "sold": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "skuId",
+          "skuCode",
+          "skuName",
+          "productName",
+          "label",
+          "imported",
+          "available",
+          "reserved",
+          "sold",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "CardDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "batchId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "batchLabel": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "skuCode": {
+            "type": "string"
+          },
+          "skuId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "skuName": {
+            "type": "string"
+          },
+          "soldAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "reserved",
+              "sold"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "skuId",
+          "skuCode",
+          "skuName",
+          "batchId",
+          "batchLabel",
+          "content",
+          "status",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "CardStockDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "productId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "productName": {
+            "type": "string"
+          },
+          "productStatus": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "reserved": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skuCode": {
+            "type": "string"
+          },
+          "skuId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "skuName": {
+            "type": "string"
+          },
+          "skuStatus": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "sold": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "skuId",
+          "skuCode",
+          "skuName",
+          "skuStatus",
+          "productId",
+          "productName",
+          "productStatus",
+          "available",
+          "reserved",
+          "sold"
+        ],
+        "type": "object"
+      },
+      "CardsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CardDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "CaseDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "closedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/CaseEventDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "itemId": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "itemId",
+          "reason",
+          "status",
+          "version",
+          "createdAt",
+          "events"
+        ],
+        "type": "object"
+      },
+      "CaseEventDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "reply",
+              "supplement",
+              "close"
+            ],
+            "type": "string"
+          },
+          "actorName": {
+            "description": "处理人（仅后台可见）",
+            "type": "string"
+          },
+          "content": {
+            "description": "补发内容（仅 supplement）",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "message",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "CasesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkbenchCaseDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "CategoriesOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "CategoryBody": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "slug",
+          "name"
+        ],
+        "type": "object"
+      },
+      "CategoryDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "sortOrder",
+          "version"
+        ],
+        "type": "object"
+      },
+      "ChangeAdminCredentialsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "currentPassword": {
+            "type": "string"
+          },
+          "password": {
+            "description": "新密码，12–128 位",
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "currentPassword",
+          "username",
+          "password"
+        ],
+        "type": "object"
+      },
+      "CheckoutItemDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "inputValues": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "quantity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skuId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "unitPriceCents": {
+            "description": "买家看到的单价；与当前价格不一致时返回 PRICE_CHANGED",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "skuId",
+          "quantity",
+          "unitPriceCents"
+        ],
+        "type": "object"
+      },
+      "CheckoutRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "humanToken": {
+            "description": "Turnstile 令牌",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CheckoutItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "email",
+          "items"
+        ],
+        "type": "object"
+      },
+      "CheckoutResultDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "paymentUrl": {
+            "type": "string"
+          },
+          "queryPassword": {
+            "description": "游客查单密码，只在下单后 24 小时内回显",
+            "type": "string"
+          },
+          "replayed": {
+            "description": "true 表示这是同一幂等键的重放",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "awaiting_payment_init",
+              "awaiting_payment",
+              "cancelling",
+              "needs_review",
+              "paid",
+              "completed",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "totalCents": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "orderNo",
+          "queryPassword",
+          "status",
+          "totalCents",
+          "replayed"
+        ],
+        "type": "object"
+      },
+      "CloseCaseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "resolution": {
+            "description": "处理结论",
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "resolution"
+        ],
+        "type": "object"
+      },
+      "CreateOperatorRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "type": "object"
+      },
+      "CreateOperatorResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/AdminAccountDTO"
+          },
+          "password": {
+            "description": "初始密码，只显示这一次",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "password"
+        ],
+        "type": "object"
+      },
+      "CreateSkuRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "fulfillment": {
+            "description": "交付方式，创建后不可更改",
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "inputFields": {
+            "description": "人工交付规格要求买家填写的资料字段",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "manualStock": {
+            "description": "人工交付规格的初始库存",
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "priceCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "fulfillment",
+          "code",
+          "name",
+          "priceCents",
+          "status"
+        ],
+        "type": "object"
+      },
+      "CredentialsBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "邮箱验证码",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "code",
+          "password"
+        ],
+        "type": "object"
+      },
+      "DashboardDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "latePayments": {
+            "description": "未核销的迟到款",
+            "format": "int64",
+            "type": "integer"
+          },
+          "lowStock": {
+            "items": {
+              "$ref": "#/components/schemas/LowStockDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "manualPending": {
+            "description": "待人工交付的订单行",
+            "format": "int64",
+            "type": "integer"
+          },
+          "needsReview": {
+            "description": "待核实订单",
+            "format": "int64",
+            "type": "integer"
+          },
+          "openCases": {
+            "description": "未结售后工单",
+            "format": "int64",
+            "type": "integer"
+          },
+          "paidAmountCents": {
+            "description": "最近 24 小时成交金额",
+            "format": "int64",
+            "type": "integer"
+          },
+          "paidOrders": {
+            "description": "最近 24 小时成交单数",
+            "format": "int64",
+            "type": "integer"
+          },
+          "recentOrders": {
+            "items": {
+              "$ref": "#/components/schemas/AdminOrderSummaryDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "shortStock": {
+            "description": "已支付但缺货的订单",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "paidOrders",
+          "paidAmountCents",
+          "manualPending",
+          "openCases",
+          "needsReview",
+          "latePayments",
+          "shortStock",
+          "recentOrders",
+          "lowStock"
+        ],
+        "type": "object"
+      },
+      "DeleteCardsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "maxItems": 500,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "type": "object"
+      },
+      "DeleteCardsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "description": "实际删除数量；锁定与已售的卡密会被跳过",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "type": "object"
+      },
+      "FulfillItemRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "交付内容，会发到买家邮箱",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "type": "object"
+      },
+      "GuestCredentials": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "description": "查单密码",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ImportCardsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cards": {
+            "description": "每行一张卡密",
+            "type": "string"
+          },
+          "label": {
+            "description": "批次名称",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "cards"
+        ],
+        "type": "object"
+      },
+      "ImportCardsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "alreadyExists": {
+            "description": "库中已有而跳过的行数",
+            "format": "int64",
+            "type": "integer"
+          },
+          "batchId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "duplicatesInInput": {
+            "description": "输入内部重复而跳过的行数",
+            "format": "int64",
+            "type": "integer"
+          },
+          "imported": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "batchId",
+          "imported",
+          "duplicatesInInput",
+          "alreadyExists"
+        ],
+        "type": "object"
+      },
+      "ListStoreCategoriesResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StoreCategoryDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "LitePaySettingsDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "apiBase": {
+            "description": "网关根地址（不带路径）",
+            "type": "string"
+          },
+          "currencies": {
+            "description": "收银台可选币种，逗号分隔；空表示网关默认",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "reselect": {
+            "description": "是否允许买家在收银台重选币种",
+            "type": "boolean"
+          },
+          "timeoutSeconds": {
+            "description": "支付有效期（秒）",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "apiBase",
+          "timeoutSeconds",
+          "reselect"
+        ],
+        "type": "object"
+      },
+      "LoginAdminRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ],
+        "type": "object"
+      },
+      "LoginBuyerRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "LowStockDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "fulfillment": {
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "productName": {
+            "type": "string"
+          },
+          "skuCode": {
+            "type": "string"
+          },
+          "skuId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "skuName": {
+            "type": "string"
+          },
+          "stock": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "skuId",
+          "skuCode",
+          "skuName",
+          "productName",
+          "fulfillment",
+          "stock"
+        ],
+        "type": "object"
+      },
+      "ManualQueueItemDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "inputValues": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "itemId": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lineTotalCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "paidAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "productName": {
+            "type": "string"
+          },
+          "quantity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skuName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "itemId",
+          "orderNo",
+          "email",
+          "productName",
+          "skuName",
+          "quantity",
+          "lineTotalCents",
+          "inputValues"
+        ],
+        "type": "object"
+      },
+      "OkBody": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "type": "object"
+      },
+      "OpenCaseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "description": "查单密码",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "OperatorsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "OrderDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/CaseDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "claimed": {
+            "description": "是否已归属某个会员账号",
+            "type": "boolean"
+          },
+          "closeReason": {
+            "type": "string"
+          },
+          "closedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "completedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OrderItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "paidAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "paymentUrl": {
+            "description": "收银台地址，仅待支付时有值",
+            "type": "string"
+          },
+          "refunds": {
+            "items": {
+              "$ref": "#/components/schemas/RefundDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "awaiting_payment_init",
+              "awaiting_payment",
+              "cancelling",
+              "needs_review",
+              "paid",
+              "completed",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "totalCents": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "orderNo",
+          "email",
+          "status",
+          "totalCents",
+          "createdAt",
+          "claimed",
+          "items",
+          "cases",
+          "refunds"
+        ],
+        "type": "object"
+      },
+      "OrderItemDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "交付内容",
+            "type": "string"
+          },
+          "delivered": {
+            "type": "boolean"
+          },
+          "deliveredAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "fulfillment": {
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "inputValues": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "lineTotalCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "productName": {
+            "type": "string"
+          },
+          "quantity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "skuCode": {
+            "type": "string"
+          },
+          "skuName": {
+            "type": "string"
+          },
+          "unitPriceCents": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "productName",
+          "skuName",
+          "skuCode",
+          "fulfillment",
+          "inputValues",
+          "unitPriceCents",
+          "quantity",
+          "lineTotalCents",
+          "delivered"
+        ],
+        "type": "object"
+      },
+      "OrderStatusDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "paymentUrl": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "awaiting_payment_init",
+              "awaiting_payment",
+              "cancelling",
+              "needs_review",
+              "paid",
+              "completed",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "totalCents": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "orderNo",
+          "status",
+          "totalCents",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "OrdersOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminOrderSummaryDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "PaymentDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "amountCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "channel": {
+            "enum": [
+              "litepay",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "confirmedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "isCurrent": {
+            "type": "boolean"
+          },
+          "providerRef": {
+            "description": "网关交易号",
+            "type": "string"
+          },
+          "reviewNote": {
+            "type": "string"
+          },
+          "reviewedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reviewedBy": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "confirmed",
+              "expired",
+              "failed",
+              "late"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "channel",
+          "status",
+          "isCurrent",
+          "amountCents",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "Problem": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "examples": [
+              "OUT_OF_STOCK"
+            ],
+            "type": "string"
+          },
+          "fields": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "message": {
+            "type": "string"
+          },
+          "meta": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "retryAfterSeconds": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ProductBody": {
+        "additionalProperties": false,
+        "properties": {
+          "categoryId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "imageUrl": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
+      "ProductDetailBody": {
+        "additionalProperties": false,
+        "properties": {
+          "product": {
+            "$ref": "#/components/schemas/AdminProductDTO"
+          },
+          "skus": {
+            "items": {
+              "$ref": "#/components/schemas/AdminSkuDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "product",
+          "skus"
+        ],
+        "type": "object"
+      },
+      "ProductsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminProductDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "QueueOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ManualQueueItemDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "type": "object"
+      },
+      "QuoteCartRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "skuIds": {
+            "items": {
+              "format": "int32",
+              "type": "integer"
+            },
+            "maxItems": 50,
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "skuIds"
+        ],
+        "type": "object"
+      },
+      "QuoteOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "description": "仍可购买的规格；已下架的不在其中",
+            "items": {
+              "$ref": "#/components/schemas/QuoteSkuDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "QuoteSkuDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "fulfillment": {
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "inputFields": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "priceCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "productName": {
+            "type": "string"
+          },
+          "productSlug": {
+            "type": "string"
+          },
+          "skuName": {
+            "type": "string"
+          },
+          "stock": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "skuName",
+          "productName",
+          "productSlug",
+          "priceCents",
+          "fulfillment",
+          "inputFields",
+          "stock"
+        ],
+        "type": "object"
+      },
+      "RecordRefundRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "amountCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "caseId": {
+            "description": "关联的售后工单",
+            "format": "int64",
+            "type": "integer"
+          },
+          "externalRef": {
+            "description": "站外退款凭证号，全局唯一",
+            "type": "string"
+          },
+          "itemId": {
+            "description": "针对某个订单行的退款",
+            "format": "int64",
+            "type": "integer"
+          },
+          "paymentId": {
+            "description": "退回某笔迟到款",
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "amountCents",
+          "externalRef",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "RefundDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "amountCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "caseId": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "externalRef": {
+            "description": "退款凭证号（仅后台可见）",
+            "type": "string"
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "itemId": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "paymentId": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recordedBy": {
+            "description": "登记人（仅后台可见）",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "amountCents",
+          "reason",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "ReplyCaseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "message"
+        ],
+        "type": "object"
+      },
+      "RequestBuyerCodeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "humanToken": {
+            "type": "string"
+          },
+          "purpose": {
+            "enum": [
+              "register",
+              "reset"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "email"
+        ],
+        "type": "object"
+      },
+      "ResendDeliveryEmailsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "queued": {
+            "description": "已排队的邮件数",
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "type": "object"
+      },
+      "ResolveReviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "description": "paid：已核实收款并发货；close：已核实未收款，关单释放库存",
+            "enum": [
+              "paid",
+              "close"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "description": "核实说明",
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "decision",
+          "note"
+        ],
+        "type": "object"
+      },
+      "ReviewLatePaymentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "note": {
+            "description": "处理说明，如「已原路退回」",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "type": "object"
+      },
+      "SMTPSettingsDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "from": {
+            "description": "发件人，可带显示名",
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "implicitTls": {
+            "description": "连接即 TLS（通常是 465 端口）；否则使用 STARTTLS",
+            "type": "boolean"
+          },
+          "port": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "host",
+          "port",
+          "implicitTls",
+          "from"
+        ],
+        "type": "object"
+      },
+      "SaveLitePaySettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "apiBase": {
+            "description": "网关根地址（不带路径）",
+            "type": "string"
+          },
+          "currencies": {
+            "description": "收银台可选币种，逗号分隔；空表示网关默认",
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "reselect": {
+            "description": "是否允许买家在收银台重选币种",
+            "type": "boolean"
+          },
+          "timeoutSeconds": {
+            "description": "支付有效期（秒）",
+            "format": "int64",
+            "type": "integer"
+          },
+          "token": {
+            "$ref": "#/components/schemas/SecretDTO",
+            "description": "接口令牌；修改网关地址时必须重新填写"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "enabled",
+          "apiBase",
+          "timeoutSeconds",
+          "reselect"
+        ],
+        "type": "object"
+      },
+      "SaveSMTPSettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "from": {
+            "description": "发件人，可带显示名",
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "implicitTls": {
+            "description": "连接即 TLS（通常是 465 端口）；否则使用 STARTTLS",
+            "type": "boolean"
+          },
+          "password": {
+            "$ref": "#/components/schemas/SecretDTO"
+          },
+          "port": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "username": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "enabled",
+          "host",
+          "port",
+          "implicitTls",
+          "from"
+        ],
+        "type": "object"
+      },
+      "SaveSiteSettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "announcement": {
+            "type": "string"
+          },
+          "lowStockThreshold": {
+            "description": "库存降到该值及以下时告警；0 表示不告警",
+            "format": "int64",
+            "type": "integer"
+          },
+          "siteName": {
+            "type": "string"
+          },
+          "supportUrl": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "siteName",
+          "lowStockThreshold"
+        ],
+        "type": "object"
+      },
+      "SaveTelegramSettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "botToken": {
+            "$ref": "#/components/schemas/SecretDTO"
+          },
+          "chatId": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "enabled",
+          "chatId"
+        ],
+        "type": "object"
+      },
+      "SaveTurnstileSettingsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "failOpen": {
+            "description": "Turnstile 服务不可达时是否放行",
+            "type": "boolean"
+          },
+          "secret": {
+            "$ref": "#/components/schemas/SecretDTO"
+          },
+          "siteKey": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "enabled",
+          "siteKey",
+          "failOpen"
+        ],
+        "type": "object"
+      },
+      "SecretDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "clear": {
+            "description": "为 true 时清除已保存的值",
+            "type": "boolean"
+          },
+          "value": {
+            "description": "新值；不传表示保持不变",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "SendTestEmailRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "to"
+        ],
+        "type": "object"
+      },
+      "SettingsDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "litepay": {
+            "$ref": "#/components/schemas/LitePaySettingsDTO"
+          },
+          "litepayHasToken": {
+            "type": "boolean"
+          },
+          "litepayVersion": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "notifyUrl": {
+            "description": "需要在网关侧放行的回调地址",
+            "type": "string"
+          },
+          "paymentDriver": {
+            "description": "由环境变量 PAYMENT_DRIVER 决定，只读",
+            "enum": [
+              "litepay",
+              "mock"
+            ],
+            "type": "string"
+          },
+          "site": {
+            "$ref": "#/components/schemas/SiteSettingsDTO"
+          },
+          "siteUrl": {
+            "description": "由环境变量 SITE_URL 决定，只读",
+            "type": "string"
+          },
+          "siteVersion": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "smtp": {
+            "$ref": "#/components/schemas/SMTPSettingsDTO"
+          },
+          "smtpHasPassword": {
+            "type": "boolean"
+          },
+          "smtpVersion": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "telegram": {
+            "$ref": "#/components/schemas/TelegramSettingsDTO"
+          },
+          "telegramHasToken": {
+            "type": "boolean"
+          },
+          "telegramVersion": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "turnstile": {
+            "$ref": "#/components/schemas/TurnstileSettingsDTO"
+          },
+          "turnstileHasSecret": {
+            "type": "boolean"
+          },
+          "turnstileVersion": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "site",
+          "siteVersion",
+          "litepay",
+          "litepayVersion",
+          "litepayHasToken",
+          "smtp",
+          "smtpVersion",
+          "smtpHasPassword",
+          "turnstile",
+          "turnstileVersion",
+          "turnstileHasSecret",
+          "telegram",
+          "telegramVersion",
+          "telegramHasToken",
+          "paymentDriver",
+          "siteUrl",
+          "notifyUrl"
+        ],
+        "type": "object"
+      },
+      "SiteDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "announcement": {
+            "type": "string"
+          },
+          "emailReady": {
+            "description": "邮件是否可用（注册、找回密码依赖它）",
+            "type": "boolean"
+          },
+          "mockPayment": {
+            "description": "是否处于模拟收款模式（仅开发环境）",
+            "type": "boolean"
+          },
+          "paymentReady": {
+            "description": "收款通道是否可用",
+            "type": "boolean"
+          },
+          "siteName": {
+            "type": "string"
+          },
+          "supportUrl": {
+            "type": "string"
+          },
+          "turnstileSiteKey": {
+            "description": "非空表示下单与验证码接口需要人机验证令牌",
+            "type": "string"
+          }
+        },
+        "required": [
+          "siteName",
+          "paymentReady",
+          "emailReady",
+          "mockPayment"
+        ],
+        "type": "object"
+      },
+      "SiteSettingsDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "announcement": {
+            "type": "string"
+          },
+          "lowStockThreshold": {
+            "description": "库存降到该值及以下时告警；0 表示不告警",
+            "format": "int64",
+            "type": "integer"
+          },
+          "siteName": {
+            "type": "string"
+          },
+          "supportUrl": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "siteName",
+          "lowStockThreshold"
+        ],
+        "type": "object"
+      },
+      "StockOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CardStockDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "StoreCategoryDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "name"
+        ],
+        "type": "object"
+      },
+      "StoreProductDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "categoryName": {
+            "type": "string"
+          },
+          "categorySlug": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "imageUrl": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "skus": {
+            "items": {
+              "$ref": "#/components/schemas/StoreSkuDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "skus"
+        ],
+        "type": "object"
+      },
+      "StoreProductsOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/StoreProductDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "StoreSkuDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "fulfillment": {
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "inputFields": {
+            "description": "下单时需要买家填写的资料字段",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "priceCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "stock": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "name",
+          "priceCents",
+          "fulfillment",
+          "inputFields",
+          "stock"
+        ],
+        "type": "object"
+      },
+      "SupplementCaseRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "补发内容（如替换的卡密），加密保存",
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "message",
+          "content"
+        ],
+        "type": "object"
+      },
+      "TelegramSettingsDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "chatId": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "chatId"
+        ],
+        "type": "object"
+      },
+      "TurnstileSettingsDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "failOpen": {
+            "description": "Turnstile 服务不可达时是否放行",
+            "type": "boolean"
+          },
+          "siteKey": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "siteKey",
+          "failOpen"
+        ],
+        "type": "object"
+      },
+      "UpdateCategoryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "slug",
+          "name"
+        ],
+        "type": "object"
+      },
+      "UpdateProductRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "categoryId": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "description": {
+            "type": "string"
+          },
+          "imageUrl": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "slug",
+          "name",
+          "status"
+        ],
+        "type": "object"
+      },
+      "UpdateSkuRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "inputFields": {
+            "description": "人工交付规格要求买家填写的资料字段",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "priceCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sortOrder": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "code",
+          "name",
+          "priceCents",
+          "status"
+        ],
+        "type": "object"
+      },
+      "VersionOutputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "WorkbenchCaseDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "closedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "delivered": {
+            "description": "订单行是否已交付（补发的前提）",
+            "type": "boolean"
+          },
+          "email": {
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/CaseEventDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "itemId": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "lineTotalCents": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "orderStatus": {
+            "enum": [
+              "awaiting_payment_init",
+              "awaiting_payment",
+              "cancelling",
+              "needs_review",
+              "paid",
+              "completed",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "productName": {
+            "type": "string"
+          },
+          "quantity": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "refunds": {
+            "items": {
+              "$ref": "#/components/schemas/RefundDTO"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "resolution": {
+            "type": "string"
+          },
+          "skuName": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "closed"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "orderNo",
+          "email",
+          "orderStatus",
+          "productName",
+          "skuName",
+          "quantity",
+          "lineTotalCents",
+          "delivered",
+          "refunds",
+          "id",
+          "itemId",
+          "reason",
+          "status",
+          "version",
+          "createdAt",
+          "events"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "description": "LiteShop 商城与后台接口。金额字段一律是整数「分」（USD）。",
+    "title": "LiteShop API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/admin/cards": {
+      "get": {
+        "operationId": "listCards",
+        "parameters": [
+          {
+            "description": "页码，从 1 开始",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "description": "页码，从 1 开始",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数，缺省由接口决定",
+            "explode": false,
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "description": "每页条数，缺省由接口决定",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "skuId",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "batchId",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "available",
+                "reserved",
+                "sold"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CardsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "卡密列表",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/cards/batches": {
+      "get": {
+        "operationId": "listCardBatches",
+        "parameters": [
+          {
+            "description": "页码，从 1 开始",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "description": "页码，从 1 开始",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数，缺省由接口决定",
+            "explode": false,
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "description": "每页条数，缺省由接口决定",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "按规格筛选；0 表示不限",
+            "explode": false,
+            "in": "query",
+            "name": "skuId",
+            "schema": {
+              "description": "按规格筛选；0 表示不限",
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "导入批次",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/cards/delete": {
+      "post": {
+        "operationId": "deleteCards",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteCardsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteCardsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "批量删除可售卡密",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/cards/stock": {
+      "get": {
+        "operationId": "listCardStock",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "卡密库存概览",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/cases": {
+      "get": {
+        "operationId": "listCases",
+        "parameters": [
+          {
+            "description": "页码，从 1 开始",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "description": "页码，从 1 开始",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数，缺省由接口决定",
+            "explode": false,
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "description": "每页条数，缺省由接口决定",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "default": "open",
+              "enum": [
+                "open",
+                "closed"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CasesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "售后工单列表",
+        "tags": [
+          "admin-support"
+        ]
+      }
+    },
+    "/api/admin/cases/{id}": {
+      "get": {
+        "operationId": "getCase",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchCaseDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "售后工单详情",
+        "tags": [
+          "admin-support"
+        ]
+      }
+    },
+    "/api/admin/cases/{id}/close": {
+      "post": {
+        "operationId": "closeCase",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseCaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "结案",
+        "tags": [
+          "admin-support"
+        ]
+      }
+    },
+    "/api/admin/cases/{id}/reply": {
+      "post": {
+        "operationId": "replyCase",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplyCaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "回复买家",
+        "tags": [
+          "admin-support"
+        ]
+      }
+    },
+    "/api/admin/cases/{id}/supplement": {
+      "post": {
+        "operationId": "supplementCase",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SupplementCaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "补发并结案",
+        "tags": [
+          "admin-support"
+        ]
+      }
+    },
+    "/api/admin/categories": {
+      "get": {
+        "operationId": "listCategories",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoriesOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "分类列表",
+        "tags": [
+          "admin-catalog"
+        ]
+      },
+      "post": {
+        "operationId": "createCategory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新建分类",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/categories/{id}": {
+      "delete": {
+        "operationId": "deleteCategory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "读取时拿到的版本号",
+            "explode": false,
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "description": "读取时拿到的版本号",
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除分类（其下商品变为未分类）",
+        "tags": [
+          "admin-catalog"
+        ]
+      },
+      "put": {
+        "operationId": "updateCategory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCategoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "修改分类",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/credentials": {
+      "put": {
+        "operationId": "changeAdminCredentials",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeAdminCredentialsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSessionDTO"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "修改自己的账号与密码",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/dashboard": {
+      "get": {
+        "operationId": "getDashboard",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "概览",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/login": {
+      "post": {
+        "operationId": "loginAdmin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginAdminRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSessionDTO"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "运营登录",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/logout": {
+      "post": {
+        "operationId": "logoutAdmin",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "退出登录",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/manual-queue": {
+      "get": {
+        "operationId": "listManualQueue",
+        "parameters": [
+          {
+            "description": "页码，从 1 开始",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "description": "页码，从 1 开始",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数，缺省由接口决定",
+            "explode": false,
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "description": "每页条数，缺省由接口决定",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "待人工交付队列",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/operators": {
+      "get": {
+        "operationId": "listOperators",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "运营账号列表（店主）",
+        "tags": [
+          "admin"
+        ]
+      },
+      "post": {
+        "operationId": "createOperator",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOperatorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateOperatorResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新建操作员（店主）",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/operators/{id}": {
+      "delete": {
+        "operationId": "revokeOperator",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "撤销操作员（店主）",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/orders": {
+      "get": {
+        "operationId": "listOrders",
+        "parameters": [
+          {
+            "description": "页码，从 1 开始",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "description": "页码，从 1 开始",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数，缺省由接口决定",
+            "explode": false,
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "description": "每页条数，缺省由接口决定",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "awaiting_payment_init",
+                "awaiting_payment",
+                "cancelling",
+                "needs_review",
+                "paid",
+                "completed",
+                "closed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "订单号 / 邮箱 / 网关交易号",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "订单号 / 邮箱 / 网关交易号",
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "description": "只看需要人工核实的订单",
+            "explode": false,
+            "in": "query",
+            "name": "review",
+            "schema": {
+              "description": "只看需要人工核实的订单",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "只看已支付但缺货的订单",
+            "explode": false,
+            "in": "query",
+            "name": "shortStock",
+            "schema": {
+              "description": "只看已支付但缺货的订单",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrdersOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "订单列表",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/orders/{orderNo}": {
+      "get": {
+        "operationId": "getOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrderDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "订单详情",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/orders/{orderNo}/cancel": {
+      "post": {
+        "operationId": "adminCancelOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "取消待支付订单",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/orders/{orderNo}/items/{itemId}/fulfill": {
+      "post": {
+        "operationId": "fulfillItem",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "itemId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FulfillItemRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "人工交付订单行",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/orders/{orderNo}/refunds": {
+      "post": {
+        "operationId": "recordRefund",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordRefundRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "登记退款（店主）",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/orders/{orderNo}/resend-email": {
+      "post": {
+        "operationId": "resendDeliveryEmails",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResendDeliveryEmailsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "重发交付邮件",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/orders/{orderNo}/retry-delivery": {
+      "post": {
+        "operationId": "retryDelivery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "补货后重试自动交付",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/orders/{orderNo}/review": {
+      "post": {
+        "operationId": "resolveReview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "处理待核实订单",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/payments/{id}/review": {
+      "post": {
+        "operationId": "reviewLatePayment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewLatePaymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "核销迟到款",
+        "tags": [
+          "admin-orders"
+        ]
+      }
+    },
+    "/api/admin/products": {
+      "get": {
+        "operationId": "listProducts",
+        "parameters": [
+          {
+            "description": "页码，从 1 开始",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "description": "页码，从 1 开始",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数，缺省由接口决定",
+            "explode": false,
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "description": "每页条数，缺省由接口决定",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "按分类筛选；0 表示不限",
+            "explode": false,
+            "in": "query",
+            "name": "categoryId",
+            "schema": {
+              "description": "按分类筛选；0 表示不限",
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "enum": [
+                "on",
+                "off"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "商品列表",
+        "tags": [
+          "admin-catalog"
+        ]
+      },
+      "post": {
+        "operationId": "createProduct",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProductDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新建商品",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/products/{id}": {
+      "delete": {
+        "operationId": "deleteProduct",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "读取时拿到的版本号",
+            "explode": false,
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "description": "读取时拿到的版本号",
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除商品及其规格与未售卡密",
+        "tags": [
+          "admin-catalog"
+        ]
+      },
+      "get": {
+        "operationId": "getProduct",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductDetailBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "商品详情（含规格）",
+        "tags": [
+          "admin-catalog"
+        ]
+      },
+      "put": {
+        "operationId": "updateProduct",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProductRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminProductDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "修改商品",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/products/{id}/skus": {
+      "post": {
+        "operationId": "createSku",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSkuRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSkuDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "新建规格",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/session": {
+      "get": {
+        "operationId": "getAdminSession",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSessionDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "当前运营会话",
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/admin/settings": {
+      "get": {
+        "operationId": "getSettings",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "读取全部设置（店主）",
+        "tags": [
+          "admin-settings"
+        ]
+      }
+    },
+    "/api/admin/settings/litepay": {
+      "put": {
+        "operationId": "saveLitePaySettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveLitePaySettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "保存 LitePay 收款设置",
+        "tags": [
+          "admin-settings"
+        ]
+      }
+    },
+    "/api/admin/settings/site": {
+      "put": {
+        "operationId": "saveSiteSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveSiteSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "保存站点设置",
+        "tags": [
+          "admin-settings"
+        ]
+      }
+    },
+    "/api/admin/settings/smtp": {
+      "put": {
+        "operationId": "saveSMTPSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveSMTPSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "保存邮件设置",
+        "tags": [
+          "admin-settings"
+        ]
+      }
+    },
+    "/api/admin/settings/smtp/test": {
+      "post": {
+        "operationId": "sendTestEmail",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendTestEmailRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "发送测试邮件",
+        "tags": [
+          "admin-settings"
+        ]
+      }
+    },
+    "/api/admin/settings/telegram": {
+      "put": {
+        "operationId": "saveTelegramSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveTelegramSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "保存 Telegram 告警设置",
+        "tags": [
+          "admin-settings"
+        ]
+      }
+    },
+    "/api/admin/settings/telegram/test": {
+      "post": {
+        "operationId": "sendTestTelegram",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "发送测试告警",
+        "tags": [
+          "admin-settings"
+        ]
+      }
+    },
+    "/api/admin/settings/turnstile": {
+      "put": {
+        "operationId": "saveTurnstileSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveTurnstileSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "保存人机验证设置",
+        "tags": [
+          "admin-settings"
+        ]
+      }
+    },
+    "/api/admin/skus/{id}": {
+      "delete": {
+        "operationId": "deleteSku",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "读取时拿到的版本号",
+            "explode": false,
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "description": "读取时拿到的版本号",
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "删除规格及其未售卡密",
+        "tags": [
+          "admin-catalog"
+        ]
+      },
+      "put": {
+        "operationId": "updateSku",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateSkuRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSkuDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "修改规格",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/skus/{id}/cards": {
+      "post": {
+        "operationId": "importCards",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportCardsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportCardsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "导入卡密",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/admin/skus/{id}/stock": {
+      "post": {
+        "operationId": "adjustManualStock",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdjustManualStockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSkuDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "增减人工库存",
+        "tags": [
+          "admin-catalog"
+        ]
+      }
+    },
+    "/api/shop/account/orders": {
+      "get": {
+        "operationId": "listBuyerOrders",
+        "parameters": [
+          {
+            "description": "页码，从 1 开始",
+            "explode": false,
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "default": 1,
+              "description": "页码，从 1 开始",
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "每页条数，缺省由接口决定",
+            "explode": false,
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "description": "每页条数，缺省由接口决定",
+              "format": "int64",
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerOrdersOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "我的订单",
+        "tags": [
+          "shop-account"
+        ]
+      }
+    },
+    "/api/shop/auth/code": {
+      "post": {
+        "operationId": "requestBuyerCode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestBuyerCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "发送邮箱验证码",
+        "tags": [
+          "shop-account"
+        ]
+      }
+    },
+    "/api/shop/auth/login": {
+      "post": {
+        "operationId": "loginBuyer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginBuyerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerSessionDTO"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "登录",
+        "tags": [
+          "shop-account"
+        ]
+      }
+    },
+    "/api/shop/auth/logout": {
+      "post": {
+        "operationId": "logoutBuyer",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerSessionDTO"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "退出登录",
+        "tags": [
+          "shop-account"
+        ]
+      }
+    },
+    "/api/shop/auth/register": {
+      "post": {
+        "operationId": "registerBuyer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerSessionDTO"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "注册",
+        "tags": [
+          "shop-account"
+        ]
+      }
+    },
+    "/api/shop/auth/reset": {
+      "post": {
+        "operationId": "resetBuyerPassword",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "重置密码",
+        "tags": [
+          "shop-account"
+        ]
+      }
+    },
+    "/api/shop/categories": {
+      "get": {
+        "operationId": "listStoreCategories",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListStoreCategoriesResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "分类导航",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/checkout": {
+      "post": {
+        "operationId": "checkout",
+        "parameters": [
+          {
+            "description": "每次结账意图生成一个随机键；重试时复用它",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "description": "每次结账意图生成一个随机键；重试时复用它",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckoutRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutResultDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "下单",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/mock-pay/{orderNo}": {
+      "post": {
+        "operationId": "mockPay",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "模拟支付成功（仅 PAYMENT_DRIVER=mock）",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/orders/{orderNo}/cancel": {
+      "post": {
+        "operationId": "cancelOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestCredentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "取消待支付订单",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/orders/{orderNo}/claim": {
+      "post": {
+        "operationId": "claimOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestCredentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "把游客订单归入当前账号",
+        "tags": [
+          "shop-account"
+        ]
+      }
+    },
+    "/api/shop/orders/{orderNo}/items/{itemId}/cases": {
+      "post": {
+        "operationId": "openCase",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "itemId",
+            "required": true,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenCaseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "申请售后",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/orders/{orderNo}/status": {
+      "get": {
+        "operationId": "getOrderStatus",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderStatusDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "订单状态（支付页轮询）",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/orders/{orderNo}/view": {
+      "post": {
+        "operationId": "viewOrder",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "orderNo",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuestCredentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "查看订单详情",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/products": {
+      "get": {
+        "operationId": "listStoreProducts",
+        "parameters": [
+          {
+            "description": "分类标识",
+            "explode": false,
+            "in": "query",
+            "name": "category",
+            "schema": {
+              "description": "分类标识",
+              "type": "string"
+            }
+          },
+          {
+            "description": "搜索关键词",
+            "explode": false,
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "description": "搜索关键词",
+              "maxLength": 100,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreProductsOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "在售商品",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/products/{slug}": {
+      "get": {
+        "operationId": "getStoreProduct",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "slug",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StoreProductDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "商品详情",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/quote": {
+      "post": {
+        "operationId": "quoteCart",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QuoteCartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuoteOutputBody"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "购物车报价",
+        "tags": [
+          "shop"
+        ]
+      }
+    },
+    "/api/shop/session": {
+      "get": {
+        "operationId": "getBuyerSession",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerSessionDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "当前买家会话",
+        "tags": [
+          "shop-account"
+        ]
+      }
+    },
+    "/api/shop/site": {
+      "get": {
+        "operationId": "getSite",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteDTO"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "站点信息",
+        "tags": [
+          "shop"
+        ]
+      }
+    }
+  }
+}

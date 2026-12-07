@@ -1,20 +1,12 @@
-# 仅发送应用构建、启动和迁移所需的文件。
+# 构建上下文只需要 Go 源码与前端源码。
 **
-!package.json
-!package-lock.json
-!tsconfig.json
-!next.config.ts
-!postcss.config.mjs
-!src/**
-!public/**
-!scripts/worker.ts
-!scripts/db/migrate.mjs
-!scripts/check-health.mjs
-!drizzle/*.sql
-!drizzle/meta/_journal.json
-**/.env
-**/.env.*
-**/.deploy.env*
-**/*.pem
-**/*.key
-**/*.dump
+!go.mod
+!go.sum
+!cmd/**
+!internal/**
+!web/**
+web/**/node_modules
+web/test-results
+web/e2e
+internal/web/dist
+**/.DS_Store

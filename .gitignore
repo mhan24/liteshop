@@ -1,35 +1,32 @@
-# dependencies
-/node_modules
-
-# next.js
-/.next/
-/out/
-
-# typescript
+# 依赖与构建产物
+node_modules/
+/bin/
+# 内嵌的前端构建结果（由 make web 生成）
+/internal/web/dist/
 *.tsbuildinfo
-next-env.d.ts
+web/test-results/
+web/playwright-report/
 
-# env files
-# 模板文件需要入库（供部署时复制）
+# 环境配置：只有模板入库
 .env*
 !.env.example
-!.env.offsite.example
-
-# 部署凭证（SSH，由部署脚本读取；绝不入库）
 .deploy.env
 
-# 数据（容器卷 / 本地开发库）
+# 数据与备份
 /data
 /backups
 
 # 本机导出的发布镜像
-/dist/*.tar.gz
+/dist/
 
-# misc
+# 同机其他站点的 Caddy 配置属于部署环境，不入库
+/ops/sites.d/*
+!/ops/sites.d/.gitkeep
+
+# 杂项
 .DS_Store
 *.pem
 npm-debug.log*
-.vercel
 
 # AI 会话内部文件
 .zcode/

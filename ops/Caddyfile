@@ -1,0 +1,21 @@
+# LiteShop 的反向代理。职责只有三件：TLS、HSTS、隐藏 Server 头。
+# CSP、X-Frame-Options 等安全响应头由应用统一设置，这里不要重复添加。
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# 应用只在对端是内网地址时才信任 X-Forwarded-For 的最右一项；
+	# Caddy 会把真实的对端地址追加在最右。
+	reverse_proxy app:8080 {
+		health_uri /api/health
+		health_interval 15s
+	}
+}
+
+# 同机的其他站点：在 ops/sites.d/ 下各放一个 *.caddy 文件。
+import /etc/caddy/sites.d/*.caddy

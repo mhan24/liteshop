@@ -1,0 +1,79 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+/* 共享组件在应用目录之外，需要显式声明为 Tailwind 扫描源。 */
+@source "..";
+
+:root {
+  --background: #f6f9fc; --foreground: #0a2540; --card: #ffffff; --card-foreground: #0a2540;
+  --popover: #ffffff; --popover-foreground: #0a2540; --primary: #635bff; --primary-hover: #5147f5;
+  --primary-foreground: #ffffff; --secondary: #f0f4f8; --secondary-foreground: #0a2540;
+  --muted: #f3f6fa; --muted-foreground: #697386; --accent: #eef0ff; --accent-foreground: #4338ca;
+  --destructive: #df1b41; --destructive-foreground: #ffffff; --border: #e3e8ee; --input: #d8dee9;
+  --ring: #635bff; --radius: 0.625rem;
+}
+.dark, [data-theme="dark"] {
+  --background: #0a101f; --foreground: #f4f7fb; --card: #101728; --card-foreground: #f4f7fb;
+  --popover: #131c31; --popover-foreground: #f4f7fb; --primary: #7a73ff; --primary-hover: #8b85ff;
+  --primary-foreground: #ffffff; --secondary: #182238; --secondary-foreground: #e6edf7;
+  --muted: #141c2f; --muted-foreground: #94a3b8; --accent: #1e2348; --accent-foreground: #c7d2fe;
+  --destructive: #f43f5e; --destructive-foreground: #ffffff; --border: rgba(255, 255, 255, 0.09);
+  --input: rgba(255, 255, 255, 0.14); --ring: #7a73ff;
+}
+
+@theme inline {
+  --color-background: var(--background); --color-foreground: var(--foreground);
+  --color-card: var(--card); --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover); --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary); --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary); --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted); --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent); --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive); --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border); --color-input: var(--input); --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px); --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius); --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * { border-color: var(--border); }
+  html {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; color-scheme: light;
+  }
+  html.dark, html[data-theme="dark"] { color-scheme: dark; }
+  body { margin: 0; background-color: var(--background); color: var(--foreground); min-height: 100vh; }
+}
+
+.stripe-canvas {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(ellipse 75% 42% at 50% -12%, rgba(99, 91, 255, 0.09), transparent 72%),
+    radial-gradient(ellipse 45% 30% at 88% 4%, rgba(0, 212, 182, 0.06), transparent 65%);
+}
+.dark .stripe-canvas, [data-theme="dark"] .stripe-canvas {
+  background-image:
+    radial-gradient(ellipse 75% 42% at 50% -12%, rgba(122, 115, 255, 0.16), transparent 72%),
+    radial-gradient(ellipse 45% 32% at 90% 8%, rgba(0, 212, 182, 0.08), transparent 65%);
+}
+.stripe-card { box-shadow: 0 1px 2px rgba(10, 37, 64, 0.04), 0 4px 12px rgba(10, 37, 64, 0.035); }
+.dark .stripe-card, [data-theme="dark"] .stripe-card { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.25); }
+.stripe-mesh-bar { background: linear-gradient(90deg, #635bff 0%, #3b82f6 52%, #00d4b6 100%); }
+.font-mono-num, .tabular { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.dark .brand-invert-dark, [data-theme="dark"] .brand-invert-dark { filter: invert(1) brightness(1.1); }
+
+@keyframes fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes radix-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes radix-zoom-in { from { opacity: 0; transform: scale(0.96) translateY(4px); } to { opacity: 1; transform: scale(1) translateY(0); } }
+.animate-fade-up { animation: fade-up 0.28s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.animate-radix-overlay { animation: radix-fade-in 0.16s ease-out both; }
+.animate-radix-content { animation: radix-zoom-in 0.18s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+/* LiteShop 补充：侧滑抽屉与骨架屏。 */
+@keyframes sheet-in-right { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes sheet-in-left { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+.animate-sheet-right { animation: sheet-in-right 0.24s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.animate-sheet-left { animation: sheet-in-left 0.24s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up, .animate-radix-overlay, .animate-radix-content, .animate-sheet-right, .animate-sheet-left { animation: none; }
+}
